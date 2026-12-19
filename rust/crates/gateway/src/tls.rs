@@ -6,7 +6,7 @@
 //! environment variable or operator file is consulted.
 
 use std::io::{self, Read, Write};
-use std::net::TcpStream;
+use std::net::{TcpListener, TcpStream};
 use std::sync::{Arc, Once, OnceLock};
 use std::time::Duration;
 
@@ -138,6 +138,49 @@ pub(crate) fn poll_tcp_readiness(
     Ok(TcpReadiness { peer_half_closed })
 }
 
+/// Wait until a listening socket has a pending connection or `timeout` elapses.
+#[cfg(windows)]
+pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::Result<()> {
+    use std::os::windows::io::AsRawSocket;
+
+    #[repr(C)]
+    struct PollFd {
+        socket: usize,
+        events: i16,
+        revents: i16,
+    }
+
+    const POLLERR: i16 = 0x0001;
+    const POLLHUP: i16 = 0x0002;
+    const POLLNVAL: i16 = 0x0004;
+    const POLLRDNORM: i16 = 0x0100;
+
+    #[link(name = "ws2_32")]
+    extern "system" {
+        fn WSAPoll(fds: *mut PollFd, count: u32, timeout: i32) -> i32;
+    }
+
+    let mut poll = PollFd {
+        socket: listener.as_raw_socket() as usize,
+        events: POLLRDNORM,
+        revents: 0,
+    };
+    let milliseconds = poll_timeout_milliseconds(timeout);
+    // SAFETY: `poll` points to one initialized WSAPOLLFD for this call. The
+    // listening socket remains owned by the caller and cannot be closed concurrently.
+    let ready = unsafe { WSAPoll(&mut poll, 1, milliseconds) };
+    if ready < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if ready == 0 {
+        return Err(io::Error::from(io::ErrorKind::TimedOut));
+    }
+    if poll.revents & (POLLRDNORM | POLLHUP | POLLERR | POLLNVAL) == 0 {
+        return Err(io::Error::from(io::ErrorKind::WouldBlock));
+    }
+    Ok(())
+}
+
 #[cfg(unix)]
 pub(crate) fn poll_tcp_readiness(
     stream: &TcpStream,
@@ -176,6 +219,32 @@ pub(crate) fn poll_tcp_readiness(
     Ok(TcpReadiness { peer_half_closed })
 }
 
+/// Wait until a listening socket has a pending connection or `timeout` elapses.
+#[cfg(unix)]
+pub fn wait_listener_readable(listener: &TcpListener, timeout: Duration) -> io::Result<()> {
+    use std::os::unix::io::AsRawFd;
+
+    let mut poll = libc::pollfd {
+        fd: listener.as_raw_fd(),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    let milliseconds = poll_timeout_milliseconds(timeout);
+    // SAFETY: `poll` points to one initialized pollfd for this call. The
+    // listening descriptor remains owned by the caller for the duration of `poll`.
+    let ready = unsafe { libc::poll(&mut poll, 1, milliseconds) };
+    if ready < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    if ready == 0 {
+        return Err(io::Error::from(io::ErrorKind::TimedOut));
+    }
+    if poll.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) == 0 {
+        return Err(io::Error::from(io::ErrorKind::WouldBlock));
+    }
+    Ok(())
+}
+
 fn poll_timeout_milliseconds(timeout: Duration) -> i32 {
     let milliseconds = timeout.as_millis();
     let milliseconds = if timeout.is_zero() {
@@ -192,7 +261,6 @@ pub type UpstreamStream = Box<dyn UpstreamIo>;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::net::TcpListener;
     use std::thread;
     use std::time::Instant;
 
@@ -243,6 +311,22 @@ mod tests {
         let mut byte = [0u8; 1];
         stream.read_exact(&mut byte).unwrap();
         assert_eq!(byte, [b'x']);
+    }
+
+    #[test]
+    fn listener_poll_wakes_on_incoming_connection() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
+        assert_eq!(
+            wait_listener_readable(&listener, Duration::ZERO)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::TimedOut
+        );
+        let addr = listener.local_addr().unwrap();
+        let _client = TcpStream::connect(addr).unwrap();
+        wait_listener_readable(&listener, Duration::from_secs(1)).unwrap();
+        let (_stream, _) = listener.accept().unwrap();
     }
 
     #[test]

@@ -1415,7 +1415,6 @@ fn forward_json_inner(
                 return result;
             }
             Err(PostError::Transport(failure)) => {
-                context.state.proxy.observe_business_failure(None);
                 last.record_transport(failure);
                 if let Some(plan) = retry_state.plan(
                     RetryOutcome::Transport,
@@ -1635,7 +1634,6 @@ fn forward_aggregate_inner(
                 return result;
             }
             Err(PostError::Transport(failure)) => {
-                context.state.proxy.observe_business_failure(None);
                 last.record_transport(failure);
                 if let Some(plan) = retry_state.plan(
                     RetryOutcome::Transport,
@@ -1777,7 +1775,6 @@ fn forward_aggregate_inner(
                 )
             };
             let Ok(translated) = translated else {
-                context.state.proxy.observe_business_failure(None);
                 let ledger_usage = observed_ledger_usage(via_messages, aggregator.usage());
                 record_usage(
                     context,
@@ -1811,13 +1808,6 @@ fn forward_aggregate_inner(
             );
             return ChatResult::ClientDisconnected;
         }
-        let summary = exception
-            .as_deref()
-            .and_then(crate::upstream_fault::summarize_error_text);
-        context
-            .state
-            .proxy
-            .observe_business_failure(summary.as_deref());
         let ledger_usage = observed_ledger_usage(via_messages, aggregator.usage());
         record_usage(
             context,
@@ -1984,7 +1974,6 @@ fn forward_stream_with_inner(
                 return result;
             }
             Err(PostError::Transport(failure)) => {
-                context.state.proxy.observe_business_failure(None);
                 last.record_transport(failure);
                 if let Some(plan) = retry_state.plan(
                     RetryOutcome::Transport,
@@ -2196,7 +2185,6 @@ fn forward_stream_with_inner(
                     context.deadline,
                     attempt_elapsed,
                 ) {
-                    context.state.proxy.observe_business_failure(None);
                     match context.dispatch.wait_retry(plan.delay, context.deadline) {
                         retry::WaitOutcome::Elapsed => {}
                         retry::WaitOutcome::ClientDisconnected => {
@@ -2385,14 +2373,6 @@ fn handle_responses_stream_event(
     name: &str,
     payload: &Value,
 ) -> bool {
-    if name == "response.failed" {
-        if let Some(message) = payload
-            .pointer("/response/error/detail/upstream_message")
-            .and_then(Value::as_str)
-        {
-            context.state.proxy.observe_explicit_outage(message);
-        }
-    }
     update_stream_status(
         name,
         payload,

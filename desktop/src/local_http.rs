@@ -1,7 +1,9 @@
 //! Local gateway requests are bound to the selected endpoint. A redirect
 //! cannot provide a status, an address or an alternative control endpoint.
 
+use std::collections::HashMap;
 use std::io::{self, Read};
+use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 use um_gateway::desktop_identity::{Challenge, CHALLENGE_HEADER, PROOF_HEADER};
 
@@ -42,15 +44,24 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
+    static AGENTS: OnceLock<Mutex<HashMap<Duration, ureq::Agent>>> = OnceLock::new();
+    let cache = AGENTS.get_or_init(|| Mutex::new(HashMap::new()));
+    if let Ok(guard) = cache.lock() {
+        if let Some(existing) = guard.get(&timeout) {
+            return existing.clone();
+        }
+    }
     // A long streaming timeout should not make verifying a local listener slow.
     // The probe has no control header, cookies, request body or redirect target.
     let probe = ureq::AgentBuilder::new()
         .timeout(timeout.min(Duration::from_secs(2)))
         .redirects(0)
+        .max_idle_connections_per_host(4)
         .build();
-    ureq::AgentBuilder::new()
+    let built = ureq::AgentBuilder::new()
         .timeout(timeout)
         .redirects(0)
+        .max_idle_connections_per_host(4)
         .middleware(
             move |request: ureq::Request, next: ureq::MiddlewareNext<'_>| {
                 if let Some(token) = request.header("X-Admin-Control") {
@@ -78,7 +89,13 @@ pub(crate) fn agent(timeout: Duration) -> ureq::Agent {
                 Ok(response)
             },
         )
-        .build()
+        .build();
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() < 16 {
+            guard.insert(timeout, built.clone());
+        }
+    }
+    built
 }
 
 /// Only an explicit identity check failure carries this marker. Ordinary

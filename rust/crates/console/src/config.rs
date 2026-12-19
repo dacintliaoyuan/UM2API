@@ -14,7 +14,6 @@ pub use um_gateway::config::BindMode;
 use crate::display_relay::DisplayConfig;
 
 pub const CLOUD_DEFAULT_PORT: u16 = 8002;
-pub const LOCAL_DEFAULT_PORT: u16 = 8001;
 pub const DEFAULT_GATEWAY_PORT: u16 = 8003;
 pub const DEFAULT_GATEWAY_PID_FILE: &str = "/run/um-share/share-gateway.pid";
 pub const DEFAULT_GATEWAY_STATE_DIR: &str = "/run/um-share";
@@ -44,23 +43,11 @@ pub const SECURITY_STATE_FILE_ENV: &str = "UM_CLOUD_SECURITY_STATE";
 pub const CONTROL_TOKEN_FILE_ENV: &str = "USAGE_CONTROL_TOKEN_FILE";
 pub const SHARE_BACKEND_DIR_ENV: &str = "CONSOLE_SHARE_BACKEND_DIR";
 pub const USAGE_SESSION_CODE_FILE_ENV: &str = "USAGE_SESSION_CODE_FILE";
-pub const USAGE_LOG_ENV: &str = "CHAT2API_USAGE_LOG";
-pub const DSH_SNAPSHOT_ENV: &str = "DSH_LEDGER_SNAPSHOT_FILE";
-pub const SERVICE_LOG_ENV: &str = "CHAT2API_SERVICE_LOG";
-pub const UPSTREAM_FAULT_LOG_ENV: &str = "CHAT2API_UPSTREAM_FAULT_LOG";
-/// #115: the durable login-round history written by the local 8000 gateway.
+/// #116: the durable login-round history written by the cloud 8003 gateway.
 pub const LOGIN_HISTORY_FILE_ENV: &str = "CHAT2API_LOGIN_HISTORY_FILE";
-pub const WATCH_DIR_ENV: &str = "SELFUSEAI_GATEWAY_WATCH_DIR";
 pub const DIST_DIR_ENV: &str = "CONSOLE_DIST_DIR";
-pub const REPO_ROOT_ENV: &str = "CONSOLE_REPO_ROOT";
 
 pub const DEFAULT_DIST_DIR: &str = "web/dist";
-pub const DEFAULT_REPO_ROOT: &str = ".";
-pub const DEFAULT_USAGE_LOG: &str = "data/usage-chat2api.jsonl";
-pub const DEFAULT_DSH_SNAPSHOT: &str = "data/dsh-ledger-20260902.json";
-pub const DEFAULT_SERVICE_LOG: &str = "chat2api/chat2api.log";
-pub const DEFAULT_UPSTREAM_FAULT_LOG: &str = "data/upstream-faults.json";
-pub const DEFAULT_LOGIN_HISTORY_FILE: &str = "data/login-history.jsonl";
 /// #116: the cloud 8003 gateway writes its history beside the other share state.
 pub const DEFAULT_CLOUD_LOGIN_HISTORY_FILE: &str = "/var/lib/um-share/login-history.jsonl";
 pub const DEFAULT_CONSOLE_STATE_FILE: &str = "data/console-state.sqlite3";
@@ -76,14 +63,12 @@ pub const DEFAULT_BROKER_CONTROL_KEY: &str = "/etc/um-share/broker-control.key";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Role {
-    Local,
     Cloud,
 }
 
 impl Role {
     pub fn parse(value: &str) -> Option<Self> {
         match value {
-            "local" => Some(Self::Local),
             "cloud" => Some(Self::Cloud),
             _ => None,
         }
@@ -91,20 +76,18 @@ impl Role {
 
     pub fn as_str(self) -> &'static str {
         match self {
-            Self::Local => "local",
             Self::Cloud => "cloud",
         }
     }
 
-    /// The report port this role owns: 8001 local, 8002 cloud.
+    /// The report port this role owns: 8002 cloud.
     pub fn default_port(self) -> u16 {
         match self {
-            Self::Local => LOCAL_DEFAULT_PORT,
             Self::Cloud => CLOUD_DEFAULT_PORT,
         }
     }
 
-    /// The production bind port this role owns: 8001 local, 8002 cloud.
+    /// The production bind port this role owns: 8002 cloud.
     pub fn default_bind_port(self) -> u16 {
         self.default_port()
     }
@@ -158,25 +141,12 @@ pub struct ConsoleConfig {
     pub control_token_file: Option<PathBuf>,
     pub share_backend_dir: Option<PathBuf>,
     pub usage_session_code_file: Option<PathBuf>,
-    /// Local role inputs: the private chat2api usage ledger, the frozen DSH
-    /// day snapshot and the chat2api run log. Cloud role ignores them.
-    pub usage_log: PathBuf,
-    pub dsh_snapshot: PathBuf,
-    pub service_log: PathBuf,
-    /// #103: the durable UM upstream fault record written by the local 8000
-    /// gateway and read here without probing or writing.
-    pub upstream_fault_log: PathBuf,
-    /// #115/#116: the durable UM login-round history written by the 8000/8003
+    /// #116: the durable UM login-round history written by the cloud 8003
     /// gateway and read here without probing, logging in or writing.
     pub login_history_file: PathBuf,
-    pub watch_dir: Option<PathBuf>,
-    /// The built console page tree hosted by the local role
+    /// The built cloud console page tree hosted by the console
     /// (`usagesrv.py::CONSOLE_DIST_DIR`).
     pub console_dist_dir: PathBuf,
-    /// The repo root the local role reads its PowerShell runtime entry from. The
-    /// service, account and model-sync actions all run without a Python child
-    /// process (#92/#93/#94).
-    pub repo_root: PathBuf,
     pub display: DisplayConfig,
 }
 
@@ -206,14 +176,8 @@ impl Default for ConsoleConfig {
             control_token_file: None,
             share_backend_dir: None,
             usage_session_code_file: None,
-            usage_log: PathBuf::from(DEFAULT_USAGE_LOG),
-            dsh_snapshot: PathBuf::from(DEFAULT_DSH_SNAPSHOT),
-            service_log: PathBuf::from(DEFAULT_SERVICE_LOG),
-            upstream_fault_log: PathBuf::from(DEFAULT_UPSTREAM_FAULT_LOG),
             login_history_file: default_login_history_file(Role::Cloud),
-            watch_dir: None,
             console_dist_dir: PathBuf::from(DEFAULT_DIST_DIR),
-            repo_root: PathBuf::from(DEFAULT_REPO_ROOT),
             display: DisplayConfig::default(),
         }
     }
@@ -263,75 +227,27 @@ pub fn parse_expected_uid(value: &str) -> Result<u32, ConfigError> {
         .map_err(|_| ConfigError("UM_SHARE_EXPECTED_UID must be a decimal integer".to_string()))
 }
 
-/// Resolve the explicit role. Unset -> cloud for this 8002 candidate; unknown
-/// values and conflicting role variables fail closed.
+/// Resolve the explicit role. Unset -> cloud for this 8002 console; any
+/// non-cloud value fails closed.
 pub fn resolve_role(role: Option<&str>, deployment: Option<&str>) -> Result<Role, ConfigError> {
     let mut seen = Vec::new();
     for (name, raw) in [(ROLE_ENV, role), (DEPLOYMENT_ENV, deployment)] {
         let Some(raw) = raw else { continue };
         let text = raw.to_ascii_lowercase();
         let parsed = Role::parse(&text)
-            .ok_or_else(|| ConfigError(format!("{name} accepts only local/cloud")))?;
+            .ok_or_else(|| ConfigError(format!("{name} accepts only cloud")))?;
         seen.push(parsed);
     }
     if seen.is_empty() {
         return Ok(Role::Cloud);
     }
-    if seen.windows(2).any(|pair| pair[0] != pair[1]) {
-        return Err(ConfigError(
-            "UM_SHARE_ROLE and UM_SHARE_DEPLOYMENT conflict".to_string(),
-        ));
-    }
     Ok(seen[0])
 }
 
-/// The role default of the durable login-round history (#116): local 8001 reads
-/// the 8000 file, cloud 8002 reads the 8003 share-state file.
-pub fn default_login_history_file(role: Role) -> PathBuf {
-    match role {
-        Role::Local => PathBuf::from(DEFAULT_LOGIN_HISTORY_FILE),
-        Role::Cloud => PathBuf::from(DEFAULT_CLOUD_LOGIN_HISTORY_FILE),
-    }
-}
-
-/// Python's local composition root defaults (`usagesrv.py` + `share/management.py`):
-/// the local role owns these paths unless an explicit environment value wins.
-pub fn apply_local_defaults(config: &mut ConsoleConfig) {
-    if config.console_state_file.is_none() {
-        config.console_state_file = Some(PathBuf::from(DEFAULT_CONSOLE_STATE_FILE));
-    }
-    if config.console_lock_dir.is_none() {
-        config.console_lock_dir = Some(PathBuf::from(DEFAULT_CONSOLE_LOCK_DIR));
-    }
-    if config.share_store_file.is_none() {
-        config.share_store_file = Some(PathBuf::from(DEFAULT_SHARE_STORE_FILE));
-    }
-    if config.control_token_file.is_none() {
-        config.control_token_file = Some(PathBuf::from(DEFAULT_CONTROL_TOKEN_FILE));
-    }
-    if config.usage_session_code_file.is_none() {
-        config.usage_session_code_file = Some(PathBuf::from(DEFAULT_USAGE_SESSION_CODE_FILE));
-    }
-    if config.share_backend_dir.is_none() {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
-            config.share_backend_dir = Some(
-                PathBuf::from(local)
-                    .join("SelfUseAI")
-                    .join("ai-gateway")
-                    .join("share-backend"),
-            );
-        }
-    }
-    if config.watch_dir.is_none() {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA").filter(|value| !value.is_empty()) {
-            config.watch_dir = Some(
-                PathBuf::from(local)
-                    .join("SelfUseAI")
-                    .join("ai-gateway")
-                    .join("watch"),
-            );
-        }
-    }
+/// The role default of the durable login-round history (#116): cloud 8002 reads
+/// the 8003 share-state file.
+pub fn default_login_history_file(_role: Role) -> PathBuf {
+    PathBuf::from(DEFAULT_CLOUD_LOGIN_HISTORY_FILE)
 }
 
 impl ConsoleConfig {
@@ -345,9 +261,6 @@ impl ConsoleConfig {
         }
         config.port = config.role.default_port();
         config.login_history_file = default_login_history_file(config.role);
-        if config.role == Role::Local {
-            apply_local_defaults(&mut config);
-        }
         if let Ok(value) = std::env::var(PORT_ENV) {
             config.port = strict_port(PORT_ENV, &value)?;
         }
@@ -442,44 +355,14 @@ impl ConsoleConfig {
                 config.usage_session_code_file = Some(PathBuf::from(value));
             }
         }
-        if let Ok(value) = std::env::var(USAGE_LOG_ENV) {
-            if !value.trim().is_empty() {
-                config.usage_log = PathBuf::from(value);
-            }
-        }
-        if let Ok(value) = std::env::var(DSH_SNAPSHOT_ENV) {
-            if !value.trim().is_empty() {
-                config.dsh_snapshot = PathBuf::from(value);
-            }
-        }
-        if let Ok(value) = std::env::var(SERVICE_LOG_ENV) {
-            if !value.trim().is_empty() {
-                config.service_log = PathBuf::from(value);
-            }
-        }
-        if let Ok(value) = std::env::var(UPSTREAM_FAULT_LOG_ENV) {
-            if !value.trim().is_empty() {
-                config.upstream_fault_log = PathBuf::from(value);
-            }
-        }
         if let Ok(value) = std::env::var(LOGIN_HISTORY_FILE_ENV) {
             if !value.trim().is_empty() {
                 config.login_history_file = PathBuf::from(value);
             }
         }
-        if let Ok(value) = std::env::var(WATCH_DIR_ENV) {
-            if !value.trim().is_empty() {
-                config.watch_dir = Some(PathBuf::from(value));
-            }
-        }
         if let Ok(value) = std::env::var(DIST_DIR_ENV) {
             if !value.trim().is_empty() {
                 config.console_dist_dir = PathBuf::from(value);
-            }
-        }
-        if let Ok(value) = std::env::var(REPO_ROOT_ENV) {
-            if !value.trim().is_empty() {
-                config.repo_root = PathBuf::from(value);
             }
         }
         config.display = DisplayConfig::from_env();

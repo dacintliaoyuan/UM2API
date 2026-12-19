@@ -226,30 +226,6 @@ impl BindMode {
     }
 }
 
-/// The process shape selected by `--mode`.
-///
-/// `Gateway` is the existing single process. `Worker` is the local model worker:
-/// it is a normal gateway that binds `127.0.0.1` and writes its actual port to a
-/// port file. `Ingress` is the local 8000 listener that forwards to the worker;
-/// it does not assemble a gateway server of its own.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum RunMode {
-    #[default]
-    Gateway,
-    Worker,
-    Ingress,
-}
-
-impl RunMode {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Gateway => "gateway",
-            Self::Worker => "worker",
-            Self::Ingress => "ingress",
-        }
-    }
-}
-
 /// One gateway role.
 ///
 /// The local role assembles the general `/api/*` passthrough for the local 8000
@@ -401,8 +377,6 @@ pub struct GatewayConfig {
     /// Candidate mode (the default); `false` selects the explicit production
     /// binding policy.
     pub candidate: bool,
-    /// The process shape selected by `--mode`; gateway by default.
-    pub run_mode: RunMode,
     /// A separately supervised, loopback-only desktop instance.
     pub desktop_instance: bool,
     pub desktop_limits: Option<DesktopLimits>,
@@ -478,7 +452,6 @@ impl Default for GatewayConfig {
             retry_delay_base: DEFAULT_RETRY_DELAY_BASE,
             slow_retry_threshold: DEFAULT_SLOW_RETRY_THRESHOLD,
             candidate: true,
-            run_mode: RunMode::Gateway,
             desktop_instance: false,
             desktop_limits: None,
             capture_dir: None,
@@ -758,9 +731,7 @@ impl GatewayConfig {
 
     /// Fail closed before binding a socket.
     pub fn validate_bind_policy(&self) -> Result<(), ConfigError> {
-        if self.capture_dir.is_some()
-            && (!self.desktop_instance || self.role != Role::Local || self.run_mode != RunMode::Gateway)
-        {
+        if self.capture_dir.is_some() && (!self.desktop_instance || self.role != Role::Local) {
             return Err(ConfigError(
                 "capture directory requires the local desktop gateway".into(),
             ));
@@ -774,7 +745,7 @@ impl GatewayConfig {
             )));
         }
         if let Some(limits) = self.desktop_limits {
-            if !self.desktop_instance || self.role != Role::Local || self.run_mode != RunMode::Gateway {
+            if !self.desktop_instance || self.role != Role::Local {
                 return Err(ConfigError("desktop limits require the local desktop gateway".into()));
             }
             limits.validate().map_err(ConfigError)?;
@@ -786,88 +757,65 @@ impl GatewayConfig {
                 self.bind_host
             )));
         }
-        match self.run_mode {
-            RunMode::Worker => {
-                // The worker is the local model process. Production passes port 0;
-                // a fixed test port must stay outside the governed console/gateway
-                // pair so a worker can never take 8000/8001 from the ingress.
-                if self.bind_port != 0
-                    && (self.bind_port < 1024 || governed_ports().contains(&self.bind_port))
-                {
-                    return Err(ConfigError(format!(
-                        "worker must bind an ephemeral loopback port or a non-governed high port, got {}",
-                        self.bind_port
-                    )));
-                }
+        if self.desktop_instance
+            && (self.role != Role::Local
+                || self.share_config.is_some()
+                || self.control_token_file.is_none())
+        {
+            return Err(ConfigError(
+                "desktop instances require the local role, a control token file, and no share configuration".to_string(),
+            ));
+        }
+        if self.candidate {
+            if self.bind_port != 0 {
+                return Err(ConfigError(format!(
+                    "candidate must bind an ephemeral loopback port, got {}",
+                    self.bind_port
+                )));
             }
-            RunMode::Ingress => {
-                return Err(ConfigError(
-                    "ingress mode is served by the ingress listener, not the gateway server"
-                        .to_string(),
-                ));
+            if governed_ports().contains(&self.bind_port) {
+                return Err(ConfigError(format!(
+                    "refusing to bind governed production port {}",
+                    self.bind_port
+                )));
             }
-            RunMode::Gateway => {
-                if self.desktop_instance
-                    && (self.role != Role::Local
-                        || self.share_config.is_some()
-                        || self.control_token_file.is_none())
-                {
-                    return Err(ConfigError(
-                        "desktop instances require the local role, a control token file, and no share configuration".to_string(),
-                    ));
-                }
-                if self.candidate {
-                    if self.bind_port != 0 {
-                        return Err(ConfigError(format!(
-                            "candidate must bind an ephemeral loopback port, got {}",
-                            self.bind_port
-                        )));
-                    }
-                    if governed_ports().contains(&self.bind_port) {
-                        return Err(ConfigError(format!(
-                            "refusing to bind governed production port {}",
-                            self.bind_port
-                        )));
-                    }
-                } else if self.desktop_instance {
-                    // Keep the owned listener outside the shared repository segments
-                    // and their legacy aliases. 7998/7999 are already desktop ports.
-                    if matches!(
-                        self.bind_port,
-                        0 | 5173 | 5901 | 8000..=8009 | 8090..=8119 | 8300..=8399 | 18096
-                    ) {
-                        return Err(ConfigError(format!(
-                            "desktop production port is reserved: {}",
-                            self.bind_port
-                        )));
-                    }
-                } else {
-                    if !production_ports().contains(&self.bind_port) {
-                        return Err(ConfigError(format!(
-                            "production must bind one of 7998, 7999, 8000, 8002 or 8003 on loopback, got {}",
-                            self.bind_port
-                        )));
-                    }
-                    // #75 user story 17: the local role assembles the general `/api/*`
-                    // surface, so it may never run on the cloud 8002/8003 pair; the
-                    // cloud role keeps that surface unassembled on 8002/8003 only.
-                    let role_allowed = match self.role {
-                        Role::Local => matches!(self.bind_port, 7998 | 7999 | 8000),
-                        Role::Cloud => matches!(self.bind_port, 8002 | 8003),
-                    };
-                    if !role_allowed {
-                        let allowed = match self.role {
-                            Role::Local => "7998, 7999 or 8000",
-                            Role::Cloud => "8002 or 8003",
-                        };
-                        return Err(ConfigError(format!(
-                            "production role {} must bind {}, got {}",
-                            self.role.as_str(),
-                            allowed,
-                            self.bind_port
-                        )));
-                    }
-                }
+        } else if self.desktop_instance {
+            // Keep the owned listener outside the shared repository segments
+            // and their legacy aliases. 7998/7999 are already desktop ports.
+            if matches!(
+                self.bind_port,
+                0 | 5173 | 5901 | 8000..=8009 | 8090..=8119 | 8300..=8399 | 18096
+            ) {
+                return Err(ConfigError(format!(
+                    "desktop production port is reserved: {}",
+                    self.bind_port
+                )));
+            }
+        } else {
+            if !production_ports().contains(&self.bind_port) {
+                return Err(ConfigError(format!(
+                    "production must bind one of 7998, 7999, 8000, 8002 or 8003 on loopback, got {}",
+                    self.bind_port
+                )));
+            }
+            // #75 user story 17: the local role assembles the general `/api/*`
+            // surface, so it may never run on the cloud 8002/8003 pair; the
+            // cloud role keeps that surface unassembled on 8002/8003 only.
+            let role_allowed = match self.role {
+                Role::Local => matches!(self.bind_port, 7998 | 7999 | 8000),
+                Role::Cloud => matches!(self.bind_port, 8002 | 8003),
+            };
+            if !role_allowed {
+                let allowed = match self.role {
+                    Role::Local => "7998, 7999 or 8000",
+                    Role::Cloud => "8002 or 8003",
+                };
+                return Err(ConfigError(format!(
+                    "production role {} must bind {}, got {}",
+                    self.role.as_str(),
+                    allowed,
+                    self.bind_port
+                )));
             }
         }
         if !(1..=MAX_SHARE_REQUEST_BYTES).contains(&self.share_max_request_bytes) {

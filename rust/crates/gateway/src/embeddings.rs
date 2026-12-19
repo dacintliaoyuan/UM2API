@@ -146,7 +146,6 @@ fn handle_embeddings_inner(
                 return result;
             }
             Err(PostError::Transport(failure)) => {
-                state.proxy.observe_business_failure(None);
                 last.record_transport(failure);
                 if let Some(plan) = retry_state.plan(
                     RetryOutcome::Transport,

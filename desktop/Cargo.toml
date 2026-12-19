@@ -29,7 +29,6 @@ webpki-roots = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 zip = { version = "=9.5.1", default-features = false, features = ["deflate-flate2-zlib-rs"] }
-um-console = { path = "../rust/crates/console" }
 ureq = { version = "2.12", features = ["json"] }
 
 [target.'cfg(windows)'.dependencies]
@@ -64,3 +63,6 @@ embed-resource = "3"
 
 [patch.crates-io]
 mac = { path = "compat/mac" }
+
+[profile.release]
+lto = "thin"

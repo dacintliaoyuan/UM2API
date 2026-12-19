@@ -10,10 +10,10 @@
 use std::cell::RefCell;
 use std::collections::HashMap;
 use std::io::{self, Read, Write};
-use std::net::{TcpStream, ToSocketAddrs};
+use std::net::{IpAddr, SocketAddr, TcpStream, ToSocketAddrs};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::{sync_channel, Receiver, RecvTimeoutError, SyncSender};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -40,6 +40,50 @@ pub const UPSTREAM_SETUP_TIMEOUT: Duration = Duration::from_secs(15);
 pub const NONSTREAM_READ_TIMEOUT: Duration = Duration::from_secs(600);
 /// Maximum kernel wait for a nonblocking upstream read to become ready.
 const STREAM_READ_WAIT: Duration = Duration::from_millis(100);
+/// Raw socket read buffer size for upstream body decoding and SSE streaming.
+const RAW_BUF_CAP: usize = 16 * 1024;
+/// Short-TTL DNS resolution cache for non-IP upstream hostnames.
+const DNS_CACHE_TTL: Duration = Duration::from_secs(60);
+
+/// Resolve `(host, port)` with a zero-syscall fast path for IP literals and a
+/// short-TTL cache for hostnames.
+pub(crate) fn resolve_host_cached(host: &str, port: u16) -> Result<Vec<SocketAddr>, UpstreamFailure> {
+    let stripped = host
+        .strip_prefix('[')
+        .and_then(|value| value.strip_suffix(']'))
+        .unwrap_or(host);
+    if let Ok(ip) = stripped.parse::<IpAddr>() {
+        return Ok(vec![SocketAddr::new(ip, port)]);
+    }
+    static CACHE: OnceLock<Mutex<HashMap<(String, u16), (Instant, Vec<SocketAddr>)>>> =
+        OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let now = Instant::now();
+    if let Ok(guard) = cache.lock() {
+        if let Some((expires_at, addresses)) = guard.get(&(host.to_string(), port)) {
+            if *expires_at > now && !addresses.is_empty() {
+                return Ok(addresses.clone());
+            }
+        }
+    }
+    let addresses: Vec<SocketAddr> = (host, port)
+        .to_socket_addrs()
+        .map_err(|_| UpstreamFailure::ConnectionError)?
+        .collect();
+    if addresses.is_empty() {
+        return Err(UpstreamFailure::ConnectionError);
+    }
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() > 64 {
+            guard.retain(|_, (expires_at, _)| *expires_at > now);
+        }
+        guard.insert(
+            (host.to_string(), port),
+            (now + DNS_CACHE_TTL, addresses.clone()),
+        );
+    }
+    Ok(addresses)
+}
 
 /// Why an upstream request could not produce a usable response.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -120,8 +164,8 @@ pub(crate) fn safe_upstream_request_id(headers: &HashMap<String, String>) -> Opt
 /// The decoded body of one upstream response.
 pub struct UpstreamBody {
     stream: UpstreamStream,
-    buffered: Vec<u8>,
-    buffered_index: usize,
+    raw_buf: Vec<u8>,
+    raw_pos: usize,
     framing: Framing,
     has_framed_end: bool,
     uses_tls: bool,
@@ -167,17 +211,23 @@ enum BodyStep {
     Error(UpstreamFailure),
 }
 
+enum LineRead {
+    Complete,
+    Eof,
+    TooLong,
+}
+
 impl UpstreamBody {
+    #[inline]
+    fn is_cancelled(&self) -> bool {
+        self.cancel
+            .as_ref()
+            .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
+    }
+
     /// Read one decoded body byte. End observations are tracked separately
     /// from the existing EOF/error contract.
     pub fn read_byte(&mut self) -> Result<Option<u8>, UpstreamFailure> {
-        if self.buffered_index < self.buffered.len() {
-            let byte = self.buffered[self.buffered_index];
-            self.buffered_index += 1;
-            return Ok(Some(byte));
-        }
-        self.buffered.clear();
-        self.buffered_index = 0;
         loop {
             let mut framing =
                 std::mem::replace(&mut self.framing, Framing::Identity { remaining: None });
@@ -264,16 +314,243 @@ impl UpstreamBody {
         }
     }
 
+    /// Read one decoded `\n`-terminated line into `out`, copying whole slices
+    /// from the buffered raw stream instead of decoding one byte per call.
+    fn read_line_into(
+        &mut self,
+        out: &mut Vec<u8>,
+        max_len: usize,
+    ) -> Result<LineRead, UpstreamFailure> {
+        loop {
+            if self.is_cancelled() {
+                return Ok(LineRead::Eof);
+            }
+            let mut framing =
+                std::mem::replace(&mut self.framing, Framing::Identity { remaining: None });
+            let result = self.step_line_into(&mut framing, out, max_len);
+            self.framing = framing;
+            match result? {
+                Some(done) => return Ok(done),
+                None => continue,
+            }
+        }
+    }
+
+    fn step_line_into(
+        &mut self,
+        framing: &mut Framing,
+        out: &mut Vec<u8>,
+        max_len: usize,
+    ) -> Result<Option<LineRead>, UpstreamFailure> {
+        match framing {
+            Framing::Identity { remaining } => {
+                if *remaining == Some(0) {
+                    self.end.http_body = "complete";
+                    return Ok(Some(LineRead::Eof));
+                }
+                if self.raw_pos >= self.raw_buf.len() && !self.refill_raw()? {
+                    return Ok(Some(LineRead::Eof));
+                }
+                let avail = &self.raw_buf[self.raw_pos..];
+                let take = remaining
+                    .map(|left| left.min(avail.len() as u64) as usize)
+                    .unwrap_or(avail.len());
+                let slice = &avail[..take];
+                if let Some(nl) = slice.iter().position(|&byte| byte == b'\n') {
+                    let count = nl + 1;
+                    if out.len() + count > max_len {
+                        return Ok(Some(LineRead::TooLong));
+                    }
+                    out.extend_from_slice(&slice[..count]);
+                    self.raw_pos += count;
+                    if let Some(left) = remaining {
+                        *left -= count as u64;
+                    }
+                    return Ok(Some(LineRead::Complete));
+                }
+                if out.len() + take > max_len {
+                    return Ok(Some(LineRead::TooLong));
+                }
+                out.extend_from_slice(slice);
+                self.raw_pos += take;
+                if let Some(left) = remaining {
+                    *left -= take as u64;
+                }
+                Ok(None)
+            }
+            Framing::Chunked(state) => match state {
+                ChunkState::Size => match self.read_raw_line()? {
+                    None => Ok(Some(LineRead::Eof)),
+                    Some(line) => {
+                        let size_text =
+                            line.split(|byte| *byte == b';').next().unwrap_or(&line);
+                        let size_text = std::str::from_utf8(size_text)
+                            .map_err(|_| UpstreamFailure::Protocol)?
+                            .trim();
+                        let size = u64::from_str_radix(size_text, 16)
+                            .map_err(|_| UpstreamFailure::Protocol)?;
+                        if size == 0 {
+                            *state = ChunkState::Trailer;
+                        } else {
+                            *state = ChunkState::Data(size);
+                        }
+                        Ok(None)
+                    }
+                },
+                ChunkState::Data(remaining) => {
+                    if *remaining == 0 {
+                        *state = ChunkState::DataCrlf;
+                        return Ok(None);
+                    }
+                    if self.raw_pos >= self.raw_buf.len() && !self.refill_raw()? {
+                        return Err(UpstreamFailure::Protocol);
+                    }
+                    let avail = &self.raw_buf[self.raw_pos..];
+                    let take = (*remaining).min(avail.len() as u64) as usize;
+                    let slice = &avail[..take];
+                    if let Some(nl) = slice.iter().position(|&byte| byte == b'\n') {
+                        let count = nl + 1;
+                        if out.len() + count > max_len {
+                            return Ok(Some(LineRead::TooLong));
+                        }
+                        out.extend_from_slice(&slice[..count]);
+                        self.raw_pos += count;
+                        *remaining -= count as u64;
+                        return Ok(Some(LineRead::Complete));
+                    }
+                    if out.len() + take > max_len {
+                        return Ok(Some(LineRead::TooLong));
+                    }
+                    out.extend_from_slice(slice);
+                    self.raw_pos += take;
+                    *remaining -= take as u64;
+                    Ok(None)
+                }
+                ChunkState::DataCrlf => {
+                    let Some(carriage) = self.read_raw_byte()? else {
+                        return Err(UpstreamFailure::Protocol);
+                    };
+                    let Some(newline) = self.read_raw_byte()? else {
+                        return Err(UpstreamFailure::Protocol);
+                    };
+                    if carriage != b'\r' || newline != b'\n' {
+                        return Err(UpstreamFailure::Protocol);
+                    }
+                    *state = ChunkState::Size;
+                    Ok(None)
+                }
+                ChunkState::Trailer => match self.read_raw_line()? {
+                    None => Ok(Some(LineRead::Eof)),
+                    Some(line) if line.is_empty() => {
+                        self.end.http_body = "complete";
+                        Ok(Some(LineRead::Eof))
+                    }
+                    Some(_) => Ok(None),
+                },
+            },
+        }
+    }
+
     /// Read a complete decoded body, bounded by the memory cap.
     pub fn read_all(&mut self) -> Result<Vec<u8>, UpstreamFailure> {
         let mut output = Vec::new();
-        while let Some(byte) = self.read_byte()? {
-            output.push(byte);
-            if output.len() > MAX_UPSTREAM_BODY_BYTES {
-                return Err(UpstreamFailure::Protocol);
+        loop {
+            let mut framing =
+                std::mem::replace(&mut self.framing, Framing::Identity { remaining: None });
+            let finished = match &mut framing {
+                Framing::Identity { remaining } => {
+                    if *remaining == Some(0) {
+                        self.end.http_body = "complete";
+                        true
+                    } else if self.raw_pos >= self.raw_buf.len() && !self.refill_raw()? {
+                        true
+                    } else {
+                        let avail = &self.raw_buf[self.raw_pos..];
+                        let take = remaining
+                            .map(|left| left.min(avail.len() as u64) as usize)
+                            .unwrap_or(avail.len());
+                        if output.len() + take > MAX_UPSTREAM_BODY_BYTES {
+                            self.framing = framing;
+                            return Err(UpstreamFailure::Protocol);
+                        }
+                        output.extend_from_slice(&avail[..take]);
+                        self.raw_pos += take;
+                        if let Some(left) = remaining {
+                            *left -= take as u64;
+                        }
+                        false
+                    }
+                }
+                Framing::Chunked(state) => match state {
+                    ChunkState::Size => match self.read_raw_line()? {
+                        None => true,
+                        Some(line) => {
+                            let size_text =
+                                line.split(|byte| *byte == b';').next().unwrap_or(&line);
+                            let size_text = std::str::from_utf8(size_text)
+                                .map_err(|_| UpstreamFailure::Protocol)?
+                                .trim();
+                            let size = u64::from_str_radix(size_text, 16)
+                                .map_err(|_| UpstreamFailure::Protocol)?;
+                            if size == 0 {
+                                *state = ChunkState::Trailer;
+                            } else {
+                                *state = ChunkState::Data(size);
+                            }
+                            false
+                        }
+                    },
+                    ChunkState::Data(remaining) => {
+                        if *remaining == 0 {
+                            *state = ChunkState::DataCrlf;
+                            false
+                        } else if self.raw_pos >= self.raw_buf.len() && !self.refill_raw()? {
+                            self.framing = framing;
+                            return Err(UpstreamFailure::Protocol);
+                        } else {
+                            let avail = &self.raw_buf[self.raw_pos..];
+                            let take = (*remaining).min(avail.len() as u64) as usize;
+                            if output.len() + take > MAX_UPSTREAM_BODY_BYTES {
+                                self.framing = framing;
+                                return Err(UpstreamFailure::Protocol);
+                            }
+                            output.extend_from_slice(&avail[..take]);
+                            self.raw_pos += take;
+                            *remaining -= take as u64;
+                            false
+                        }
+                    }
+                    ChunkState::DataCrlf => {
+                        let Some(carriage) = self.read_raw_byte()? else {
+                            self.framing = framing;
+                            return Err(UpstreamFailure::Protocol);
+                        };
+                        let Some(newline) = self.read_raw_byte()? else {
+                            self.framing = framing;
+                            return Err(UpstreamFailure::Protocol);
+                        };
+                        if carriage != b'\r' || newline != b'\n' {
+                            self.framing = framing;
+                            return Err(UpstreamFailure::Protocol);
+                        }
+                        *state = ChunkState::Size;
+                        false
+                    }
+                    ChunkState::Trailer => match self.read_raw_line()? {
+                        None => true,
+                        Some(line) if line.is_empty() => {
+                            self.end.http_body = "complete";
+                            true
+                        }
+                        Some(_) => false,
+                    },
+                },
+            };
+            self.framing = framing;
+            if finished {
+                return Ok(output);
             }
         }
-        Ok(output)
     }
 
     /// Read at most `limit` decoded body bytes for an error detail.
@@ -288,43 +565,51 @@ impl UpstreamBody {
         Ok(output)
     }
 
-    fn read_raw_byte(&mut self) -> Result<Option<u8>, UpstreamFailure> {
-        let mut byte = [0u8; 1];
+    fn refill_raw(&mut self) -> Result<bool, UpstreamFailure> {
         let mut wait_deadline = None;
         loop {
-            if self
-                .cancel
-                .as_ref()
-                .is_some_and(|cancel| cancel.load(Ordering::SeqCst))
-            {
-                return Ok(None);
+            if self.is_cancelled() {
+                return Ok(false);
             }
-            match self.stream.read(&mut byte) {
+            if self.raw_buf.capacity() < RAW_BUF_CAP {
+                self.raw_buf.reserve(RAW_BUF_CAP - self.raw_buf.len());
+            }
+            self.raw_buf.resize(RAW_BUF_CAP, 0);
+            match self.stream.read(&mut self.raw_buf) {
                 Ok(0) => {
+                    self.raw_buf.clear();
+                    self.raw_pos = 0;
                     self.note_transport_end(if self.uses_tls { "tls_eof" } else { "tcp_eof" });
-                    return Ok(None);
+                    return Ok(false);
                 }
-                Ok(_) => return Ok(Some(byte[0])),
+                Ok(read) => {
+                    self.raw_buf.truncate(read);
+                    self.raw_pos = 0;
+                    return Ok(true);
+                }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
                 // Keep EOF compatibility while recording that the transport
                 // ended unexpectedly. HTTP completeness requires its own evidence.
                 Err(error) if error.kind() == io::ErrorKind::UnexpectedEof => {
+                    self.raw_buf.clear();
+                    self.raw_pos = 0;
                     self.note_transport_end(if self.uses_tls {
                         "tls_unexpected_eof"
                     } else {
                         "unexpected_eof"
                     });
-                    return Ok(None);
+                    return Ok(false);
                 }
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                    self.raw_buf.clear();
+                    self.raw_pos = 0;
                     let Some(timeout) = self.silence_timeout else {
                         return Err(UpstreamFailure::Timeout);
                     };
                     if self.cancel.is_none() {
                         return Err(UpstreamFailure::Timeout);
                     }
-                    let deadline = *wait_deadline
-                        .get_or_insert_with(|| Instant::now() + timeout);
+                    let deadline = *wait_deadline.get_or_insert_with(|| Instant::now() + timeout);
                     let left = deadline.saturating_duration_since(Instant::now());
                     if left.is_zero() {
                         return Err(UpstreamFailure::Timeout);
@@ -340,11 +625,29 @@ impl UpstreamBody {
                     continue;
                 }
                 Err(error) if error.kind() == io::ErrorKind::TimedOut => {
+                    self.raw_buf.clear();
+                    self.raw_pos = 0;
                     return Err(UpstreamFailure::Timeout);
                 }
-                Err(_) => return Err(UpstreamFailure::ConnectionError),
+                Err(_) => {
+                    self.raw_buf.clear();
+                    self.raw_pos = 0;
+                    return Err(UpstreamFailure::ConnectionError);
+                }
             }
         }
+    }
+
+    fn read_raw_byte(&mut self) -> Result<Option<u8>, UpstreamFailure> {
+        if self.is_cancelled() {
+            return Ok(None);
+        }
+        if self.raw_pos >= self.raw_buf.len() && !self.refill_raw()? {
+            return Ok(None);
+        }
+        let byte = self.raw_buf[self.raw_pos];
+        self.raw_pos += 1;
+        Ok(Some(byte))
     }
 
     fn note_transport_end(&mut self, reason: &'static str) {
@@ -357,19 +660,29 @@ impl UpstreamBody {
     fn read_raw_line(&mut self) -> Result<Option<Vec<u8>>, UpstreamFailure> {
         let mut line = Vec::new();
         loop {
-            let Some(byte) = self.read_raw_byte()? else {
+            if self.is_cancelled() {
                 return Ok(if line.is_empty() { None } else { Some(line) });
-            };
-            if byte == b'\n' {
+            }
+            if self.raw_pos >= self.raw_buf.len() && !self.refill_raw()? {
+                return Ok(if line.is_empty() { None } else { Some(line) });
+            }
+            let avail = &self.raw_buf[self.raw_pos..];
+            if let Some(nl) = avail.iter().position(|&byte| byte == b'\n') {
+                if line.len() + nl > MAX_UPSTREAM_HEADER_BYTES {
+                    return Err(UpstreamFailure::Protocol);
+                }
+                line.extend_from_slice(&avail[..nl]);
+                self.raw_pos += nl + 1;
                 if line.last() == Some(&b'\r') {
                     line.pop();
                 }
                 return Ok(Some(line));
             }
-            line.push(byte);
-            if line.len() > MAX_UPSTREAM_HEADER_BYTES {
+            if line.len() + avail.len() > MAX_UPSTREAM_HEADER_BYTES {
                 return Err(UpstreamFailure::Protocol);
             }
+            line.extend_from_slice(avail);
+            self.raw_pos = self.raw_buf.len();
         }
     }
 }
@@ -424,21 +737,15 @@ pub(crate) fn post_compat(
         .map_err(|_| UpstreamFailure::ConnectionError)?;
     let uses_tls = upstream_uses_tls(&config.upstream_base_url);
     let (mut upstream, credential, timing_socket) = loop {
-        dispatch.wait(deadline).map_err(PostError::Admission)?;
         let credential = dispatch.upstream_credential();
-        let addresses: Vec<std::net::SocketAddr> = format!("{host}:{port}")
-            .to_socket_addrs()
-            .map_err(|_| UpstreamFailure::ConnectionError)?
-            .collect();
-        if addresses.is_empty() {
-            return Err(UpstreamFailure::ConnectionError.into());
-        }
+        let addresses = resolve_host_cached(&host, port)?;
         let remaining = remaining(deadline);
         if remaining.is_zero() {
             return Err(UpstreamFailure::Timeout.into());
         }
         let setup_timeout = remaining.min(UPSTREAM_SETUP_TIMEOUT);
         let socket = connect_first(addresses, setup_timeout)?;
+        let _ = socket.set_nodelay(true);
         let read_timeout = if streaming {
             remaining.min(config.socket_silence_timeout)
         } else {
@@ -450,45 +757,32 @@ pub(crate) fn post_compat(
             Some(socket.try_clone().map_err(|_|UpstreamFailure::ConnectionError)?)
         } else {None};
         let mut upstream: UpstreamStream = if uses_tls {
-            let mut tls =
+            let tls =
                 tls::wrap(socket, &host).map_err(|_| UpstreamFailure::ConnectionError)?;
-            if dispatch.first_gated_send() {
-                // rustls normally handshakes in write(). Finish setup first,
-                // so a fault or cancellation during the handshake is still
-                // observed before any model request bytes go to UM.
-                let setup_deadline = deadline.min(Instant::now() + setup_timeout);
-                while tls.conn.is_handshaking() {
-                    let left = setup_deadline.saturating_duration_since(Instant::now());
-                    if left.is_zero() {
-                        return Err(UpstreamFailure::ConnectionError.into());
-                    }
-                    let slice = Some(left.max(Duration::from_millis(1)));
-                    let _ = tls.sock.set_read_timeout(slice);
-                    let _ = tls.sock.set_write_timeout(slice);
-                    tls.conn
-                        .complete_io(&mut tls.sock)
-                        .map_err(|_| UpstreamFailure::ConnectionError)?;
-                }
-                let left = deadline.saturating_duration_since(Instant::now());
-                let _ = tls.sock.set_read_timeout(Some(
-                    read_timeout.min(left).max(Duration::from_millis(1)),
-                ));
-                let _ = tls.sock.set_write_timeout(Some(
-                    setup_timeout.min(left).max(Duration::from_millis(1)),
-                ));
-            }
             Box::new(tls)
         } else {
             Box::new(socket)
         };
-        let mut head = format!(
+        let extra_cap: usize = extra_headers
+            .iter()
+            .map(|(k, v)| k.len() + v.len() + 4)
+            .sum();
+        let coalesce_body = body.len() <= 64 * 1024;
+        let mut head = Vec::with_capacity(
+            160 + path.len()
+                + host_header.len()
+                + credential.value.len()
+                + extra_cap
+                + if coalesce_body { body.len() } else { 0 },
+        );
+        let _ = write!(
+            head,
             "POST {path} HTTP/1.1\r\nHost: {host_header}\r\n\
              Authorization: Bearer {}\r\nContent-Type: application/json\r\n\
              Content-Length: {}\r\nConnection: close\r\n",
             credential.value,
             body.len()
-        )
-        .into_bytes();
+        );
         for (name, value) in extra_headers {
             head.extend_from_slice(name.as_bytes());
             head.extend_from_slice(b": ");
@@ -507,11 +801,16 @@ pub(crate) fn post_compat(
         if Instant::now() >= deadline {
             return Err(UpstreamFailure::Timeout.into());
         }
-        upstream
-            .write_all(&head)
-            .and_then(|_| upstream.write_all(body))
-            .and_then(|_| upstream.flush())
-            .map_err(|_| UpstreamFailure::ConnectionError)?;
+        let write_result = if coalesce_body {
+            head.extend_from_slice(body);
+            upstream.write_all(&head).and_then(|_| upstream.flush())
+        } else {
+            upstream
+                .write_all(&head)
+                .and_then(|_| upstream.write_all(body))
+                .and_then(|_| upstream.flush())
+        };
+        write_result.map_err(|_| UpstreamFailure::ConnectionError)?;
         dispatch.mark("sent");
         if dispatch.first_sent.get().is_none(){dispatch.first_sent.set(Some(Instant::now()));}
         break (upstream, credential, timing_socket);
@@ -530,8 +829,8 @@ pub(crate) fn post_compat(
         error_text: None,
         body: UpstreamBody {
             stream: upstream,
-            buffered: leftover,
-            buffered_index: 0,
+            raw_buf: leftover,
+            raw_pos: 0,
             framing,
             has_framed_end,
             uses_tls,
@@ -557,28 +856,46 @@ fn framing_from_headers(headers: &HashMap<String, String>) -> Framing {
 
 type ResponseHead = (u16, HashMap<String, String>, Vec<u8>);
 
-fn read_head(stream: &mut dyn Read,timing:Option<(&TcpStream,Instant)>) -> Result<ResponseHead, UpstreamFailure> {
-    let mut last_budget=Duration::MAX;
+fn read_head(
+    stream: &mut dyn Read,
+    timing: Option<(&TcpStream, Instant)>,
+) -> Result<ResponseHead, UpstreamFailure> {
+    let mut last_budget = Duration::MAX;
     let mut raw = Vec::new();
-    let mut byte = [0u8; 1];
+    let mut chunk = [0u8; 8192];
+    let mut scan_from = 0usize;
     let header_end = loop {
-        if raw.ends_with(b"\r\n\r\n") {
-            break raw.len();
+        if raw.len() >= 4 {
+            if let Some(position) = raw[scan_from..]
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+            {
+                let end = scan_from + position + 4;
+                if end > MAX_UPSTREAM_HEADER_BYTES + 4 {
+                    return Err(UpstreamFailure::Protocol);
+                }
+                break end;
+            }
+            scan_from = raw.len().saturating_sub(3);
         }
         if raw.len() > MAX_UPSTREAM_HEADER_BYTES {
             return Err(UpstreamFailure::Protocol);
         }
-        if let Some((socket,deadline))=timing {
-            let left=remaining(deadline);
-            if left.is_zero(){return Err(UpstreamFailure::Timeout);}
-            if last_budget.saturating_sub(left)>=Duration::from_millis(1){
-                socket.set_read_timeout(Some(left.max(Duration::from_millis(1)))).map_err(|_|UpstreamFailure::ConnectionError)?;
-                last_budget=left;
+        if let Some((socket, deadline)) = timing {
+            let left = remaining(deadline);
+            if left.is_zero() {
+                return Err(UpstreamFailure::Timeout);
+            }
+            if last_budget.saturating_sub(left) >= Duration::from_millis(1) {
+                socket
+                    .set_read_timeout(Some(left.max(Duration::from_millis(1))))
+                    .map_err(|_| UpstreamFailure::ConnectionError)?;
+                last_budget = left;
             }
         }
-        match stream.read(&mut byte) {
+        match stream.read(&mut chunk) {
             Ok(0) => return Err(UpstreamFailure::Protocol),
-            Ok(_) => raw.push(byte[0]),
+            Ok(read) => raw.extend_from_slice(&chunk[..read]),
             Err(error)
                 if error.kind() == io::ErrorKind::TimedOut
                     || error.kind() == io::ErrorKind::WouldBlock =>
@@ -685,6 +1002,25 @@ impl StreamReader {
         self.map_received(received)
     }
 
+    /// Non-blocking poll for an already-queued item; `None` means the queue is empty.
+    pub fn try_next_item(&self) -> Option<NextItem> {
+        use std::sync::mpsc::TryRecvError;
+        let received = {
+            let mut receiver = self.receiver.borrow_mut();
+            receiver
+                .as_mut()
+                .map(|receiver| receiver.try_recv())
+                .unwrap_or(Err(TryRecvError::Disconnected))
+        };
+        match received {
+            Ok(StreamItem::Line(line)) => Some(NextItem::Line(line)),
+            Ok(StreamItem::End) => Some(NextItem::End),
+            Ok(StreamItem::Error(error)) => Some(NextItem::Error(error)),
+            Err(TryRecvError::Empty) => None,
+            Err(TryRecvError::Disconnected) => Some(self.finish()),
+        }
+    }
+
     fn map_received(&self, received: Result<StreamItem, RecvTimeoutError>) -> NextItem {
         match received {
             Ok(StreamItem::Line(line)) => NextItem::Line(line),
@@ -763,8 +1099,8 @@ fn produce(
             if cancel.load(Ordering::SeqCst) {
                 break None;
             }
-            match body.read_byte() {
-                Ok(None) => {
+            match body.read_line_into(&mut pending, MAX_UPSTREAM_LINE_BYTES) {
+                Ok(LineRead::Eof) => {
                     if cancel.load(Ordering::SeqCst) {
                         break None;
                     }
@@ -777,20 +1113,17 @@ fn produce(
                     }
                     break None;
                 }
-                Ok(Some(byte)) => {
-                    pending.push(byte);
-                    if pending.len() > MAX_UPSTREAM_LINE_BYTES {
-                        break Some(StreamError {
-                            name: "ValueError",
-                            timed_out: false,
-                        });
+                Ok(LineRead::Complete) => {
+                    let line = std::mem::take(&mut pending);
+                    if sender.send(StreamItem::Line(line)).is_err() {
+                        break None;
                     }
-                    if byte == b'\n' {
-                        let line = std::mem::take(&mut pending);
-                        if sender.send(StreamItem::Line(line)).is_err() {
-                            break None;
-                        }
-                    }
+                }
+                Ok(LineRead::TooLong) => {
+                    break Some(StreamError {
+                        name: "ValueError",
+                        timed_out: false,
+                    });
                 }
                 Err(failure) => {
                     if cancel.load(Ordering::SeqCst) {
@@ -998,8 +1331,8 @@ mod tests {
         let uses_tls = stream.uses_tls();
         UpstreamBody {
             stream: Box::new(stream),
-            buffered: Vec::new(),
-            buffered_index: 0,
+            raw_buf: Vec::new(),
+            raw_pos: 0,
             framing: Framing::Identity {
                 remaining: uses_tls.then_some(7),
             },

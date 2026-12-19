@@ -96,7 +96,7 @@ impl DisplaySeams {
 impl ShareReadSeams for DisplaySeams {
     fn auth_observation(&self) -> Option<Value> {
         self.auth.as_ref().map(|auth| {
-            crate::local_um_auth::auth_observation(
+            crate::gateway_auth::auth_observation(
                 auth.gateway_port,
                 auth.control_token_file.as_deref(),
             )

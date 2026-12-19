@@ -6,7 +6,7 @@
 
 use std::collections::{HashMap, VecDeque};
 use std::io::{Read, Write};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::net::{SocketAddr, TcpStream};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -25,7 +25,7 @@ use crate::tls::{self, UpstreamStream};
 use crate::upstream::MAX_UPSTREAM_ERROR_TEXT;
 use crate::upstream_fault::{
     fault_class_of_status, summarize_error_text, FaultClass, FaultObservation, FaultSource,
-    UpstreamFaultLog, NO_HEALTHY_UPSTREAM,
+    UpstreamFaultLog,
 };
 
 pub const CHAT2API_VERSION: &str = "1.0.0";
@@ -152,13 +152,8 @@ impl UpstreamClient {
         body: Option<&[u8]>,
         timeout: Duration,
     ) -> Result<UpstreamResponse, UpstreamFailure> {
-        let addresses: Vec<std::net::SocketAddr> = format!("{}:{}", self.host, self.port)
-            .to_socket_addrs()
-            .map_err(|_| UpstreamFailure::ConnectionError)?
-            .collect();
-        if addresses.is_empty() {
-            return Err(UpstreamFailure::ConnectionError);
-        }
+        let addresses = crate::upstream::resolve_host_cached(&self.host, self.port)
+            .map_err(|_| UpstreamFailure::ConnectionError)?;
         let mut last = UpstreamFailure::ConnectionError;
         let mut connected = None;
         for address in addresses {
@@ -174,6 +169,7 @@ impl UpstreamClient {
             }
         }
         let stream = connected.ok_or(last)?;
+        let _ = stream.set_nodelay(true);
         let _ = stream.set_read_timeout(Some(timeout));
         let _ = stream.set_write_timeout(Some(timeout));
         let mut stream: UpstreamStream = if self.tls {
@@ -181,29 +177,53 @@ impl UpstreamClient {
         } else {
             Box::new(stream)
         };
-        let mut request = format!(
+        let coalesce_body = body.is_some_and(|bytes| bytes.len() <= 64 * 1024);
+        let mut request = Vec::with_capacity(
+            192 + path.len()
+                + self.host_header.len()
+                + bearer.map_or(0, str::len)
+                + if coalesce_body {
+                    body.map_or(0, <[u8]>::len)
+                } else {
+                    0
+                },
+        );
+        let _ = write!(
+            request,
             "{method} {path} HTTP/1.1\r\nHost: {}\r\nAccept: application/json\r\n\
              Connection: close\r\n",
             self.host_header
         );
         if let Some(user_agent) = &self.user_agent {
-            request.push_str(&format!("User-Agent: {user_agent}\r\n"));
+            let _ = write!(request, "User-Agent: {user_agent}\r\n");
         }
         if let Some(bearer) = bearer {
-            request.push_str(&format!("Authorization: Bearer {bearer}\r\n"));
+            let _ = write!(request, "Authorization: Bearer {bearer}\r\n");
         }
         if let Some(body) = body {
-            request.push_str("Content-Type: application/json\r\n");
-            request.push_str(&format!("Content-Length: {}\r\n", body.len()));
+            let _ = write!(
+                request,
+                "Content-Type: application/json\r\nContent-Length: {}\r\n",
+                body.len()
+            );
         }
-        request.push_str("\r\n");
-        stream
-            .write_all(request.as_bytes())
-            .map_err(|_| UpstreamFailure::ConnectionError)?;
-        if let Some(body) = body {
+        request.extend_from_slice(b"\r\n");
+        if coalesce_body {
+            if let Some(body) = body {
+                request.extend_from_slice(body);
+            }
             stream
-                .write_all(body)
+                .write_all(&request)
                 .map_err(|_| UpstreamFailure::ConnectionError)?;
+        } else {
+            stream
+                .write_all(&request)
+                .map_err(|_| UpstreamFailure::ConnectionError)?;
+            if let Some(body) = body {
+                stream
+                    .write_all(body)
+                    .map_err(|_| UpstreamFailure::ConnectionError)?;
+            }
         }
         stream
             .flush()
@@ -248,8 +268,9 @@ impl UpstreamClient {
 
 fn read_upstream_response(stream: &mut dyn Read) -> Result<UpstreamResponse, UpstreamFailure> {
     let mut raw = Vec::new();
-    let mut buffer = [0u8; 4096];
+    let mut buffer = [0u8; 8192];
     let mut header_end = None;
+    let mut scan_from = 0usize;
     let mut content_length: Option<usize> = None;
     let mut chunked = false;
     loop {
@@ -295,10 +316,14 @@ fn read_upstream_response(stream: &mut dyn Read) -> Result<UpstreamResponse, Ups
         if raw.len() > 64 * 1024 * 1024 {
             return Err(UpstreamFailure::ConnectionError);
         }
-        if header_end.is_none() {
-            if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
-                header_end = Some(position + 4);
-                let head = String::from_utf8_lossy(&raw[..position]);
+        if header_end.is_none() && raw.len() >= 4 {
+            if let Some(position) = raw[scan_from..]
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+            {
+                let end = scan_from + position;
+                header_end = Some(end + 4);
+                let head = String::from_utf8_lossy(&raw[..end]);
                 for line in head.split("\r\n").skip(1) {
                     if let Some((name, value)) = line.split_once(':') {
                         let name = name.trim().to_ascii_lowercase();
@@ -313,6 +338,8 @@ fn read_upstream_response(stream: &mut dyn Read) -> Result<UpstreamResponse, Ups
                         }
                     }
                 }
+            } else {
+                scan_from = raw.len().saturating_sub(3);
             }
         }
     }
@@ -494,7 +521,6 @@ pub struct ProxyState {
     upstream: UpstreamClient,
     faults: UpstreamFaultLog,
     admin: crate::admin::AdminState,
-    pub(crate) recovery: Option<crate::upstream_recovery::Recovery>,
 }
 
 struct VerifiedBearer {
@@ -556,10 +582,6 @@ impl ProxyState {
             upstream: UpstreamClient::from_config(config)?,
             faults: UpstreamFaultLog::open(config.effective_upstream_fault_log()),
             admin: crate::admin::AdminState::new(config),
-            recovery: (config.role == Role::Local
-                && config.run_mode == crate::config::RunMode::Worker
-                && !config.desktop_instance)
-                .then(crate::upstream_recovery::Recovery::new),
         })
     }
 
@@ -840,7 +862,7 @@ impl ProxyState {
                 }),
             )
         };
-        self.observe_catalog(source, false, render)
+        self.observe_catalog(source, render)
             .unwrap_or_else(|| render(&CredentialObservation::superseded()))
     }
 
@@ -849,7 +871,6 @@ impl ProxyState {
     pub(crate) fn observe_catalog<T>(
         &self,
         source: FaultSource,
-        shared_recheck: bool,
         apply: impl FnOnce(&CredentialObservation) -> T,
     ) -> Option<T> {
         self.with_catalog_probe(
@@ -865,11 +886,6 @@ impl ProxyState {
                     observation.reason,
                     observation.upstream_status,
                 );
-                // The shared recheck applies this fault when it completes its
-                // generation. Registering it here would replace that generation.
-                if !shared_recheck && observation.confirms_outage() {
-                    self.observe_business_failure(observation.summary.as_deref());
-                }
                 self.record_catalog_fault(source, observation);
                 apply(observation)
             },
@@ -982,10 +998,7 @@ impl ProxyState {
                         summary: summarize_payload(&payload),
                     }
                 } else if (500..=599).contains(&status) {
-                    let summary = summarize_payload(&payload).or_else(|| {
-                        self.recovery.as_ref()?;
-                        explicit_outage_summary(&String::from_utf8_lossy(&response.body))
-                    });
+                    let summary = summarize_payload(&payload);
                     CredentialObservation {
                         verdict: "unknown",
                         reason: Some("upstream_5xx"),
@@ -1410,13 +1423,10 @@ impl ProxyState {
     /// Record contract-valid business success as recovery evidence.
     pub fn record_business_success(
         &self,
-        request_id: &str,
+        _request_id: &str,
         detail: &str,
         upstream_status: Option<u16>,
     ) {
-        if let Some(recovery) = &self.recovery {
-            recovery.business_succeeded(request_id);
-        }
         self.faults.record_recovery(
             FaultSource::BusinessRequest,
             upstream_status,
@@ -1431,27 +1441,12 @@ impl ProxyState {
         upstream_status: Option<u16>,
         summary: Option<String>,
     ) {
-        self.observe_business_failure(summary.as_deref());
         self.faults.record_failure(FaultObservation {
             class,
             upstream_status,
             summary,
             source: FaultSource::BusinessRequest,
         });
-    }
-
-    pub(crate) fn observe_business_failure(&self, summary: Option<&str>) {
-        if let Some(recovery) = &self.recovery {
-            recovery.observe_failure(summary == Some(NO_HEALTHY_UPSTREAM));
-        }
-    }
-
-    pub(crate) fn observe_explicit_outage(&self, text: &str) {
-        if let Some(recovery) = &self.recovery {
-            if explicit_outage_summary(text).is_some() {
-                recovery.observe_failure(true);
-            }
-        }
     }
 
     /// Record one final transport failure of a business request.
@@ -1758,28 +1753,6 @@ impl CredentialObservation {
         }
     }
 
-    fn confirms_outage(&self) -> bool {
-        self.verdict == "unknown" && self.summary.as_deref() == Some(NO_HEALTHY_UPSTREAM)
-    }
-
-    pub(crate) fn recovery_evidence(&self) -> crate::upstream_recovery::ProbeEvidence {
-        use crate::upstream_recovery::ProbeEvidence;
-        match self.verdict {
-            "valid" => ProbeEvidence::Valid,
-            "rejected" if self.upstream_status.is_some() => ProbeEvidence::AuthRequired,
-            "unknown"
-                if self.confirms_outage()
-                    || matches!(
-                        self.reason,
-                        Some("upstream_5xx" | "timeout" | "network_error" | "invalid_catalog_shape")
-                    ) =>
-            {
-                ProbeEvidence::Unavailable
-            }
-            _ => ProbeEvidence::Inconclusive,
-        }
-    }
-
     fn result_label(&self) -> &'static str {
         if self.verdict == "valid" {
             "valid"
@@ -1793,10 +1766,6 @@ fn summarize_payload(payload: &Option<Value>) -> Option<String> {
     payload
         .as_ref()
         .and_then(|payload| summarize_error_text(&payload.to_string()))
-}
-
-fn explicit_outage_summary(text: &str) -> Option<String> {
-    summarize_error_text(text).filter(|summary| summary == NO_HEALTHY_UPSTREAM)
 }
 
 enum CatalogApiKeyCommit {

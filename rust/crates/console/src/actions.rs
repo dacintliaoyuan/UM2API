@@ -6,8 +6,6 @@
 
 use serde_json::{json, Value};
 
-use crate::operation_manager::local_registry;
-
 pub fn action_catalogue() -> Value {
     json!({
         "actions": [
@@ -71,25 +69,4 @@ pub fn action_catalogue() -> Value {
             },
         ],
     })
-}
-
-/// The local role catalogue: the UM actions only. Share actions are not
-/// assembled locally. All twelve actions are enabled; `service.*` (#92) executes
-/// through the managed PowerShell runtime, the UM auth actions (#93) run in Rust,
-/// and the model-sync actions (#94) execute in-process.
-pub fn action_catalogue_local() -> Value {
-    let actions: Vec<Value> = local_registry()
-        .iter()
-        .map(|spec| {
-            json!({
-                "action": spec.name,
-                "enabled": spec.enabled,
-                "disabled_reason": spec.disabled_reason,
-                "cancelable": spec.cancelable,
-                "description": spec.description,
-                "param_schema": spec.param_schema,
-            })
-        })
-        .collect();
-    json!({"actions": actions})
 }

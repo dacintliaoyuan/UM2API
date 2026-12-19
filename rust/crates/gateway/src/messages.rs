@@ -334,7 +334,6 @@ fn forward_json_inner(context: &MessagesContext<'_, '_>, stats: &mut AttemptStat
                 return result;
             }
             Err(PostError::Transport(failure)) => {
-                context.state.proxy.observe_business_failure(None);
                 last.record_transport(failure);
                 if let Some(plan) = retry_state.plan(
                     RetryOutcome::Transport,
@@ -492,7 +491,6 @@ fn forward_stream_inner(
                 return result;
             }
             Err(PostError::Transport(failure)) => {
-                context.state.proxy.observe_business_failure(None);
                 last.record_transport(failure);
                 if let Some(plan) = retry_state.plan(
                     RetryOutcome::Transport,

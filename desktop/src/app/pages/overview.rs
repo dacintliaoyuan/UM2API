@@ -44,6 +44,7 @@ use crate::app::RequestPreset;
 use crate::config::{RequestResult, TimeRange};
 use crate::gateway::ControlToken;
 use crate::gateway::{GatewayState, StopReason};
+use crate::ledger_query::{desktop_overview, DesktopOverview, UmQueryError};
 use crate::maintenance::{action_result, read_records, Action, MenuState, RecordsView};
 use crate::overview::{
     read_fault_history, read_overview_with_status, status_line, FaultHistory, Overview, Probe,
@@ -58,7 +59,6 @@ use crate::usage::{
     request_summary, usage_failure, usage_view, Coverage, Range, RequestSource, RequestSummary,
     UsageView,
 };
-use um_console::local_um::{desktop_overview, DesktopOverview, UmQueryError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageEvent {
@@ -1300,7 +1300,7 @@ mod tests {
         login: &LoginRounds,
         service: &ServiceView,
     ) -> (LedgerSnapshot, crate::recent_issues::RecentIssues) {
-        let overview = um_console::local_um::desktop_overview(
+        let overview = crate::ledger_query::desktop_overview(
             ledger,
             range.key(),
             range.query_time(now),
@@ -1644,7 +1644,7 @@ mod tests {
         );
 
         let snapshot = ledger_snapshot_from_overview(
-            Err(um_console::local_um::UmQueryError(
+            Err(crate::ledger_query::UmQueryError(
                 "synthetic overview failure".to_string(),
             )),
             &login,

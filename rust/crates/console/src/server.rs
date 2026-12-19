@@ -26,21 +26,18 @@ use crate::body::{
     CONSOLE_MAX_REQUEST_BYTES,
 };
 use crate::cloud_ops::cloud_ops_status;
-use crate::config::{ConfigError, ConsoleConfig, Role};
+use crate::config::{ConfigError, ConsoleConfig};
 use crate::display::{display_session, display_state};
 use crate::display_grant::{DisplayGrants, DISPLAY_SESSION_COOKIE};
 use crate::display_relay::{DisplayRelay, WEBSOCKET_PATH};
 use crate::error::ConsoleError;
-use crate::gateway_connection;
-use crate::local_logs::{self, LogPaths};
-use crate::local_stats::{self, StatsPaths};
-use crate::local_um::{self, UmQueryError};
+use crate::login_rounds;
 use crate::metering::{self, UsageFilters};
 use crate::operation_manager::{
     ActionExecutor, ActionFailure, OperationContext, OperationError, OperationManagerSlot,
 };
 use crate::operations::OperationsReader;
-use crate::runtime::{LinuxPidFileFacts, LocalTcpFacts, RuntimeFacts, RuntimeSnapshot};
+use crate::runtime::{LinuxPidFileFacts, RuntimeFacts, RuntimeSnapshot};
 use crate::session::{SessionState, SESSION_COOKIE, SESSION_TTL_SECONDS};
 use crate::share_auth::{control_token_ok, management_write_auth, ManagementAuth};
 use crate::share_read::{control_status, DisplaySeams, ShareReadSeams, ShareReadStore};
@@ -63,29 +60,6 @@ const CLOUD_CAPABILITY_PREFIXES: [&str; 9] = [
     "um",
 ];
 
-/// The local role's action executor: service actions run through the managed
-/// PowerShell runtime (#92), UM auth actions run in Rust (#93), and the model
-/// catalog/context actions run in-process (#94). No action starts a Python child.
-struct LocalActionExecutor {
-    service: crate::service_actions::LocalActionExecutor,
-    auth: crate::local_um_auth::LocalActionExecutor,
-}
-
-impl ActionExecutor for LocalActionExecutor {
-    fn execute(
-        &self,
-        action: &str,
-        target: &str,
-        params: &Map<String, Value>,
-        ctx: &OperationContext,
-    ) -> Result<Value, ActionFailure> {
-        if crate::local_um_auth::UmAuthExecutor::handles(action) {
-            return self.auth.execute(action, target, params, ctx);
-        }
-        self.service.execute(action, target, params, ctx)
-    }
-}
-
 pub struct ConsoleServer;
 
 /// #107: the cloud console executes the ONE explicit visible login through the
@@ -106,7 +80,7 @@ impl ActionExecutor for CloudActionExecutor {
     ) -> Result<Value, ActionFailure> {
         if action == "account.login" {
             ctx.raise_if_cancelled()?;
-            return crate::local_um_auth::start_login(
+            return crate::gateway_auth::start_login(
                 self.gateway_port,
                 self.control_token_file.as_deref(),
             );
@@ -130,9 +104,6 @@ pub struct AppState {
     pub session: SessionState,
     pub display_grants: DisplayGrants,
     pub display: DisplayRelay,
-    local_ledger: std::path::PathBuf,
-    local_service_log: std::path::PathBuf,
-    local_watch_dir: Option<std::path::PathBuf>,
     services_cache: Mutex<Option<(Value, Instant)>>,
 }
 
@@ -175,10 +146,7 @@ pub struct ServerHandle {
 impl ConsoleServer {
     pub fn start(config: ConsoleConfig) -> Result<ServerHandle, ServerError> {
         config.validate_bind_policy().map_err(ServerError::Config)?;
-        let runtime: Arc<dyn RuntimeFacts> = match config.role {
-            Role::Local => Arc::new(LocalTcpFacts::new(config.gateway_port)),
-            Role::Cloud => Arc::new(LinuxPidFileFacts::from_config(&config)),
-        };
+        let runtime: Arc<dyn RuntimeFacts> = Arc::new(LinuxPidFileFacts::from_config(&config));
         // #111: the production entry point is the only place that replaces
         // the honest unwired write seam, and only when the broker socket and
         // control key are both readable (`production_write_seams` keeps the
@@ -238,32 +206,11 @@ impl ConsoleServer {
         share_seams: Arc<dyn ShareReadSeams>,
         write_seams: Arc<dyn ShareWriteSeams>,
     ) -> Result<ServerHandle, ServerError> {
-        // The local role executes the service actions through the managed
-        // PowerShell runtime (#92), the UM auth actions in Rust (#93), and the
-        // model-sync actions in-process (#94); the cloud role keeps its honest
-        // unwired default.
-        let executor: Arc<dyn crate::operation_manager::ActionExecutor> = match config.role {
-            Role::Local => {
-                let retained =
-                    Arc::new(crate::retained_actions::RetainedActionExecutor::from_config(&config));
-                let service_control = Arc::new(
-                    crate::service_actions::PowerShellServiceExecutor::from_config(&config),
-                );
-                let auth = crate::local_um_auth::UmAuthExecutor::from_config(
-                    &config,
-                    Arc::clone(&runtime),
-                    service_control,
-                );
-                Arc::new(LocalActionExecutor {
-                    service: crate::service_actions::LocalActionExecutor::from_config(&config),
-                    auth: crate::local_um_auth::LocalActionExecutor::new(auth, retained),
-                })
-            }
-            Role::Cloud => Arc::new(CloudActionExecutor {
+        let executor: Arc<dyn crate::operation_manager::ActionExecutor> =
+            Arc::new(CloudActionExecutor {
                 gateway_port: config.gateway_port,
                 control_token_file: config.control_token_file.clone(),
-            }),
-        };
+            });
         Self::start_with_wiring(
             config,
             runtime,
@@ -281,15 +228,11 @@ impl ConsoleServer {
         write_seams: Arc<dyn ShareWriteSeams>,
     ) -> Result<ServerHandle, ServerError> {
         config.validate_bind_policy().map_err(ServerError::Config)?;
-        let registry = match config.role {
-            Role::Local => crate::operation_manager::local_registry(),
-            Role::Cloud => crate::operation_manager::cloud_registry(),
-        };
         let operation_manager = OperationManagerSlot::with_registry(
             config.console_state_file.clone(),
             config.console_lock_dir.clone(),
             executor,
-            registry,
+            crate::operation_manager::cloud_registry(),
         );
         let state = Arc::new(AppState {
             operations: OperationsReader::new(config.console_state_file.clone()),
@@ -308,9 +251,6 @@ impl ConsoleServer {
             session: SessionState::with_code_file(config.usage_session_code_file.clone()),
             display_grants: DisplayGrants::new(),
             display: DisplayRelay::new(config.display.clone()),
-            local_ledger: config.usage_log.clone(),
-            local_service_log: config.service_log.clone(),
-            local_watch_dir: config.watch_dir.clone(),
             config: config.clone(),
             runtime,
             summary: SummaryCache::for_config(&config),
@@ -333,7 +273,10 @@ impl ConsoleServer {
                         });
                     }
                     Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                        thread::sleep(Duration::from_millis(2));
+                        let _ = um_gateway::tls::wait_listener_readable(
+                            &listener,
+                            Duration::from_millis(50),
+                        );
                     }
                     Err(_) => break,
                 }
@@ -405,6 +348,7 @@ fn handle_connection(state: Arc<AppState>, mut stream: TcpStream) {
     // accepted sockets, so restore blocking reads and let the read timeout cover
     // a client that connects before it sends its request.
     let _ = stream.set_nonblocking(false);
+    let _ = stream.set_nodelay(true);
     let _ = stream.set_read_timeout(Some(IDLE_CONNECTION_TIMEOUT));
     let _ = stream.set_write_timeout(Some(IDLE_CONNECTION_TIMEOUT));
     loop {
@@ -448,7 +392,6 @@ fn handle_connection(state: Arc<AppState>, mut stream: TcpStream) {
 fn dispatch(state: &AppState, request: &Request, console_port: u16) -> Response {
     if !host_allowed(request.headers.get("Host").unwrap_or_default())
         || !origin_allowed(request.headers.get("Origin"), console_port)
-        || (state.config.role == Role::Local && has_proxy_metadata(&request.headers))
     {
         return ConsoleError::local_only().response();
     }
@@ -535,10 +478,8 @@ fn dispatch(state: &AppState, request: &Request, console_port: u16) -> Response 
     let rest: Vec<&str> = segments.iter().skip(2).copied().collect();
     // #116: the cloud console assembles exactly one UM read face — the durable
     // login-round history written by 8003. Every other `um/*` face stays 503.
-    let cloud_login_rounds = state.config.role == Role::Cloud
-        && method == "GET"
-        && rest.as_slice() == ["um", "login-rounds"];
-    if state.config.role == Role::Cloud && !cloud_login_rounds {
+    let cloud_login_rounds = method == "GET" && rest.as_slice() == ["um", "login-rounds"];
+    if !cloud_login_rounds {
         if let Some(blocked) = rest
             .first()
             .filter(|prefix| CLOUD_CAPABILITY_PREFIXES.contains(prefix))
@@ -546,22 +487,8 @@ fn dispatch(state: &AppState, request: &Request, console_port: u16) -> Response 
             return ConsoleError::capability_not_assembled(blocked).response();
         }
     }
-    if state.config.role == Role::Local {
-        if let Some(response) = handle_local_usage_read(state, method, &rest, &target) {
-            return response;
-        }
-    }
-    if rest.first() == Some(&"um") {
-        if method != "GET" {
-            return ConsoleError::unknown_path().response();
-        }
-        if rest.as_slice() == ["um", "login-rounds"] {
-            return handle_um_login_rounds(state, &target);
-        }
-        if state.config.role == Role::Local {
-            return handle_local_um(state, &rest, &target);
-        }
-        return ConsoleError::capability_not_assembled("um").response();
+    if cloud_login_rounds {
+        return handle_um_login_rounds(state, &target);
     }
     match method {
         "GET" => handle_console_get(state, &rest, &target),
@@ -967,167 +894,9 @@ fn required_positive_expected_version(
     }
 }
 
-/// `usagesrv.py` local usage faces: usage-tokens/usage-rates/stats read the
-/// private chat2api ledger and the frozen DSH snapshot. Only exact GET paths
-/// are assembled; anything else keeps falling through to the unknown-path answer.
-fn handle_local_usage_read(
-    state: &AppState,
-    method: &str,
-    rest: &[&str],
-    raw_target: &str,
-) -> Option<Response> {
-    if method != "GET" {
-        return None;
-    }
-    let paths = || StatsPaths {
-        usage_log: state.config.usage_log.clone(),
-        dsh_snapshot: state.config.dsh_snapshot.clone(),
-    };
-    match rest {
-        ["usage-tokens"] => {
-            let days = match query_value(raw_target, "days") {
-                None => 14,
-                Some(raw) => match raw.trim().parse::<i64>() {
-                    Ok(days) => days,
-                    Err(_) => {
-                        return Some(
-                            ConsoleError::new(
-                                400,
-                                json!({"error": "invalid_usage_query",
-                                        "detail": "days 必须是整数"}),
-                            )
-                            .response(),
-                        );
-                    }
-                },
-            };
-            Some(send_json(
-                200,
-                &local_stats::usage_tokens(&paths(), days, epoch_seconds() as f64 * 1000.0),
-            ))
-        }
-        ["log-overview"] => {
-            let cursors: Vec<String> = query_values(raw_target)
-                .get("cursor")
-                .cloned()
-                .unwrap_or_default()
-                .iter()
-                .map(|cursor| cursor.chars().take(512).collect())
-                .collect();
-            let q = query_value(raw_target, "q");
-            let level = query_value(raw_target, "level");
-            let since = query_value(raw_target, "since");
-            let until = query_value(raw_target, "until");
-            let registry = local_logs::build_registry(&LogPaths::from_config(&state.config));
-            Some(send_json(
-                200,
-                &local_logs::log_overview_payload(
-                    &registry,
-                    &cursors,
-                    q.as_deref(),
-                    level.as_deref(),
-                    since.as_deref(),
-                    until.as_deref(),
-                ),
-            ))
-        }
-        ["log-entries"] => {
-            let source = query_value(raw_target, "source").unwrap_or_default();
-            let category = query_value(raw_target, "category").unwrap_or_default();
-            let cursor = query_value(raw_target, "cursor");
-            let q = query_value(raw_target, "q");
-            let level = query_value(raw_target, "level");
-            let since = query_value(raw_target, "since");
-            let until = query_value(raw_target, "until");
-            let rotation = query_value(raw_target, "rotation")
-                .map(|raw| raw.trim().parse::<i64>().unwrap_or(-1));
-            let request_id = query_value(raw_target, "request_id");
-            let registry = local_logs::build_registry(&LogPaths::from_config(&state.config));
-            Some(send_json(
-                200,
-                &local_logs::log_entries_payload(
-                    &registry,
-                    &source,
-                    &category,
-                    cursor.as_deref(),
-                    q.as_deref(),
-                    level.as_deref(),
-                    since.as_deref(),
-                    until.as_deref(),
-                    rotation,
-                    request_id.as_deref(),
-                ),
-            ))
-        }
-        ["log-sources"] => Some(send_json(
-            200,
-            &local_logs::registry_payload(&LogPaths::from_config(&state.config)),
-        )),
-        ["stats"] => {
-            let date_from = query_value(raw_target, "from").unwrap_or_default();
-            let date_to = query_value(raw_target, "to").unwrap_or_default();
-            let csv_list = |name: &str| {
-                let raw = query_value(raw_target, name).unwrap_or_default();
-                let values: Vec<String> = raw
-                    .split(',')
-                    .map(|value| value.trim().to_string())
-                    .filter(|value| !value.is_empty())
-                    .collect();
-                if values.is_empty() {
-                    None
-                } else {
-                    Some(values)
-                }
-            };
-            let sources = csv_list("sources");
-            let models = csv_list("models");
-            match local_stats::bounded_stats(
-                &paths(),
-                &date_from,
-                &date_to,
-                sources.as_deref(),
-                models.as_deref(),
-            ) {
-                Ok(payload) => Some(send_json(200, &payload)),
-                Err(error) => Some(
-                    ConsoleError::new(
-                        400,
-                        json!({"error": "invalid_stats_query", "detail": error.0}),
-                    )
-                    .response(),
-                ),
-            }
-        }
-        ["usage-rates"] => {
-            let hours = match query_value(raw_target, "hours") {
-                None => 24,
-                Some(raw) => match raw.trim().parse::<i64>() {
-                    Ok(hours) => hours,
-                    Err(_) => {
-                        return Some(
-                            ConsoleError::new(
-                                400,
-                                json!({"error": "invalid_usage_query",
-                                        "detail": "hours 必须是整数"}),
-                            )
-                            .response(),
-                        );
-                    }
-                },
-            };
-            Some(send_json(
-                200,
-                &local_stats::usage_rates(&paths(), hours, epoch_seconds() as f64 * 1000.0),
-            ))
-        }
-        _ => None,
-    }
-}
-
-/// #115/#116: the one read face both the local 8001 and cloud 8002 consoles
-/// share. It only parses the file the gateway writes; a missing file is an empty
-/// history, an unreadable one is an error, and the read never probes, logs in or
-/// appends a record.
+/// #116: the durable login-round history read face. It only parses the file the
+/// cloud 8003 gateway writes; a missing file is an empty history, an unreadable
+/// one is an error, and the read never probes, logs in or appends a record.
 fn handle_um_login_rounds(state: &AppState, raw_target: &str) -> Response {
     let query = query_values(raw_target);
     let value = |name: &str| query.get(name).and_then(|values| values.first()).cloned();
@@ -1157,17 +926,12 @@ fn handle_um_login_rounds(state: &AppState, raw_target: &str) -> Response {
             }
         },
     };
-    let scope = if state.config.role == Role::Cloud {
-        "云端 8003"
-    } else {
-        "本机 8000"
-    };
-    match local_um::um_login_rounds_scoped(
+    match login_rounds::um_login_rounds_scoped(
         &state.config.login_history_file,
         round,
         value("q").as_deref(),
         limit,
-        scope,
+        "云端 8003",
     ) {
         Ok(payload) => send_json(200, &payload),
         Err(error) => ConsoleError::new(
@@ -1178,167 +942,11 @@ fn handle_um_login_rounds(state: &AppState, raw_target: &str) -> Response {
     }
 }
 
-fn handle_local_um(state: &AppState, rest: &[&str], raw_target: &str) -> Response {
-    if rest.len() != 2 {
-        return ConsoleError::unknown_path().response();
-    }
-    let query = query_values(raw_target);
-    let value = |name: &str| query.get(name).and_then(|values| values.first()).cloned();
-    let now_ms = epoch_seconds() as f64 * 1000.0;
-    let result = match rest[1] {
-        "auth-status" => {
-            return match crate::local_um_auth::read_um_auth_status(
-                state.config.gateway_port,
-                state.config.control_token_file.as_deref(),
-            ) {
-                Ok(status) => send_json(200, &status),
-                Err(failure) => ConsoleError::new(
-                    503,
-                    json!({"error": failure.code, "detail": failure.message}),
-                ).response(),
-            };
-        }
-        "today" => Ok(local_um::um_today(&state.local_ledger, now_ms)),
-        "trend" => local_um::um_trend(
-            &state.local_ledger,
-            value("range").as_deref().unwrap_or("7d"),
-            now_ms,
-        ),
-        "requests" => {
-            let limit = match value("limit") {
-                None => 50,
-                Some(raw) => match raw.trim().parse::<i64>() {
-                    Ok(limit) => limit,
-                    Err(_) => {
-                        return ConsoleError::new(
-                            400,
-                            json!({"error": "invalid_um_query", "detail": "limit 必须是整数"}),
-                        )
-                        .response();
-                    }
-                },
-            };
-            local_um::um_requests(
-                &state.local_ledger,
-                value("window").as_deref().unwrap_or("today"),
-                value("model").as_deref(),
-                value("result").as_deref().unwrap_or("all"),
-                value("search").as_deref().unwrap_or(""),
-                value("cursor").as_deref(),
-                limit,
-                now_ms,
-            )
-        }
-        "logs" => {
-            let limit = match value("limit") {
-                None => 80,
-                Some(raw) => match raw.trim().parse::<i64>() {
-                    Ok(limit) => limit,
-                    Err(_) => {
-                        return ConsoleError::new(
-                            400,
-                            json!({"error": "invalid_um_query", "detail": "limit 必须是整数"}),
-                        )
-                        .response();
-                    }
-                },
-            };
-            let levels: Vec<String> = value("levels")
-                .unwrap_or_default()
-                .split(',')
-                .map(|level| level.trim().to_string())
-                .filter(|level| !level.is_empty())
-                .collect();
-            let payload = local_um::um_logs(
-                &state.local_service_log,
-                state.local_watch_dir.as_deref(),
-                value("window").as_deref().unwrap_or("today"),
-                &levels,
-                value("source").as_deref().unwrap_or("service"),
-                value("cursor").as_deref(),
-                limit,
-                now_ms,
-            );
-            if payload["status"] == json!("error") {
-                return ConsoleError::new(
-                    400,
-                    json!({"error": "invalid_um_query", "detail": payload["error"]}),
-                )
-                .response();
-            }
-            return send_json(200, &payload);
-        }
-        "login-rounds" => return handle_um_login_rounds(state, raw_target),
-        "request-logs" => {
-            let limit = match value("limit") {
-                None => 100,
-                Some(raw) => match raw.trim().parse::<i64>() {
-                    Ok(limit) => limit,
-                    Err(_) => {
-                        return ConsoleError::new(
-                            400,
-                            json!({"error": "invalid_um_query", "detail": "limit 必须是整数"}),
-                        )
-                        .response();
-                    }
-                },
-            };
-            local_um::um_request_logs(
-                &state.local_service_log,
-                state.local_watch_dir.as_deref(),
-                value("request_id").as_deref().unwrap_or(""),
-                limit,
-                now_ms,
-            )
-        }
-        "upstream-faults" => {
-            return match crate::upstream_faults::upstream_faults(
-                &state.config.upstream_fault_log,
-            ) {
-                Ok(payload) => send_json(200, &payload),
-                Err(error) => invalid_um_query(&error),
-            };
-        }
-        "maintenance" => {
-            let limit = match value("limit") {
-                None => 50,
-                Some(raw) => match raw.trim().parse::<i64>() {
-                    Ok(limit) => limit,
-                    Err(_) => {
-                        return ConsoleError::new(
-                            400,
-                            json!({"error": "invalid_um_query", "detail": "limit 必须是整数"}),
-                        )
-                        .response();
-                    }
-                },
-            };
-            Ok(local_um::um_maintenance(&state.operations, limit))
-        }
-        _ => return ConsoleError::unknown_path().response(),
-    };
-    match result {
-        Ok(payload) => send_json(200, &payload),
-        Err(error) => invalid_um_query(&error),
-    }
-}
-
-fn invalid_um_query(error: &UmQueryError) -> Response {
-    ConsoleError::new(400, json!({"error": "invalid_um_query", "detail": error.0})).response()
-}
-
 fn handle_console_get(state: &AppState, rest: &[&str], raw_target: &str) -> Response {
     match rest {
         ["services"] => services_response(state),
         ["health"] => health_response(state),
-        ["actions"] => send_json(
-            200,
-            &if state.config.role == Role::Local {
-                crate::actions::action_catalogue_local()
-            } else {
-                action_catalogue()
-            },
-        ),
+        ["actions"] => send_json(200, &action_catalogue()),
         ["share-management", "status"] => match state.share.status(&*state.share_seams) {
             Ok(payload) => send_json(200, &with_last_publication_failure(state, payload)),
             Err(error) => error.response(),
@@ -1363,7 +971,6 @@ fn handle_console_get(state: &AppState, rest: &[&str], raw_target: &str) -> Resp
             200,
             &cloud_ops_status(state.config.security_state_file.as_deref()),
         ),
-        ["gateway-connection"] => gateway_connection_response(state, raw_target),
         ["share-management", "display-session"] => send_json(
             200,
             &display_session(state.share_seams.display_availability()),
@@ -1777,7 +1384,7 @@ fn handle_share_management_write(
 /// round. The control token is only sent to the gateway and never copied into the
 /// response.
 fn handle_backend_login_start(state: &AppState) -> Response {
-    match crate::local_um_auth::start_login(
+    match crate::gateway_auth::start_login(
         state.config.gateway_port,
         state.config.control_token_file.as_deref(),
     ) {
@@ -1795,7 +1402,7 @@ fn handle_backend_login_start(state: &AppState) -> Response {
 }
 
 fn handle_backend_login_cancel(state: &AppState) -> Response {
-    match crate::local_um_auth::cancel_login(
+    match crate::gateway_auth::cancel_login(
         state.config.gateway_port,
         state.config.control_token_file.as_deref(),
     ) {
@@ -2105,43 +1712,6 @@ fn safe_detail(message: &str) -> Option<String> {
     Some(text.chars().take(200).collect())
 }
 
-fn gateway_connection_response(state: &AppState, raw_target: &str) -> Response {
-    let service = query_value(raw_target, "service").unwrap_or_default();
-    if service != gateway_connection::SERVICE {
-        return ConsoleError::new(
-            400,
-            json!({
-                "error": "invalid_service",
-                "detail": "service 必须是 chat2api",
-            }),
-        )
-        .response();
-    }
-    let row = match state.runtime.snapshot() {
-        Ok(snapshot) => Some(json!({
-            "key": "chat2api",
-            "display_name": "chat2api",
-            "port": state.config.gateway_port,
-            "state": snapshot.display_state(),
-            "healthy": snapshot.healthy,
-            "detail": snapshot.detail,
-            "process_ids": snapshot.process_ids,
-        })),
-        Err(_) => None,
-    };
-    match gateway_connection::connection_info(&service, row.as_ref(), epoch_seconds()) {
-        Ok(payload) => send_json(200, &payload),
-        Err(_) => ConsoleError::new(
-            503,
-            json!({
-                "error": "connection_info_unavailable",
-                "detail": "连接信息读取失败：GatewayConnectionError；按未知处理，不返回猜测值",
-            }),
-        )
-        .response(),
-    }
-}
-
 fn services_response(state: &AppState) -> Response {
     let now = Instant::now();
     if let Ok(cache) = state.services_cache.lock() {
@@ -2179,26 +1749,6 @@ fn health_response(state: &AppState) -> Response {
         Ok(snapshot) => snapshot,
         Err(_) => return ConsoleError::runtime_unavailable().response(),
     };
-    if state.config.role == Role::Local {
-        let (service_state, http_status, note) = match snapshot.state.as_str() {
-            "running" => ("listening", Value::Null, "TCP 端口可达（未做 HTTP 探测）"),
-            "unknown" => ("unknown", Value::Null, "TCP 连接超时（探测未定，非未监听）"),
-            _ => ("not_listening", Value::Null, "loopback 端口未监听"),
-        };
-        return send_json(
-            200,
-            &json!({
-                "checked_at": epoch_seconds(),
-                "cached": false,
-                "services": [
-                    {"id": "chat2api", "port": state.config.gateway_port,
-                     "state": service_state, "http_status": http_status, "note": note},
-                    {"id": "usagesrv", "port": state.config.port,
-                     "state": "listening", "note": "console host itself"},
-                ],
-            }),
-        );
-    }
     let mut services = vec![service_row(state, &snapshot)];
     services.push(json!({
         "id": "usagesrv",
@@ -2221,28 +1771,13 @@ fn services_payload(state: &AppState, snapshot: &RuntimeSnapshot) -> Value {
         "ok": true,
         "services": [service_row(state, snapshot)],
         "meta": {
-            "source": if state.config.role == Role::Local {
-                "local-runtime"
-            } else {
-                "linux-pid-file"
-            },
+            "source": "linux-pid-file",
             "generated_epoch": epoch_seconds(),
         },
     })
 }
 
 fn service_row(state: &AppState, snapshot: &RuntimeSnapshot) -> Value {
-    if state.config.role == Role::Local {
-        return json!({
-            "key": "chat2api",
-            "display_name": "chat2api",
-            "port": state.config.gateway_port,
-            "state": snapshot.display_state(),
-            "healthy": snapshot.healthy,
-            "detail": snapshot.detail,
-            "process_ids": snapshot.process_ids,
-        });
-    }
     json!({
         "key": "share-gateway",
         "display_name": "UM 分享入口 8100",

@@ -121,10 +121,28 @@ pub(crate) fn parse_log_record(line: &str) -> ParsedLogRecord {
 /// text reaches a Slint label or a log line. The raw service log is never
 /// modified; this only sanitizes the displayed text.
 pub fn sanitize_text(text: &str) -> String {
-    escape_control_chars(&redact_secrets(text))
+    if !may_contain_secret_bytes(text.as_bytes()) {
+        return escape_control_chars(text);
+    }
+    let redacted = redact_secrets(text);
+    if !needs_control_escape(&redacted) {
+        return redacted;
+    }
+    escape_control_chars(&redacted)
+}
+
+fn needs_control_escape(text: &str) -> bool {
+    if text.is_ascii() {
+        text.bytes().any(|b| b < 0x20 || b == 0x7f)
+    } else {
+        text.chars().any(|ch| ch == '\t' || ch.is_control())
+    }
 }
 
 fn escape_control_chars(text: &str) -> String {
+    if !needs_control_escape(text) {
+        return text.to_string();
+    }
     let mut out = String::with_capacity(text.len());
     for ch in text.chars() {
         match ch {
@@ -136,6 +154,60 @@ fn escape_control_chars(text: &str) -> String {
         }
     }
     out
+}
+
+/// Zero-allocation case-insensitive prefilter covering every key in `SECRET_KEYS`,
+/// `bearer`, `sk-`, and JSON `\uXXXX` escapes. A `false` result guarantees
+/// `redact_secrets` cannot modify any byte of the input.
+fn may_contain_secret_bytes(bytes: &[u8]) -> bool {
+    let len = bytes.len();
+    let mut i = 0usize;
+    while i < len {
+        match bytes[i].to_ascii_lowercase() {
+            b'\\' => {
+                if i + 1 < len && matches!(bytes[i + 1], b'u' | b'U') {
+                    return true;
+                }
+            }
+            b't' => {
+                if i + 5 <= len && bytes[i..i + 5].eq_ignore_ascii_case(b"token") {
+                    return true;
+                }
+            }
+            b's' => {
+                if (i + 3 <= len && bytes[i..i + 3].eq_ignore_ascii_case(b"sk-"))
+                    || (i + 6 <= len && bytes[i..i + 6].eq_ignore_ascii_case(b"secret"))
+                {
+                    return true;
+                }
+            }
+            b'p' => {
+                if i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"pass") {
+                    return true;
+                }
+            }
+            b'a' => {
+                if (i + 3 <= len && bytes[i..i + 3].eq_ignore_ascii_case(b"api"))
+                    || (i + 4 <= len && bytes[i..i + 4].eq_ignore_ascii_case(b"auth"))
+                {
+                    return true;
+                }
+            }
+            b'c' => {
+                if i + 7 <= len && bytes[i..i + 7].eq_ignore_ascii_case(b"control") {
+                    return true;
+                }
+            }
+            b'b' => {
+                if i + 6 <= len && bytes[i..i + 6].eq_ignore_ascii_case(b"bearer") {
+                    return true;
+                }
+            }
+            _ => {}
+        }
+        i += 1;
+    }
+    false
 }
 
 const SECRET_KEYS: &[&str] = &[
@@ -163,12 +235,24 @@ fn redact_secrets(text: &str) -> String {
 }
 
 fn redact_secrets_with_depth(text: &str, depth: usize) -> String {
+    if !may_contain_secret_bytes(text.as_bytes()) {
+        return text.to_string();
+    }
     let json_redacted = redact_json_secret_values(text, depth);
+    if !may_contain_secret_bytes(json_redacted.as_bytes()) {
+        return json_redacted;
+    }
     redact_inline_secrets_mode(&json_redacted, false)
 }
 
 fn redact_json_string_content(text: &str, depth: usize) -> String {
+    if !may_contain_secret_bytes(text.as_bytes()) {
+        return text.to_string();
+    }
     let json_redacted = redact_json_secret_values(text, depth);
+    if !may_contain_secret_bytes(json_redacted.as_bytes()) {
+        return json_redacted;
+    }
     redact_inline_secrets_mode(&json_redacted, true)
 }
 
@@ -265,11 +349,7 @@ fn is_management_secret_key(key: &str) -> bool {
 }
 
 fn serialized_string_may_contain_secret(text: &str) -> bool {
-    let lower = text.to_ascii_lowercase();
-    SECRET_KEYS.iter().any(|key| lower.contains(key))
-        || lower.contains("bearer")
-        || lower.contains("sk-")
-        || lower.contains("\\u")
+    may_contain_secret_bytes(text.as_bytes())
 }
 
 fn json_secret_key(token: &str) -> Option<(&'static str, bool)> {
@@ -561,7 +641,8 @@ fn secret_key_match(
     in_json_string: bool,
     json_container: &[u8],
 ) -> Option<InlineSecret> {
-    if bytes[cursor] == b'\'' {
+    let first = bytes[cursor].to_ascii_lowercase();
+    if first == b'\'' {
         if let Some((key, value_start, exact)) = single_quoted_management_key(bytes, cursor) {
             if value_start < bytes.len() {
                 return Some(InlineSecret {
@@ -572,9 +653,16 @@ fn secret_key_match(
                 });
             }
         }
+        return None;
+    }
+    if !matches!(first, b'a' | b'x' | b'c' | b'r' | b'p' | b's' | b't') {
+        return None;
     }
     for key in SECRET_KEYS {
         let key_bytes = key.as_bytes();
+        if key_bytes[0] != first {
+            continue;
+        }
         if !starts_with_ignore_case(bytes, cursor, key_bytes)
             || !is_secret_key_boundary(bytes, cursor, key_bytes.len())
         {

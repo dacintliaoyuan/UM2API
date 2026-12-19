@@ -15,16 +15,13 @@ export const paths = {
   here,
   console: resolve(here, "../.."),
   repoRoot: resolve(here, "../../.."),
-  fixtures: resolve(here, "fixtures/api.json"),
+  fixtures: resolve(here, "fixtures/cloud-api.json"),
 };
-/** Role candidates (ADR 0001, vite --mode candidate-local / candidate-cloud) and
- *  the synthetic fixtures each role is checked against. */
+/** Cloud role candidate (vite --mode candidate-cloud) and its synthetic fixtures. */
 export const ROLE_BUILDS = {
-  local: resolve(here, "../../release/candidate/local"),
   cloud: resolve(here, "../../release/candidate/cloud"),
 };
 export const ROLE_FIXTURES = {
-  local: resolve(here, "fixtures/api.json"),
   cloud: resolve(here, "fixtures/cloud-api.json"),
 };
 

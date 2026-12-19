@@ -4,6 +4,8 @@ use super::*;
 use std::collections::VecDeque;
 use std::sync::Condvar;
 
+const DESKTOP_QUEUE_MAX_BYTES: u64 = 64 * 1024 * 1024;
+
 #[derive(Default)]
 pub(super) struct Capacity {
     active: usize,
@@ -61,7 +63,7 @@ impl ModelDispatch<'_> {
             _ => 0,
         };
         if pool.waiting.len() >= limits.queue
-            || pool.bytes.saturating_add(bytes) > crate::ingress::DEFAULT_RECOVERY_QUEUE_MAX_BYTES
+            || pool.bytes.saturating_add(bytes) > DESKTOP_QUEUE_MAX_BYTES
         {
             return Err(
                 GatewayError::new(503, "本实例的请求等待队列已满", "desktop_queue_full")

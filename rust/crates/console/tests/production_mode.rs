@@ -15,7 +15,7 @@ use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use serde_json::json;
-use um_console::config::{BindMode, ConsoleConfig, Role};
+use um_console::config::{BindMode, ConsoleConfig};
 
 use support::*;
 
@@ -149,31 +149,24 @@ fn help_documents_candidate_and_production_modes() {
 }
 
 #[test]
-fn production_accepts_the_local_role_on_8001() {
+fn production_rejects_retired_local_role() {
     let temp = temp();
-    let mut config = base_config(&temp);
-    config.candidate = false;
-    config.bind_port = 8001;
-    config.role = Role::Local;
-    config
-        .validate_bind_policy()
-        .expect("production must accept local 8001");
-
     let mut command = console_command(&temp);
     command
         .arg("--mode")
         .arg("production")
         .arg("--bind-port")
-        .arg("8002")
+        .arg("8001")
         .arg("--role")
         .arg("local");
     let output = run_rejected(command);
-    assert!(
-        !output.status.success(),
-        "production local must refuse 8002"
+    assert_eq!(
+        output.status.code(),
+        Some(64),
+        "retired local role must be rejected as a usage error"
     );
     let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("8001"), "stderr: {stderr}");
+    assert!(stderr.contains("cloud"), "stderr: {stderr}");
 }
 
 #[test]

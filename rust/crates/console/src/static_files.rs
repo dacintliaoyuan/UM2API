@@ -4,7 +4,10 @@
 //! owns the root entry page, the build-identity gate and the dist static
 //! fallthrough; the cloud role keeps its existing unknown-path answer.
 
-use std::path::Path;
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, OnceLock};
+use std::time::SystemTime;
 
 use serde_json::{json, Value};
 
@@ -46,8 +49,8 @@ pub fn build_identity_error(dist_dir: &Path, role: Role, port: u16) -> Option<St
     };
     let role_value = object.get("role");
     let identity_role = match role_value.and_then(Value::as_str) {
-        Some("local") => Some(Role::Local),
-        Some("cloud") => Some(Role::Cloud),
+        Some("local") => Some("local"),
+        Some("cloud") => Some("cloud"),
         _ => None,
     };
     let Some(identity_role) = identity_role else {
@@ -56,11 +59,9 @@ pub fn build_identity_error(dist_dir: &Path, role: Role, port: u16) -> Option<St
             python_repr(role_value)
         ));
     };
-    if identity_role != role {
+    if identity_role != expected {
         return Some(format!(
-            "托管页面是 {} 角色的构建，本进程是 {expected} 角色：拒绝把 {} 控制台页面托管到 {port} 端口",
-            identity_role.as_str(),
-            identity_role.as_str()
+            "托管页面是 {identity_role} 角色的构建，本进程是 {expected} 角色：拒绝把 {identity_role} 控制台页面托管到 {port} 端口",
         ));
     }
     let line = object.get("line");
@@ -123,6 +124,66 @@ pub fn serve_index(dist_dir: &Path, role: Role, port: u16) -> Response {
     }
 }
 
+const STATIC_CACHE_MIN_BYTES: u64 = 4096;
+const STATIC_CACHE_MAX_FILE_BYTES: u64 = 8 * 1024 * 1024;
+const STATIC_CACHE_MAX_TOTAL_BYTES: usize = 32 * 1024 * 1024;
+
+struct StaticCacheEntry {
+    len: u64,
+    modified: Option<SystemTime>,
+    bytes: Vec<u8>,
+}
+
+struct StaticAssetCache {
+    entries: HashMap<PathBuf, StaticCacheEntry>,
+    total_bytes: usize,
+}
+
+fn read_static_cached(target: &Path) -> std::io::Result<Vec<u8>> {
+    let meta = std::fs::metadata(target)?;
+    let len = meta.len();
+    if !(STATIC_CACHE_MIN_BYTES..=STATIC_CACHE_MAX_FILE_BYTES).contains(&len) {
+        return std::fs::read(target);
+    }
+    let modified = meta.modified().ok();
+    static CACHE: OnceLock<Mutex<StaticAssetCache>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| {
+        Mutex::new(StaticAssetCache {
+            entries: HashMap::new(),
+            total_bytes: 0,
+        })
+    });
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.entries.get(target) {
+            if entry.len == len && entry.modified == modified {
+                return Ok(entry.bytes.clone());
+            }
+        }
+    }
+    let bytes = std::fs::read(target)?;
+    if let Ok(mut guard) = cache.lock() {
+        if let Some(old) = guard.entries.remove(target) {
+            guard.total_bytes = guard.total_bytes.saturating_sub(old.bytes.len());
+        }
+        if bytes.len() <= STATIC_CACHE_MAX_TOTAL_BYTES {
+            if guard.total_bytes + bytes.len() > STATIC_CACHE_MAX_TOTAL_BYTES {
+                guard.entries.clear();
+                guard.total_bytes = 0;
+            }
+            guard.total_bytes += bytes.len();
+            guard.entries.insert(
+                target.to_path_buf(),
+                StaticCacheEntry {
+                    len,
+                    modified,
+                    bytes: bytes.clone(),
+                },
+            );
+        }
+    }
+    Ok(bytes)
+}
+
 /// `usagesrv.py::_serve_console_static`: serve one regular file under the dist
 /// root with the Python MIME map and `Cache-Control: no-store`.
 pub fn serve_static(dist_dir: &Path, path: &str) -> Response {
@@ -139,7 +200,7 @@ pub fn serve_static(dist_dir: &Path, path: &str) -> Response {
     if !target.starts_with(&root) || !target.is_file() {
         return ConsoleError::unknown_path().response();
     }
-    match std::fs::read(&target) {
+    match read_static_cached(&target) {
         Ok(body) => Response::new(200, body)
             .with_header("Content-Type", static_content_type(&target))
             .with_header("Cache-Control", "no-store"),

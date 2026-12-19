@@ -21,15 +21,6 @@ pub const MAX_HEADER_BYTES: usize = 64 * 1024;
 /// Upper bound read into memory; a larger declared body is refused by policy.
 pub const HARD_BODY_CAP: u64 = 1024 * 1024 * 1024;
 
-/// Test for EOF without consuming any pipelined bytes.
-pub(crate) fn peer_disconnected(stream: &TcpStream, restore_timeout: Duration) -> bool {
-    let disconnected = peer_disconnected_nonblocking_preserving_timeout(stream);
-    if stream.read_timeout().ok().flatten() != Some(restore_timeout) {
-        let _ = stream.set_read_timeout(Some(restore_timeout));
-    }
-    disconnected
-}
-
 fn peek_disconnected(stream: &TcpStream) -> bool {
     if stream
         .set_read_timeout(Some(Duration::from_millis(1)))
@@ -128,11 +119,24 @@ fn peek_result_is_disconnected(result: io::Result<usize>) -> bool {
     }
 }
 
+#[cfg(test)]
 pub(crate) fn accept_connections(
+    shutdown: &AtomicBool,
+    accept: impl FnMut() -> io::Result<(TcpStream, SocketAddr)>,
+    start: impl FnMut(TcpStream, SocketAddr) -> io::Result<()>,
+    report: impl FnMut(&'static str, &io::Error),
+) {
+    accept_connections_with_wait(shutdown, accept, start, report, || {
+        thread::sleep(Duration::from_millis(2));
+    });
+}
+
+pub(crate) fn accept_connections_with_wait(
     shutdown: &AtomicBool,
     mut accept: impl FnMut() -> io::Result<(TcpStream, SocketAddr)>,
     mut start: impl FnMut(TcpStream, SocketAddr) -> io::Result<()>,
     mut report: impl FnMut(&'static str, &io::Error),
+    mut wait: impl FnMut(),
 ) {
     let mut last_accept_error: Option<Instant> = None;
     let mut last_spawn_error: Option<Instant> = None;
@@ -144,7 +148,7 @@ pub(crate) fn accept_connections(
                 Err(error) => ("thread_spawn", error, &mut last_spawn_error),
             },
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                thread::sleep(Duration::from_millis(2));
+                wait();
                 continue;
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
@@ -361,9 +365,16 @@ pub fn read_request_head(
 ) -> io::Result<Option<RequestHead>> {
     let mut raw = Vec::new();
     let mut buffer = [0u8; 4096];
+    let mut scan_from = 0usize;
     let header_end = loop {
-        if let Some(position) = raw.windows(4).position(|window| window == b"\r\n\r\n") {
-            break position + 4;
+        if raw.len() >= 4 {
+            if let Some(position) = raw[scan_from..]
+                .windows(4)
+                .position(|window| window == b"\r\n\r\n")
+            {
+                break scan_from + position + 4;
+            }
+            scan_from = raw.len().saturating_sub(3);
         }
         if raw.len() > MAX_HEADER_BYTES {
             return Err(io::Error::new(
@@ -638,30 +649,24 @@ mod tests {
     }
 
     #[test]
-    fn ingress_peer_check_detects_half_close_after_unread_data_and_restores_timeout() {
+    fn peer_check_detects_half_close_after_unread_data_and_preserves_timeout() {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let mut client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
         let (mut stream, _) = listener.accept().unwrap();
-        // The kernel can round a requested timeout up to its next clock tick.
-        // Compare the restored setting to the value this socket actually accepts.
         stream
             .set_read_timeout(Some(Duration::from_millis(654)))
             .unwrap();
-        let restore_timeout = stream.read_timeout().unwrap().expect("configured timeout");
-        stream
-            .set_read_timeout(Some(Duration::from_millis(111)))
-            .unwrap();
-        assert_ne!(stream.read_timeout().unwrap(), Some(restore_timeout));
+        let configured_timeout = stream.read_timeout().unwrap().expect("configured timeout");
 
         client.write_all(b"unread").unwrap();
         crate::tls::wait_tcp_readable(&stream, Duration::from_secs(1)).unwrap();
-        assert!(!peer_disconnected(&stream, restore_timeout));
-        assert_eq!(stream.read_timeout().unwrap(), Some(restore_timeout));
+        assert!(!peer_disconnected_nonblocking_preserving_timeout(&stream));
+        assert_eq!(stream.read_timeout().unwrap(), Some(configured_timeout));
 
         client.write_all(b"again").unwrap();
         client.shutdown(Shutdown::Write).unwrap();
         let deadline = Instant::now() + Duration::from_secs(1);
-        while !peer_disconnected(&stream, restore_timeout) {
+        while !peer_disconnected_nonblocking_preserving_timeout(&stream) {
             assert!(
                 Instant::now() < deadline,
                 "half-close after unread bytes was not observed before the deadline"
@@ -669,7 +674,7 @@ mod tests {
             thread::yield_now();
             thread::sleep(Duration::from_millis(1));
         }
-        assert_eq!(stream.read_timeout().unwrap(), Some(restore_timeout));
+        assert_eq!(stream.read_timeout().unwrap(), Some(configured_timeout));
 
         let mut bytes = [0u8; 11];
         stream.read_exact(&mut bytes).unwrap();
@@ -988,28 +993,49 @@ pub fn read_request_with_leftover(
 
 /// Write one response and report whether the connection must be closed.
 pub fn write_response(stream: &mut TcpStream, response: &Response) -> io::Result<()> {
-    let mut headers = response.headers.clone();
     let mut has_length = false;
     let mut has_connection = false;
-    for (name, _) in &headers {
+    let mut head_cap = 96;
+    for (name, value) in &response.headers {
+        head_cap += name.len() + value.len() + 4;
         if name.eq_ignore_ascii_case("content-length") {
             has_length = true;
-        }
-        if name.eq_ignore_ascii_case("connection") {
+        } else if name.eq_ignore_ascii_case("connection") {
             has_connection = true;
         }
     }
+    let coalesce_body = response.body.len() <= 64 * 1024;
+    let mut wire = Vec::with_capacity(if coalesce_body {
+        head_cap + response.body.len()
+    } else {
+        head_cap
+    });
+    let _ = write!(
+        wire,
+        "HTTP/1.1 {} {}\r\n",
+        response.status,
+        reason_phrase(response.status)
+    );
+    for (name, value) in &response.headers {
+        wire.extend_from_slice(name.as_bytes());
+        wire.extend_from_slice(b": ");
+        wire.extend_from_slice(value.as_bytes());
+        wire.extend_from_slice(b"\r\n");
+    }
     if !has_length {
-        headers.push((
-            "Content-Length".to_string(),
-            response.body.len().to_string(),
-        ));
+        let _ = write!(wire, "Content-Length: {}\r\n", response.body.len());
     }
     if response.close && !has_connection {
-        headers.push(("Connection".to_string(), "close".to_string()));
+        wire.extend_from_slice(b"Connection: close\r\n");
     }
-    write_response_head(stream, response.status, &headers)?;
-    stream.write_all(&response.body)?;
+    wire.extend_from_slice(b"\r\n");
+    if coalesce_body {
+        wire.extend_from_slice(&response.body);
+        stream.write_all(&wire)?;
+    } else {
+        stream.write_all(&wire)?;
+        stream.write_all(&response.body)?;
+    }
     stream.flush()
 }
 
@@ -1019,15 +1045,17 @@ pub fn write_response_head(
     status: u16,
     headers: &[(String, String)],
 ) -> io::Result<()> {
-    let mut head = format!("HTTP/1.1 {status} {}\r\n", reason_phrase(status));
+    let cap: usize = 64 + headers.iter().map(|(k, v)| k.len() + v.len() + 4).sum::<usize>();
+    let mut head = Vec::with_capacity(cap);
+    let _ = write!(head, "HTTP/1.1 {status} {}\r\n", reason_phrase(status));
     for (name, value) in headers {
-        head.push_str(name);
-        head.push_str(": ");
-        head.push_str(value);
-        head.push_str("\r\n");
+        head.extend_from_slice(name.as_bytes());
+        head.extend_from_slice(b": ");
+        head.extend_from_slice(value.as_bytes());
+        head.extend_from_slice(b"\r\n");
     }
-    head.push_str("\r\n");
-    stream.write_all(head.as_bytes())?;
+    head.extend_from_slice(b"\r\n");
+    stream.write_all(&head)?;
     stream.flush()
 }
 
@@ -1067,6 +1095,7 @@ pub fn reason_phrase(status: u16) -> &'static str {
 
 /// Python `secrets.token_hex(bytes)`: lowercase hex with `2 * bytes` chars.
 pub(crate) fn random_hex(bytes: usize) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut hasher = Sha256::new();
     let nanos = SystemTime::now()
@@ -1077,9 +1106,10 @@ pub(crate) fn random_hex(bytes: usize) -> String {
     hasher.update(COUNTER.fetch_add(1, Ordering::SeqCst).to_le_bytes());
     hasher.update(std::process::id().to_le_bytes());
     let digest = hasher.finalize();
-    let mut output = String::new();
-    for byte in digest.iter().take(bytes) {
-        output.push_str(&format!("{byte:02x}"));
+    let mut output = String::with_capacity(bytes * 2);
+    for &byte in digest.iter().take(bytes) {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
     }
     output
 }

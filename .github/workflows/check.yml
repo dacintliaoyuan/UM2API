@@ -65,23 +65,6 @@ jobs:
         working-directory: web
         run: npm run check:cloud-console
 
-      - name: Install Chromium for production console gate
-        id: chromium
-        if: ${{ !cancelled() && steps.web-deps.outcome == 'success' }}
-        working-directory: web
-        run: npx playwright install --with-deps --only-shell chromium
-
-      - name: Local production console direct-link gate
-        if: ${{ !cancelled() && steps.chromium.outcome == 'success' }}
-        working-directory: web
-        env:
-          CONSOLE_PRODUCTION_BUILD: '1'
-          CONSOLE_ROLE: local
-          CONSOLE_LOCAL_SHARE_RETIRED: '1'
-        run: |
-          npm run build -- --mode production-local-stage
-          npm run check:local-release
-
   rust:
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -117,15 +100,9 @@ jobs:
       - uses: actions/setup-python@v7
         with:
           python-version: '3.14'
-      - name: Gateway and console runtime regressions
+      - name: Desktop tray menu regression
         shell: pwsh
         run: |
-          pwsh -NoProfile -File tests/gateway-runtime.Tests.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pwsh -NoProfile -File tests/console-runtime.Tests.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          pwsh -NoProfile -File tests/local-release.Tests.ps1
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           pwsh -NoProfile -File tests/desktop-tray-menu.Tests.ps1
           exit $LASTEXITCODE
 

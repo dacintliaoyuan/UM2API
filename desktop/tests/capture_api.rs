@@ -939,7 +939,6 @@ fn error_response_is_not_a_successful_body_or_a_source_of_diagnostics() {
 
 #[test]
 fn capture_only_belongs_to_the_local_desktop_and_tracks_accepted_model_calls() {
-    use um_gateway::config::RunMode;
     let dir = TempDir::new("capture-role");
     let config = GatewayConfig {
         candidate: true,
@@ -949,13 +948,6 @@ fn capture_only_belongs_to_the_local_desktop_and_tracks_accepted_model_calls() {
         ..GatewayConfig::default()
     };
     assert!(config.validate_bind_policy().is_err());
-    assert!(GatewayConfig {
-        role: Role::Local,
-        run_mode: RunMode::Worker,
-        ..config
-    }
-    .validate_bind_policy()
-    .is_err());
 
     let upstream = Upstream::start(json!({}));
     let server = start_gateway(upstream.addr, &dir);

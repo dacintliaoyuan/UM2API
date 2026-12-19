@@ -9,8 +9,8 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::ledger_query::desktop_requests;
 use serde_json::Value;
-use um_console::local_um::desktop_requests;
 
 use crate::config::{RequestResult, TimeRange};
 use crate::models::{CatalogView, ProbeView};

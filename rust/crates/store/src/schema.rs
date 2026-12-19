@@ -94,7 +94,9 @@ pub fn open_connection(path: &Path) -> Result<Connection, StoreError> {
     let connection = Connection::open(path)
         .map_err(|error| StoreError::Other(format!("cannot open share store: {error}")))?;
     connection
-        .execute("PRAGMA foreign_keys=ON", [])
+        .execute_batch(
+            "PRAGMA foreign_keys=ON; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;",
+        )
         .map_err(|error| StoreError::Other(format!("cannot open share store: {error}")))?;
     initialize(&connection)?;
     Ok(connection)
@@ -115,7 +117,9 @@ pub fn open_connection_read_only(path: &Path) -> Result<Connection, StoreError> 
     let connection = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)
         .map_err(|error| StoreError::Other(format!("cannot open share store: {error}")))?;
     connection
-        .execute("PRAGMA query_only=ON", [])
+        .execute_batch(
+            "PRAGMA query_only=ON; PRAGMA busy_timeout=5000; PRAGMA temp_store=MEMORY; PRAGMA cache_size=-8000;",
+        )
         .map_err(|error| StoreError::Other(format!("cannot open share store: {error}")))?;
     Ok(connection)
 }
