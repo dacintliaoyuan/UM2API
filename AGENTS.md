@@ -31,7 +31,6 @@
 | 本机 8000 中断、近期报错汇总、8001 错配、发布产物核验 | [本机网关运维](docs/agents/local-gateway.md) |
 | 桌面 App 构建/预览/安全重启 | [docs/agents/desktop-preview.md](docs/agents/desktop-preview.md)；[desktop/README.md](desktop/README.md) |
 | 桌面 UI 评审偏好与评分口径 | [docs/agents/desktop-review.md](docs/agents/desktop-review.md) |
-| Colab 补充验证（Linux/长任务/网络视角） | [docs/agents/colab.md](docs/agents/colab.md) |
 | 当前工作树与分支 | `git worktree list --porcelain`，按本轮任务核对路径、分支与 HEAD |
 | 工作树与测试汇总、单人或并行预检、交付和集成核对 | [并行任务的分工和验收](docs/agents/parallel-work.md) |
 | 提交前检查 | [scripts/check.sh](scripts/check.sh)；首次运行 `bash scripts/install-hooks.sh` |

@@ -32,7 +32,6 @@ TEST_PREFIXES = (
     "web/scripts/console-gate/",
     "web/scripts/backend-contract/",
     "scripts/check",
-    "scripts/colab/",
     "scripts/desktop_tray",
     "scripts/build_desktop_tray",
     "web/scripts/ensure-",
