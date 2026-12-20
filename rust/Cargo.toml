@@ -6,3 +6,6 @@ members = ["crates/broker", "crates/console", "crates/contract", "crates/gateway
 edition = "2021"
 rust-version = "1.75"
 publish = false
+
+[profile.release]
+lto = "thin"

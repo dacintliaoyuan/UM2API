@@ -54,6 +54,7 @@ struct FakePage {
     reveals: AtomicUsize,
     close_timeout: AtomicBool,
     fail_fill_at: AtomicUsize,
+    fill_error: Mutex<Option<String>>,
     filled_values: Mutex<Vec<String>>,
     account_prefilled: AtomicBool,
     account_value: Mutex<Option<String>>,
@@ -100,6 +101,7 @@ impl FakePage {
             reveals: AtomicUsize::new(0),
             close_timeout: AtomicBool::new(false),
             fail_fill_at: AtomicUsize::new(0),
+            fill_error: Mutex::new(None),
             filled_values: Mutex::new(Vec::new()),
             account_prefilled: AtomicBool::new(false),
             account_value: Mutex::new(None),
@@ -398,6 +400,9 @@ impl LoginPage for FakePage {
     fn fill(&self, selectors: &[&str], value: &str) -> Result<(), String> {
         let attempt = self.fill_calls.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt == self.fail_fill_at.load(Ordering::SeqCst) {
+            if let Some(custom) = self.fill_error.lock().unwrap().clone() {
+                return Err(custom);
+            }
             return Err(format!("fixture failed to fill {value}"));
         }
         if selectors.contains(&"input[name=\"Password\"]") {
@@ -4794,76 +4799,6 @@ fn check_login_cap_release(
 }
 
 #[test]
-fn simultaneous_quota_and_recovery_checks_use_one_current_catalog() {
-    check_coincident_rechecks(None);
-}
-
-#[test]
-fn simultaneous_rechecks_keep_the_quota_reserved_until_the_new_catalog() {
-    check_coincident_rechecks(Some("fixture-replacement"));
-}
-
-fn check_coincident_rechecks(replacement: Option<&str>) {
-    let temp = TempDir::new("um-rust-coincident-watch-");
-    let stub = StubUpstream::start();
-    stub.set(StubBehaviour {
-        probe_status: 503,
-        probe_body: Some(json!({"detail": "no healthy upstream"})),
-        ..StubBehaviour::default()
-    });
-    let catalogs = stub.intercept_catalog();
-    let page = FakePage::new("http://127.0.0.1:9", Some(STUB_TOKEN));
-    let factory = FakeFactory::new(page);
-    let mut config = reauth_gateway_config(&temp, &stub.url());
-    config.run_mode = um_gateway::RunMode::Worker;
-    config.auth_watch_interval = Some(Duration::from_millis(600));
-    config.reauth_attempt_window = Duration::from_millis(2200);
-    config.reauth_max_attempts_per_window = 1;
-    config.max_fast_retries = 0;
-    config.max_slow_retries = 0;
-    let server = GatewayServer::start_with_login(config, factory.clone(), ScriptedProbe::valid())
-        .expect("start isolated worker");
-
-    start_background_round(&server);
-    wait_for_status(&server, |status| status["state"] == "valid");
-    let refused = start_background_round(&server);
-    assert_eq!(refused["error"], "reauth_refused:global_attempt_cap");
-    let release = refused["recovery"]["next_attempt_epoch"].as_f64().expect("quota release");
-
-    // Hold the periodic check until both the UM recovery and quota checks are due.
-    let periodic = catalogs.recv_timeout(Duration::from_secs(3)).expect("periodic check");
-    let outage = client_request(server.addr(), &chat_request()).expect("business outage");
-    assert_eq!(outage.status, 503);
-    let now = um_gateway::login::profile::epoch_now();
-    assert!(release > now, "must arrange the outage before quota is released");
-    thread::sleep(Duration::from_secs_f64(release - now) + Duration::from_millis(50));
-    periodic.reply(503, json!({"detail": "temporary catalog error"}));
-
-    let mut shared = catalogs.recv_timeout(Duration::from_secs(3)).expect("shared check");
-    assert_eq!(shared.authorization, Some(format!("Bearer {STUB_TOKEN}")));
-    if let Some(token) = replacement {
-        server.state().proxy.set_bearer(token);
-        drop(shared);
-        shared = catalogs.recv_timeout(Duration::from_millis(750)).expect("replacement check");
-        assert_eq!(shared.authorization, Some(format!("Bearer {token}")));
-        let pending = auth_status(&server);
-        assert_eq!(pending["state"], "needs_login", "{pending}");
-        assert_eq!(pending["watch"]["rounds"], 1, "{pending}");
-    }
-    shared.reply(200, json!({"data": [{"id": "fixture-model"}]}));
-    let healthy = wait_for_status(&server, |status| {
-        status["state"] == "valid" && status["watch"]["rounds"] == 2
-    });
-    assert_eq!(healthy["recovery"]["next_attempt_epoch"], Value::Null);
-    assert_eq!(healthy["watch"]["last_round_outcome"], "valid");
-    assert_eq!(factory.requests().len(), 1);
-    assert!(matches!(
-        catalogs.recv_timeout(Duration::from_millis(250)),
-        Err(std::sync::mpsc::RecvTimeoutError::Timeout)
-    ), "the due checks must share one catalog request");
-}
-
-#[test]
 fn a_background_manual_takeover_keeps_the_reason_and_opens_no_edge_until_the_visible_action() {
     let temp = TempDir::new("um-rust-reauth-round-manual-");
     let stub = ChatStub::start();
@@ -5323,4 +5258,70 @@ fn restored_login_keeps_verified_upstream_status_even_if_concurrent_probe_reject
         .expect("completed record");
     assert_eq!(completed.outcome.as_deref(), Some("restored"), "{completed:?}");
     assert_eq!(completed.upstream_status, Some(200), "{completed:?}");
+}
+
+#[test]
+fn automatic_fill_failure_records_sanitized_stage_and_schedules_bounded_retry() {
+    let temp = TempDir::new("um-rust-auto-fill-retry-");
+    let page = FakePage::new("http://127.0.0.1:9", None);
+    page.autofill_protected.store(true, Ordering::SeqCst);
+    page.submit_visible.store(true, Ordering::SeqCst);
+    page.fail_fill_at.store(1, Ordering::SeqCst);
+    *page.fill_error.lock().unwrap() =
+        Some("login field did not retain the inserted value".to_string());
+    *page.click_steps.lock().unwrap() = vec![(trusted_umpass_url().to_string(), None)];
+    let (service, factory) = login_service_with(
+        &temp,
+        page.clone(),
+        ScriptedProbe::valid(),
+        Arc::new(FakeSink::default()),
+        |config| {
+            config.desktop_instance = true;
+            config.um_account = "fixture-private-account".into();
+            config.um_password = "fixture-private-password".into();
+            config.recovery_retry_interval = Duration::from_millis(80);
+            config.recovery_retry_max_per_day = 2;
+        },
+    );
+    let first = service.reauthenticate_for(
+        Instant::now() + Duration::from_secs(2),
+        ReauthTrigger::AuthWatch,
+    );
+    assert_eq!(
+        first,
+        ReauthProviderResult::Failed {
+            reason: "manual_takeover_required:umpass_prefill_missing".to_string()
+        }
+    );
+    let status = service.status();
+    assert_eq!(status["state"], json!("failed"));
+    assert_eq!(status["recovery"]["retry_scheduled"], json!(true), "{status}");
+    assert_eq!(status["recovery"]["retry_count"], json!(1), "{status}");
+    let path = temp.path().join("login-history.jsonl");
+    let records = read_records(&path).unwrap();
+    assert_eq!(
+        records[0].detail.as_deref(),
+        Some("umpass_form account:protected_autofill password:protected_autofill fallback:account_fill_failed stage:value_mismatch")
+    );
+    // Wait for cooldown and confirm the second automatic round self-heals cleanly.
+    thread::sleep(Duration::from_millis(120));
+    page.closed.store(false, Ordering::SeqCst);
+    page.autofill_protected.store(false, Ordering::SeqCst);
+    page.account_prefilled.store(true, Ordering::SeqCst);
+    page.password_prefilled.store(true, Ordering::SeqCst);
+    page.fail_fill_at.store(0, Ordering::SeqCst);
+    *page.url.lock().unwrap() = "http://127.0.0.1:9".to_string();
+    *page.click_steps.lock().unwrap() = vec![
+        (trusted_umpass_url().to_string(), None),
+        ("http://127.0.0.1:9".to_string(), Some("recovered-token".to_string())),
+    ];
+    let second = service.reauthenticate_for(
+        Instant::now() + Duration::from_secs(2),
+        ReauthTrigger::AuthWatch,
+    );
+    assert_eq!(second, ReauthProviderResult::Restored);
+    let recovered = wait_for(&service, |status| status["state"] == json!("valid"));
+    assert_eq!(recovered["recovery"]["round"], json!(2));
+    assert_eq!(recovered["recovery"]["retry_scheduled"], json!(false));
+    assert_eq!(factory.requests().len(), 2);
 }

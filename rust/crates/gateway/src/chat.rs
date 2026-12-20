@@ -7,10 +7,12 @@
 //! client-disconnect cancellation and the share ledger row. The Python behavior
 //! being ported is `chat2api.Handler._chat` and `_UpstreamStream`.
 
+use std::borrow::Cow;
 use std::net::TcpStream;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 use sha2::{Digest, Sha256};
 
@@ -394,7 +396,6 @@ fn forward_json_inner(context: &ChatContext<'_, '_>, stats: &mut AttemptStats) -
                 if let Some(result) = finish_unwritten_chat_shutdown(context) {
                     return result;
                 }
-                context.state.proxy.observe_business_failure(None);
                 last.record_transport(failure);
                 if let Some(plan) = retry_state.plan(
                     RetryOutcome::Transport,
@@ -690,7 +691,6 @@ fn forward_stream_inner(
                 if let Some(result) = finish_unwritten_chat_shutdown(context) {
                     return result;
                 }
-                context.state.proxy.observe_business_failure(None);
                 last.record_transport(failure);
                 if let Some(plan) = retry_state.plan(
                     RetryOutcome::Transport,
@@ -811,7 +811,6 @@ fn forward_stream_inner(
                 context.deadline,
                 outcome.elapsed,
             ) {
-                context.state.proxy.observe_business_failure(None);
                 if outcome.reasoning_chars > 0 {
                     context.record(UsageRecord {
                         model: context.model,
@@ -851,9 +850,6 @@ fn forward_stream_inner(
             }
         }
         if !outcome.committed && !outcome.status.is_success() {
-            if outcome.status == StreamStatus::UpstreamStreamError {
-                context.dispatch.mark_explicit_stream_error_response();
-            }
             return finish_stream_outcome(
                 context,
                 &outcome,
@@ -883,7 +879,9 @@ struct SseState {
     output: StreamOutputTiming,
     staged: Vec<u8>,
     event_raw: Vec<u8>,
-    event_lines: Vec<String>,
+    out_buf: Vec<u8>,
+    data_ranges: Vec<(usize, usize)>,
+    payload_buf: String,
     saw_finish_reason: bool,
     done_seen: bool,
     usage: Option<Value>,
@@ -902,8 +900,10 @@ impl SseState {
             committed: false,
             output: StreamOutputTiming::default(),
             staged: Vec::new(),
-            event_raw: Vec::new(),
-            event_lines: Vec::new(),
+            event_raw: Vec::with_capacity(512),
+            out_buf: Vec::new(),
+            data_ranges: Vec::with_capacity(4),
+            payload_buf: String::new(),
             saw_finish_reason: false,
             done_seen: false,
             usage: None,
@@ -915,6 +915,26 @@ impl SseState {
             explicit_reason: None,
             unwritten_shutdown: false,
         }
+    }
+
+    fn push_raw_line(&mut self, line: &[u8]) -> bool {
+        let start = self.event_raw.len();
+        self.event_raw.extend_from_slice(line);
+        let trimmed = trim_line_crlf(line);
+        if trimmed.is_empty() {
+            return true;
+        }
+        if trimmed.starts_with(b"data:") {
+            let data_start = start + 5;
+            let data_end = start + trimmed.len();
+            let value_start = if data_start < data_end && self.event_raw[data_start] == b' ' {
+                data_start + 1
+            } else {
+                data_start
+            };
+            self.data_ranges.push((value_start, data_end));
+        }
+        false
     }
 }
 
@@ -991,6 +1011,40 @@ fn peer_disconnected(stream: &TcpStream) -> bool {
     crate::http::peer_disconnected_nonblocking_preserving_timeout(stream)
 }
 
+fn trim_line_crlf(mut line: &[u8]) -> &[u8] {
+    while let Some(&b'\n') = line.last() {
+        line = &line[..line.len() - 1];
+    }
+    while let Some(&b'\r') = line.last() {
+        line = &line[..line.len() - 1];
+    }
+    line
+}
+
+const SSE_COALESCE_FLUSH_BYTES: usize = 16 * 1024;
+
+fn flush_pending_output(
+    stream: &mut TcpStream,
+    context: &ChatContext<'_, '_>,
+    state: &mut SseState,
+) -> bool {
+    if state.out_buf.is_empty() {
+        return true;
+    }
+    if peer_disconnected(stream) {
+        state.out_buf.clear();
+        return false;
+    }
+    if write_chunk(stream, &state.out_buf).is_err() {
+        context.dispatch.capture_write_failed();
+        state.out_buf.clear();
+        return false;
+    }
+    context.dispatch.capture_stream_event(&state.out_buf);
+    state.out_buf.clear();
+    true
+}
+
 fn consume_stream(
     context: &ChatContext<'_, '_>,
     stream: &mut TcpStream,
@@ -999,30 +1053,53 @@ fn consume_stream(
     let reader = StreamReader::start(body);
     let mut state = SseState::new();
     let first_byte_deadline = context.dispatch.first_deadline(context.deadline);
+    let mut need_peer_check = true;
+    let mut lines_since_peer_check: u32 = 0;
+    let mut queued: Option<NextItem> = None;
     loop {
         if unwritten_shutdown_overrides(context, state.committed, state.status) {
             state.unwritten_shutdown = true;
             break;
         }
-        if peer_disconnected(stream) {
-            state.status = StreamStatus::ClientDisconnected;
-            break;
+        if need_peer_check || !state.committed || lines_since_peer_check >= 8 {
+            if peer_disconnected(stream) {
+                state.status = StreamStatus::ClientDisconnected;
+                break;
+            }
+            need_peer_check = false;
+            lines_since_peer_check = 0;
         }
-        if Instant::now() >= context.deadline {
+        let now = Instant::now();
+        if now >= context.deadline {
+            let _ = flush_pending_output(stream, context, &mut state);
             state.status = StreamStatus::RequestDeadlineExceeded;
             break;
         }
-        if !state.committed && Instant::now() >= first_byte_deadline {
+        if !state.committed && now >= first_byte_deadline {
             state.status = StreamStatus::UpstreamFirstByteTimeout;
             break;
         }
-        match reader.next_item(Duration::from_millis(50)) {
-            NextItem::Timeout => continue,
+        let next = match queued.take() {
+            Some(item) => item,
+            None => reader.next_item(Duration::from_millis(50)),
+        };
+        match next {
+            NextItem::Timeout => {
+                if !flush_pending_output(stream, context, &mut state) {
+                    state.status = StreamStatus::ClientDisconnected;
+                    break;
+                }
+                need_peer_check = true;
+                continue;
+            }
             NextItem::End => {
                 state.status = finish_upstream_end(stream, context, &mut state);
                 break;
             }
             NextItem::Error(error) => {
+                if state.committed && !state.out_buf.is_empty() {
+                    let _ = flush_pending_output(stream, context, &mut state);
+                }
                 if unwritten_shutdown_overrides(context, state.committed, state.status) {
                     state.unwritten_shutdown = true;
                     break;
@@ -1038,18 +1115,21 @@ fn consume_stream(
                 break;
             }
             NextItem::Line(line) => {
-                state.event_raw.extend_from_slice(&line);
-                let text = line_text(&line);
-                if text.is_empty() {
-                    let action = process_event(stream, context, &mut state, true);
+                if state.push_raw_line(&line) {
+                    queued = reader.try_next_item();
+                    let flush_now = queued.is_none()
+                        || state.out_buf.len() + state.event_raw.len() >= SSE_COALESCE_FLUSH_BYTES;
+                    let action =
+                        process_event_with_flush(stream, context, &mut state, true, flush_now);
                     state.event_raw.clear();
-                    state.event_lines.clear();
+                    state.data_ranges.clear();
+                    lines_since_peer_check = 0;
                     if let EventAction::Stop(status) = action {
                         state.status = status;
                         break;
                     }
                 } else {
-                    state.event_lines.push(text);
+                    lines_since_peer_check += 1;
                 }
             }
         }
@@ -1081,9 +1161,14 @@ fn finish_upstream_end(
     state: &mut SseState,
 ) -> StreamStatus {
     if !state.event_raw.is_empty() {
-        if let EventAction::Stop(status) = process_event(stream, context, state, false) {
+        if let EventAction::Stop(status) =
+            process_event_with_flush(stream, context, state, false, true)
+        {
             return status;
         }
+    }
+    if state.committed && !flush_pending_output(stream, context, state) {
+        return StreamStatus::ClientDisconnected;
     }
     if state.unwritten_shutdown {
         return state.status;
@@ -1103,35 +1188,475 @@ fn finish_upstream_end(
     state.status
 }
 
+#[derive(Default)]
+struct ParsedSseChunk {
+    error: Option<Value>,
+    usage: Option<Value>,
+    saw_finish: bool,
+    substantive: bool,
+    has_output: bool,
+    completion_chars: u64,
+    reasoning_chars: u64,
+}
+
+struct TruthySeed;
+
+impl<'de> DeserializeSeed<'de> for TruthySeed {
+    type Value = bool;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<bool, D::Error> {
+        struct TruthyVisitor;
+
+        impl<'de> Visitor<'de> for TruthyVisitor {
+            type Value = bool;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("any JSON value")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<bool, E> {
+                Ok(false)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<bool, E> {
+                Ok(v)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<bool, E> {
+                Ok(v != 0)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<bool, E> {
+                Ok(v != 0)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<bool, E> {
+                Ok(v != 0.0)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<bool, E> {
+                Ok(!v.is_empty())
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<bool, A::Error> {
+                let mut non_empty = false;
+                while seq.next_element::<IgnoredAny>()?.is_some() {
+                    non_empty = true;
+                }
+                Ok(non_empty)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<bool, A::Error> {
+                let mut non_empty = false;
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {
+                    non_empty = true;
+                }
+                Ok(non_empty)
+            }
+        }
+
+        deserializer.deserialize_any(TruthyVisitor)
+    }
+}
+
+struct OptionalCharCountSeed;
+
+impl<'de> DeserializeSeed<'de> for OptionalCharCountSeed {
+    type Value = Option<u64>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Option<u64>, D::Error> {
+        struct CharCountVisitor;
+
+        impl<'de> Visitor<'de> for CharCountVisitor {
+            type Value = Option<u64>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Option<u64>, E> {
+                Ok(Some(v.chars().count() as u64))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Option<u64>, E> {
+                Ok(None)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Option<u64>, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Option<u64>, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Option<u64>, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Option<u64>, E> {
+                Ok(None)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Option<u64>, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<u64>, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(CharCountVisitor)
+    }
+}
+
+struct DeltaSeed<'a>(&'a mut ParsedSseChunk);
+
+impl<'de> DeserializeSeed<'de> for DeltaSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct DeltaVisitor<'a>(&'a mut ParsedSseChunk);
+
+        impl<'de> Visitor<'de> for DeltaVisitor<'_> {
+            type Value = ();
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional delta object")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(())
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                let mut reasoning_content: Option<u64> = None;
+                let mut reasoning: Option<u64> = None;
+                let has_arguments = |call: &Value| {
+                    call.get("arguments")
+                        .and_then(Value::as_str)
+                        .is_some_and(|arguments| !arguments.is_empty())
+                };
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "content" => {
+                            if let Some(count) = map.next_value_seed(OptionalCharCountSeed)? {
+                                self.0.completion_chars += count;
+                                if count > 0 {
+                                    self.0.substantive = true;
+                                    self.0.has_output = true;
+                                }
+                            }
+                        }
+                        "reasoning_content" => {
+                            reasoning_content = map.next_value_seed(OptionalCharCountSeed)?;
+                        }
+                        "reasoning" => {
+                            reasoning = map.next_value_seed(OptionalCharCountSeed)?;
+                        }
+                        "tool_calls" => {
+                            if let Some(value) = map.next_value::<Option<Value>>()? {
+                                if truthy(&value) {
+                                    self.0.substantive = true;
+                                }
+                                if value.as_array().is_some_and(|calls| {
+                                    calls
+                                        .iter()
+                                        .any(|call| call.get("function").is_some_and(has_arguments))
+                                }) {
+                                    self.0.has_output = true;
+                                }
+                            }
+                        }
+                        "function_call" => {
+                            if let Some(value) = map.next_value::<Option<Value>>()? {
+                                if truthy(&value) {
+                                    self.0.substantive = true;
+                                }
+                                if has_arguments(&value) {
+                                    self.0.has_output = true;
+                                }
+                            }
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                if let Some(count) = reasoning_content.or(reasoning) {
+                    self.0.reasoning_chars += count;
+                    // Python 的 preflight 在首段思考内容到达时提交响应。
+                    // 思考属于业务输出，不能继续计入 64 KiB 无事件前导缓冲。
+                    if count > 0 {
+                        self.0.substantive = true;
+                        self.0.has_output = true;
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        deserializer.deserialize_any(DeltaVisitor(self.0))
+    }
+}
+
+struct ChoiceSeed<'a>(&'a mut ParsedSseChunk);
+
+impl<'de> DeserializeSeed<'de> for ChoiceSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct ChoiceVisitor<'a>(&'a mut ParsedSseChunk);
+
+        impl<'de> Visitor<'de> for ChoiceVisitor<'_> {
+            type Value = ();
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("choice element")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(())
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "finish_reason" => {
+                            if map.next_value_seed(TruthySeed)? {
+                                self.0.saw_finish = true;
+                            }
+                        }
+                        "delta" => {
+                            map.next_value_seed(DeltaSeed(self.0))?;
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(())
+            }
+        }
+
+        deserializer.deserialize_any(ChoiceVisitor(self.0))
+    }
+}
+
+struct ChoicesSeed<'a>(&'a mut ParsedSseChunk);
+
+impl<'de> DeserializeSeed<'de> for ChoicesSeed<'_> {
+    type Value = ();
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<(), D::Error> {
+        struct ChoicesVisitor<'a>(&'a mut ParsedSseChunk);
+
+        impl<'de> Visitor<'de> for ChoicesVisitor<'_> {
+            type Value = ();
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional choices array")
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<(), E> {
+                Ok(())
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<(), A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(())
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<(), A::Error> {
+                while seq.next_element_seed(ChoiceSeed(self.0))?.is_some() {}
+                Ok(())
+            }
+        }
+
+        deserializer.deserialize_any(ChoicesVisitor(self.0))
+    }
+}
+
+impl<'de> Deserialize<'de> for ParsedSseChunk {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct ChunkVisitor;
+
+        impl<'de> Visitor<'de> for ChunkVisitor {
+            type Value = ParsedSseChunk;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("SSE JSON object")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<ParsedSseChunk, A::Error> {
+                let mut out = ParsedSseChunk::default();
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "error" => {
+                            out.error = map.next_value::<Option<Value>>()?;
+                        }
+                        "usage" => {
+                            out.usage = map.next_value::<Option<Value>>()?;
+                        }
+                        "choices" => {
+                            map.next_value_seed(ChoicesSeed(&mut out))?;
+                        }
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                if out.saw_finish {
+                    out.substantive = true;
+                }
+                Ok(out)
+            }
+        }
+
+        deserializer.deserialize_map(ChunkVisitor)
+    }
+}
+
+fn explicit_error_reason_from_error(error: &Value) -> Option<String> {
+    if !truthy(error) {
+        return None;
+    }
+    let message = match error {
+        Value::Object(map) => map.get("message"),
+        other => Some(other),
+    };
+    match message {
+        Some(Value::String(text)) if !text.trim().is_empty() => Some(sanitize_reason(text)),
+        _ => Some("upstream reported an explicit stream error".to_string()),
+    }
+}
+
+#[cfg(test)]
 fn process_event(
     stream: &mut TcpStream,
     context: &ChatContext<'_, '_>,
     state: &mut SseState,
     had_separator: bool,
 ) -> EventAction {
-    let data_lines: Vec<&String> = state
-        .event_lines
-        .iter()
-        .filter(|line| line.starts_with("data:"))
-        .collect();
-    let payload = data_lines
-        .iter()
-        .map(|line| data_value(line))
-        .collect::<Vec<_>>()
-        .join("\n");
-    let chunk = if !payload.is_empty() && payload != "[DONE]" {
-        serde_json::from_str::<Value>(&payload).ok()
+    process_event_with_flush(stream, context, state, had_separator, true)
+}
+
+fn process_event_with_flush(
+    stream: &mut TcpStream,
+    context: &ChatContext<'_, '_>,
+    state: &mut SseState,
+    had_separator: bool,
+    flush_now: bool,
+) -> EventAction {
+    let data_count = state.data_ranges.len();
+    let payload: Cow<'_, str> = if data_count == 0 {
+        Cow::Borrowed("")
+    } else if data_count == 1 {
+        let (start, end) = state.data_ranges[0];
+        String::from_utf8_lossy(&state.event_raw[start..end])
+    } else {
+        state.payload_buf.clear();
+        for (index, &(start, end)) in state.data_ranges.iter().enumerate() {
+            if index > 0 {
+                state.payload_buf.push('\n');
+            }
+            state
+                .payload_buf
+                .push_str(&String::from_utf8_lossy(&state.event_raw[start..end]));
+        }
+        Cow::Borrowed(state.payload_buf.as_str())
+    };
+    let is_done = payload == "[DONE]";
+    let chunk = if !payload.is_empty() && !is_done {
+        serde_json::from_str::<ParsedSseChunk>(&payload).ok()
     } else {
         None
     };
-    if let Some(chunk) = chunk.as_ref() {
-        if let Some(reason) = explicit_error_reason(chunk) {
-            context.state.proxy.observe_explicit_outage(&payload);
-            state.data_lines += data_lines.len() as u64;
-            state.explicit_reason = Some(reason);
-            state.status = StreamStatus::UpstreamStreamError;
-            return EventAction::Stop(state.status);
+    if let Some(reason) = chunk
+        .as_ref()
+        .and_then(|chunk| chunk.error.as_ref())
+        .and_then(explicit_error_reason_from_error)
+    {
+        if state.committed && !state.out_buf.is_empty() {
+            let _ = flush_pending_output(stream, context, state);
         }
+        state.data_lines += data_count as u64;
+        state.explicit_reason = Some(reason);
+        state.status = StreamStatus::UpstreamStreamError;
+        return EventAction::Stop(state.status);
     }
     if unwritten_shutdown_overrides(context, state.committed, state.status) {
         state.unwritten_shutdown = true;
@@ -1140,79 +1665,38 @@ fn process_event(
     let mut substantive = false;
     let mut has_output = false;
     let mut saw_finish = false;
-    if let Some(Value::Object(chunk)) = chunk.as_ref() {
-        if let Some(usage) = chunk.get("usage") {
+    if let Some(chunk) = chunk {
+        if let Some(usage) = chunk.usage.as_ref() {
             state.usage = merge_usage_snapshots(state.usage.as_ref(), usage);
         }
-        if let Some(choices) = chunk.get("choices").and_then(Value::as_array) {
-            for choice in choices {
-                if choice.get("finish_reason").is_some_and(truthy) {
-                    saw_finish = true;
-                }
-                let Some(delta) = choice.get("delta").and_then(Value::as_object) else {
-                    continue;
-                };
-                if delta
-                    .get("content")
-                    .and_then(Value::as_str)
-                    .is_some_and(|text| !text.is_empty())
-                    || delta.get("tool_calls").is_some_and(truthy)
-                    || delta.get("function_call").is_some_and(truthy)
-                {
-                    substantive = true;
-                }
-                if let Some(text) = delta.get("content").and_then(Value::as_str) {
-                    state.completion_chars += text.chars().count() as u64;
-                    has_output |= !text.is_empty();
-                }
-                let has_arguments = |call: &Value| {
-                    call.get("arguments")
-                        .and_then(Value::as_str)
-                        .is_some_and(|arguments| !arguments.is_empty())
-                };
-                has_output |= delta.get("function_call").is_some_and(has_arguments)
-                    || delta.get("tool_calls").and_then(Value::as_array).is_some_and(|calls| {
-                        calls.iter().any(|call| call.get("function").is_some_and(has_arguments))
-                    });
-                let reasoning = delta
-                    .get("reasoning_content")
-                    .and_then(Value::as_str)
-                    .or_else(|| delta.get("reasoning").and_then(Value::as_str));
-                if let Some(text) = reasoning {
-                    state.reasoning_chars += text.chars().count() as u64;
-                    // Python 的 preflight 在首段思考内容到达时提交响应。
-                    // 思考属于业务输出，不能继续计入 64 KiB 无事件前导缓冲。
-                    substantive |= !text.is_empty();
-                    has_output |= !text.is_empty();
-                }
-            }
-        }
-        if saw_finish {
-            substantive = true;
-        }
-    } else if !data_lines.is_empty() && !payload.is_empty() && payload != "[DONE]" {
+        saw_finish = chunk.saw_finish;
+        substantive = chunk.substantive;
+        has_output = chunk.has_output;
+        state.completion_chars += chunk.completion_chars;
+        state.reasoning_chars += chunk.reasoning_chars;
+    } else if data_count > 0 && !payload.is_empty() && !is_done {
         substantive = true;
     }
     state.saw_finish_reason |= saw_finish;
-    if !data_lines.is_empty() {
-        state.data_lines += data_lines.len() as u64;
+    if data_count > 0 {
+        state.data_lines += data_count as u64;
     }
-    let raw = std::mem::take(&mut state.event_raw);
     let _ = had_separator;
-    if payload == "[DONE]" {
+    if is_done {
         state.done_seen = true;
         if !state.saw_finish_reason {
+            if state.committed
+                && (!flush_pending_output(stream, context, state) || peer_disconnected(stream))
+            {
+                return EventAction::Stop(StreamStatus::ClientDisconnected);
+            }
             return EventAction::Stop(StreamStatus::UpstreamMissingFinishReason);
         }
         if state.committed {
-            if peer_disconnected(stream) {
+            state.out_buf.extend_from_slice(&state.event_raw);
+            if !flush_pending_output(stream, context, state) {
                 return EventAction::Stop(StreamStatus::ClientDisconnected);
             }
-            if write_chunk(stream, &raw).is_err() {
-                context.dispatch.capture_write_failed();
-                return EventAction::Stop(StreamStatus::ClientDisconnected);
-            }
-            context.dispatch.capture_stream_event(&raw);
         }
         return EventAction::Stop(StreamStatus::Ok);
     }
@@ -1221,10 +1705,11 @@ fn process_event(
             state.unwritten_shutdown = true;
             return EventAction::Stop(state.status);
         }
-        if peer_disconnected(stream) {
-            return EventAction::Stop(StreamStatus::ClientDisconnected);
-        }
-        if !state.committed {
+        let committing = !state.committed;
+        if committing {
+            if peer_disconnected(stream) {
+                return EventAction::Stop(StreamStatus::ClientDisconnected);
+            }
             match commit(stream, context, state) {
                 CommitOutcome::Committed => {}
                 CommitOutcome::WriteFailed => {
@@ -1236,27 +1721,22 @@ fn process_event(
                 }
             }
         }
-        if write_chunk(stream, &raw).is_err() {
-            context.dispatch.capture_write_failed();
+        state.out_buf.extend_from_slice(&state.event_raw);
+        if (committing || flush_now) && !flush_pending_output(stream, context, state) {
             return EventAction::Stop(StreamStatus::ClientDisconnected);
         }
-        context.dispatch.capture_stream_event(&raw);
         if has_output {
             state.output.observe(context.started_at);
         }
         return EventAction::Continue;
     }
     if state.committed {
-        if peer_disconnected(stream) {
+        state.out_buf.extend_from_slice(&state.event_raw);
+        if flush_now && !flush_pending_output(stream, context, state) {
             return EventAction::Stop(StreamStatus::ClientDisconnected);
         }
-        if write_chunk(stream, &raw).is_err() {
-            context.dispatch.capture_write_failed();
-            return EventAction::Stop(StreamStatus::ClientDisconnected);
-        }
-        context.dispatch.capture_stream_event(&raw);
     } else {
-        state.staged.extend_from_slice(&raw);
+        state.staged.extend_from_slice(&state.event_raw);
         if state.staged.len() > PRELUDE_MAX_BYTES {
             return EventAction::Stop(StreamStatus::UpstreamPreludeOverflow);
         }
@@ -1471,11 +1951,6 @@ pub(crate) fn line_text(line: &[u8]) -> String {
         .to_string()
 }
 
-fn data_value(line: &str) -> &str {
-    let value = line.strip_prefix("data:").unwrap_or(line);
-    value.strip_prefix(' ').unwrap_or(value)
-}
-
 fn truthy(value: &Value) -> bool {
     match value {
         Value::Null => false,
@@ -1520,6 +1995,7 @@ fn json_type_name(value: &Value) -> &'static str {
 }
 
 pub(crate) fn random_request_id() -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
     static COUNTER: AtomicU64 = AtomicU64::new(0);
     let mut hasher = Sha256::new();
     let nanos = SystemTime::now()
@@ -1530,10 +2006,12 @@ pub(crate) fn random_request_id() -> String {
     hasher.update(COUNTER.fetch_add(1, Ordering::SeqCst).to_le_bytes());
     hasher.update(std::process::id().to_le_bytes());
     let digest = hasher.finalize();
-    digest[..8]
-        .iter()
-        .map(|byte| format!("{byte:02x}"))
-        .collect()
+    let mut out = String::with_capacity(16);
+    for &byte in &digest[..8] {
+        out.push(HEX[(byte >> 4) as usize] as char);
+        out.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    out
 }
 
 #[cfg(test)]
@@ -1810,8 +2288,8 @@ mod tests {
         let mut sse = SseState::new();
         sse.committed = true;
         sse.saw_finish_reason = true;
-        sse.event_lines.push("data: [DONE]".to_string());
-        sse.event_raw.extend_from_slice(b"data: [DONE]\n\n");
+        sse.push_raw_line(b"data: [DONE]\n");
+        sse.event_raw.push(b'\n');
 
         let action = process_event(&mut stream, &context, &mut sse, true);
         assert!(matches!(
@@ -1831,12 +2309,9 @@ mod tests {
         half_close_peer(&stream, &peer);
         let mut sse = SseState::new();
         sse.committed = true;
-        let event = b"data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n\n";
-        sse.event_lines.push(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}"
-                .to_string(),
-        );
-        sse.event_raw.extend_from_slice(event);
+        let event = b"data: {\"choices\":[{\"delta\":{\"content\":\"OK\"},\"finish_reason\":null}]}\n";
+        sse.push_raw_line(event);
+        sse.event_raw.push(b'\n');
 
         let action = process_event(&mut stream, &context, &mut sse, true);
         assert!(matches!(
@@ -1857,8 +2332,7 @@ mod tests {
         let mut sse = SseState::new();
         sse.committed = true;
         sse.saw_finish_reason = true;
-        sse.event_lines.push("data: [DONE]".to_string());
-        sse.event_raw.extend_from_slice(b"data: [DONE]\n");
+        sse.push_raw_line(b"data: [DONE]\n");
 
         let status = finish_upstream_end(&mut stream, &context, &mut sse);
         assert_eq!(status, StreamStatus::ClientDisconnected);
@@ -1891,11 +2365,7 @@ mod tests {
         half_close_peer(&stream, &peer);
         let mut sse = SseState::new();
         sse.committed = true;
-        sse.event_lines.push(
-            "data: {\"error\":{\"message\":\"upstream boom\"}}".to_string(),
-        );
-        sse.event_raw
-            .extend_from_slice(b"data: {\"error\":{\"message\":\"upstream boom\"}}\n");
+        sse.push_raw_line(b"data: {\"error\":{\"message\":\"upstream boom\"}}\n");
 
         let status = finish_upstream_end(&mut stream, &context, &mut sse);
         assert_eq!(status, StreamStatus::UpstreamStreamError);
@@ -1911,11 +2381,7 @@ mod tests {
         let context = test_context(&state, &dispatch);
         state.shutdown_request.store(true, Ordering::SeqCst);
         let mut sse = SseState::new();
-        sse.event_lines.push(
-            "data: {\"error\":{\"message\":\"upstream boom\"}}".to_string(),
-        );
-        sse.event_raw
-            .extend_from_slice(b"data: {\"error\":{\"message\":\"upstream boom\"}}\n");
+        sse.push_raw_line(b"data: {\"error\":{\"message\":\"upstream boom\"}}\n");
 
         let action = process_event(&mut stream, &context, &mut sse, true);
         assert!(matches!(
@@ -1935,11 +2401,7 @@ mod tests {
         let context = test_context(&state, &dispatch);
         state.shutdown_request.store(true, Ordering::SeqCst);
         let mut sse = SseState::new();
-        sse.event_lines.push(
-            "data: {\"error\":{\"message\":\"upstream boom\"}}".to_string(),
-        );
-        sse.event_raw
-            .extend_from_slice(b"data: {\"error\":{\"message\":\"upstream boom\"}}\n");
+        sse.push_raw_line(b"data: {\"error\":{\"message\":\"upstream boom\"}}\n");
 
         let status = finish_upstream_end(&mut stream, &context, &mut sse);
         assert_eq!(status, StreamStatus::UpstreamStreamError);
@@ -1982,11 +2444,7 @@ mod tests {
         let context = test_context(&state, &dispatch);
         state.shutdown_request.store(true, Ordering::SeqCst);
         let mut sse = SseState::new();
-        sse.event_lines.push(
-            "data: {\"choices\":[{\"delta\":{\"content\":\"late\"},\"finish_reason\":null}]}"
-                .to_string(),
-        );
-        sse.event_raw.extend_from_slice(
+        sse.push_raw_line(
             b"data: {\"choices\":[{\"delta\":{\"content\":\"late\"},\"finish_reason\":null}]}\n",
         );
 
@@ -2012,8 +2470,8 @@ mod tests {
         let mut sse = SseState::new();
         sse.committed = true;
         sse.saw_finish_reason = true;
-        sse.event_lines.push("data: [DONE]".to_string());
-        sse.event_raw.extend_from_slice(b"data: [DONE]\n\n");
+        sse.push_raw_line(b"data: [DONE]\n");
+        sse.event_raw.push(b'\n');
 
         let action = process_event(&mut stream, &context, &mut sse, true);
         let status = match action {

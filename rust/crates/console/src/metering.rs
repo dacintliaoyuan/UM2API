@@ -5,11 +5,16 @@
 //! `usage-chat2api.jsonl`. Unknown values stay `null`; they are never folded
 //! into `0`.
 
-use std::collections::BTreeMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
+use std::fs::File;
+use std::io::{Read, Seek, SeekFrom};
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone, Utc};
+use serde::de::{Deserialize, DeserializeSeed, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde_json::{json, Map, Value};
 
 use crate::share_read::read_key_labels;
@@ -24,6 +29,11 @@ pub const USAGE_SOURCES: [&str; 4] = ["upstream", "partial", "estimated", "none"
 pub const CACHE_REPORT_STATUSES: [&str; 2] = ["reported", "unreported"];
 pub const SHARE_REQUEST_RESULTS: [&str; 4] = ["success", "failed", "cancelled", "unknown"];
 pub const SHARE_USAGE_WINDOW_NAMES: [&str; 6] = ["1h", "today", "24h", "7d", "30d", "all"];
+
+const BEIJING_OFFSET_MS: i64 = 8 * 3_600_000;
+const DAY_MS: i64 = 86_400_000;
+const SAMPLE_BYTES: usize = 256;
+const MAX_CACHED_LEDGERS: usize = 16;
 
 pub fn share_usage_windows() -> [(&'static str, Option<f64>); 6] {
     [
@@ -40,101 +50,687 @@ fn beijing() -> FixedOffset {
     FixedOffset::east_opt(8 * 3600).expect("beijing offset")
 }
 
-fn parse_ts(value: Option<&Value>) -> Option<f64> {
-    let value = value?;
-    let text = value.as_str()?.trim();
+#[inline]
+fn parse_digits(bytes: &[u8]) -> Option<u32> {
+    let mut acc: u32 = 0;
+    for &b in bytes {
+        if !b.is_ascii_digit() {
+            return None;
+        }
+        acc = acc * 10 + u32::from(b - b'0');
+    }
+    Some(acc)
+}
+
+#[inline]
+fn is_leap_year(year: i64) -> bool {
+    (year % 4 == 0 && year % 100 != 0) || year % 400 == 0
+}
+
+#[inline]
+fn days_in_month(year: i64, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => {
+            if is_leap_year(year) {
+                29
+            } else {
+                28
+            }
+        }
+        _ => 0,
+    }
+}
+
+#[inline]
+fn days_from_civil(year: i64, month: u32, day: u32) -> i64 {
+    let y = year - i64::from(month <= 2);
+    let era = y.div_euclid(400);
+    let yoe = y - era * 400;
+    let m = i64::from(month);
+    let doy = (153 * (m + if m > 2 { -3 } else { 9 }) + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+#[inline]
+fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    (y + i64::from(m <= 2), m as u32, d as u32)
+}
+
+fn parse_ts_fast(text: &str) -> Option<i64> {
+    let b = text.as_bytes();
+    if b.len() < 19 || b[4] != b'-' || b[7] != b'-' || b[13] != b':' || b[16] != b':' {
+        return None;
+    }
+    let sep = b[10];
+    if sep != b'T' && sep != b't' && sep != b' ' {
+        return None;
+    }
+    let year = i64::from(parse_digits(&b[0..4])?);
+    let month = parse_digits(&b[5..7])?;
+    let day = parse_digits(&b[8..10])?;
+    if month == 0 || month > 12 || day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    let hour = parse_digits(&b[11..13])?;
+    let minute = parse_digits(&b[14..16])?;
+    let second = parse_digits(&b[17..19])?;
+    if hour > 23 || minute > 59 || second > 59 {
+        return None;
+    }
+    let mut idx = 19;
+    let mut millis: i64 = 0;
+    if idx < b.len() && b[idx] == b'.' {
+        idx += 1;
+        let frac_start = idx;
+        while idx < b.len() && b[idx].is_ascii_digit() {
+            idx += 1;
+        }
+        let frac_len = idx - frac_start;
+        if frac_len == 0 || frac_len > 9 {
+            return None;
+        }
+        let d0 = i64::from(b[frac_start] - b'0');
+        let d1 = if frac_len >= 2 {
+            i64::from(b[frac_start + 1] - b'0')
+        } else {
+            0
+        };
+        let d2 = if frac_len >= 3 {
+            i64::from(b[frac_start + 2] - b'0')
+        } else {
+            0
+        };
+        millis = d0 * 100 + d1 * 10 + d2;
+    }
+    let rest = &b[idx..];
+    let offset_secs: i64 = if rest.is_empty() {
+        if sep != b' ' {
+            return None;
+        }
+        0
+    } else if rest.len() == 1 && (rest[0] == b'Z' || rest[0] == b'z') {
+        0
+    } else if rest.len() == 6 && (rest[0] == b'+' || rest[0] == b'-') && rest[3] == b':' {
+        let oh = parse_digits(&rest[1..3])?;
+        let om = parse_digits(&rest[4..6])?;
+        if oh > 23 || om > 59 {
+            return None;
+        }
+        let secs = i64::from(oh) * 3600 + i64::from(om) * 60;
+        if rest[0] == b'-' {
+            -secs
+        } else {
+            secs
+        }
+    } else {
+        return None;
+    };
+    let days = days_from_civil(year, month, day);
+    let secs =
+        days * 86_400 + i64::from(hour) * 3600 + i64::from(minute) * 60 + i64::from(second)
+            - offset_secs;
+    Some(secs * 1000 + millis)
+}
+
+fn parse_ts_str(raw: &str) -> Option<i64> {
+    let text = raw.trim();
     if text.is_empty() {
         return None;
+    }
+    if let Some(ms) = parse_ts_fast(text) {
+        return Some(ms);
     }
     let normalized = match text.strip_suffix('Z') {
         Some(prefix) => format!("{prefix}+00:00"),
         None => text.to_string(),
     };
     if let Ok(parsed) = DateTime::parse_from_rfc3339(&normalized) {
-        return Some(parsed.timestamp_millis() as f64);
+        return Some(parsed.timestamp_millis());
     }
     if let Ok(parsed) = NaiveDateTime::parse_from_str(text, "%Y-%m-%d %H:%M:%S%.f") {
-        return Some(parsed.and_utc().timestamp_millis() as f64);
+        return Some(parsed.and_utc().timestamp_millis());
     }
     None
 }
 
-fn beijing_day(ms: Option<f64>) -> Option<String> {
-    let ms = ms?;
-    let parsed = beijing().timestamp_millis_opt(ms as i64).single()?;
-    Some(parsed.format("%Y-%m-%d").to_string())
+#[inline]
+fn beijing_day_index(ms: i64) -> i32 {
+    (ms + BEIJING_OFFSET_MS).div_euclid(DAY_MS) as i32
 }
 
-fn count(record: &Map<String, Value>, names: &[&str]) -> Option<i64> {
-    for name in names {
-        let Some(value) = record.get(*name) else {
-            continue;
+fn format_beijing_day(day_index: i32) -> String {
+    let (year, month, day) = civil_from_days(i64::from(day_index));
+    format!("{year:04}-{month:02}-{day:02}")
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum UsageSource {
+    Upstream,
+    Partial,
+    Estimated,
+    None,
+}
+
+impl UsageSource {
+    #[inline]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Upstream => "upstream",
+            Self::Partial => "partial",
+            Self::Estimated => "estimated",
+            Self::None => "none",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum CacheStatus {
+    Reported,
+    Unreported,
+    Unknown,
+}
+
+impl CacheStatus {
+    #[inline]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Reported => "reported",
+            Self::Unreported => "unreported",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RequestResult {
+    Success,
+    Failed,
+    Cancelled,
+    Unknown,
+}
+
+impl RequestResult {
+    #[inline]
+    fn as_str(self) -> &'static str {
+        match self {
+            Self::Success => "success",
+            Self::Failed => "failed",
+            Self::Cancelled => "cancelled",
+            Self::Unknown => "unknown",
+        }
+    }
+
+    fn from_filter(s: &str) -> Option<Self> {
+        match s {
+            "success" => Some(Self::Success),
+            "failed" => Some(Self::Failed),
+            "cancelled" => Some(Self::Cancelled),
+            "unknown" => Some(Self::Unknown),
+            _ => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+enum AttributionField {
+    Legacy,
+    Absent,
+    Named(Box<str>),
+}
+
+impl AttributionField {
+    #[inline]
+    fn unattributed_reason(&self) -> &str {
+        match self {
+            Self::Legacy => "legacy",
+            Self::Absent => "absent",
+            Self::Named(reason) => reason.as_ref(),
+        }
+    }
+
+    #[inline]
+    fn row_value(&self) -> Option<&str> {
+        match self {
+            Self::Named(reason) => Some(reason.as_ref()),
+            Self::Legacy | Self::Absent => None,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy)]
+struct NonNegNum {
+    value: i64,
+    is_int: bool,
+}
+
+impl NonNegNum {
+    #[inline]
+    fn count(self) -> i64 {
+        self.value
+    }
+
+    #[inline]
+    fn trusted(self) -> Option<i64> {
+        self.is_int.then_some(self.value)
+    }
+}
+
+struct OptStringSeed;
+
+impl<'de> DeserializeSeed<'de> for OptStringSeed {
+    type Value = Option<String>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Option<String>, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<String>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional string")
+            }
+
+            fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Option<String>, E> {
+                Ok(Some(v.to_string()))
+            }
+
+            fn visit_string<E: serde::de::Error>(self, v: String) -> Result<Option<String>, E> {
+                Ok(Some(v))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Option<String>, E> {
+                Ok(None)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Option<String>, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Option<String>, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Option<String>, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Option<String>, E> {
+                Ok(None)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Option<String>, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<String>, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct OptBoolSeed;
+
+impl<'de> DeserializeSeed<'de> for OptBoolSeed {
+    type Value = Option<bool>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Option<bool>, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<bool>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional bool")
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, v: bool) -> Result<Option<bool>, E> {
+                Ok(Some(v))
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Option<bool>, E> {
+                Ok(None)
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, _: i64) -> Result<Option<bool>, E> {
+                Ok(None)
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, _: u64) -> Result<Option<bool>, E> {
+                Ok(None)
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, _: f64) -> Result<Option<bool>, E> {
+                Ok(None)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Option<bool>, E> {
+                Ok(None)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Option<bool>, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Option<bool>, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(V)
+    }
+}
+
+struct NonNegNumSeed;
+
+impl<'de> DeserializeSeed<'de> for NonNegNumSeed {
+    type Value = Option<NonNegNum>;
+
+    fn deserialize<D: Deserializer<'de>>(
+        self,
+        deserializer: D,
+    ) -> Result<Option<NonNegNum>, D::Error> {
+        struct V;
+
+        impl<'de> Visitor<'de> for V {
+            type Value = Option<NonNegNum>;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("optional non-negative number")
+            }
+
+            fn visit_u64<E: serde::de::Error>(self, v: u64) -> Result<Option<NonNegNum>, E> {
+                if let Ok(value) = i64::try_from(v) {
+                    Ok(Some(NonNegNum {
+                        value,
+                        is_int: true,
+                    }))
+                } else {
+                    let f = v as f64;
+                    Ok(Some(NonNegNum {
+                        value: f as i64,
+                        is_int: false,
+                    }))
+                }
+            }
+
+            fn visit_i64<E: serde::de::Error>(self, v: i64) -> Result<Option<NonNegNum>, E> {
+                if v >= 0 {
+                    Ok(Some(NonNegNum {
+                        value: v,
+                        is_int: true,
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
+
+            fn visit_f64<E: serde::de::Error>(self, v: f64) -> Result<Option<NonNegNum>, E> {
+                if v.is_finite() && v >= 0.0 {
+                    Ok(Some(NonNegNum {
+                        value: v as i64,
+                        is_int: false,
+                    }))
+                } else {
+                    Ok(None)
+                }
+            }
+
+            fn visit_unit<E: serde::de::Error>(self) -> Result<Option<NonNegNum>, E> {
+                Ok(None)
+            }
+
+            fn visit_bool<E: serde::de::Error>(self, _: bool) -> Result<Option<NonNegNum>, E> {
+                Ok(None)
+            }
+
+            fn visit_str<E: serde::de::Error>(self, _: &str) -> Result<Option<NonNegNum>, E> {
+                Ok(None)
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(
+                self,
+                mut seq: A,
+            ) -> Result<Option<NonNegNum>, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<Option<NonNegNum>, A::Error> {
+                while map.next_entry::<IgnoredAny, IgnoredAny>()?.is_some() {}
+                Ok(None)
+            }
+        }
+
+        deserializer.deserialize_any(V)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct ParsedShareRecord {
+    line_no: usize,
+    time_raw: Option<Box<str>>,
+    at_ms: Option<i64>,
+    beijing_day: Option<i32>,
+    request_id: Option<Box<str>>,
+    key_id: Option<Box<str>>,
+    model: Option<Box<str>>,
+    status: Option<Box<str>>,
+    status_is_complete: bool,
+    result: RequestResult,
+    attribution: AttributionField,
+    source: UsageSource,
+    cache_status: CacheStatus,
+    input_tokens: Option<NonNegNum>,
+    output_tokens: Option<NonNegNum>,
+    cached_tokens_trusted: Option<i64>,
+    cached_tokens_count: Option<i64>,
+    reasoning_tokens: Option<i64>,
+    duration_ms: Option<i64>,
+}
+
+struct RawShareRecord {
+    time_raw: Option<String>,
+    request_id: Option<String>,
+    key_id: Option<String>,
+    model: Option<String>,
+    status: Option<String>,
+    attribution_present: bool,
+    attribution: Option<String>,
+    usage_source: Option<String>,
+    estimated: Option<bool>,
+    cache_report_status: Option<String>,
+    input_tokens: Option<NonNegNum>,
+    output_tokens: Option<NonNegNum>,
+    total_tokens: Option<NonNegNum>,
+    cached_input_tokens_present: bool,
+    cached_input_tokens: Option<NonNegNum>,
+    cache_tokens: Option<NonNegNum>,
+    reasoning_tokens: Option<NonNegNum>,
+    duration_ms: Option<NonNegNum>,
+}
+
+impl<'de> Deserialize<'de> for RawShareRecord {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RecordVisitor;
+
+        impl<'de> Visitor<'de> for RecordVisitor {
+            type Value = RawShareRecord;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("JSON object share record")
+            }
+
+            fn visit_map<A: MapAccess<'de>>(
+                self,
+                mut map: A,
+            ) -> Result<RawShareRecord, A::Error> {
+                let mut rec = RawShareRecord {
+                    time_raw: None,
+                    request_id: None,
+                    key_id: None,
+                    model: None,
+                    status: None,
+                    attribution_present: false,
+                    attribution: None,
+                    usage_source: None,
+                    estimated: None,
+                    cache_report_status: None,
+                    input_tokens: None,
+                    output_tokens: None,
+                    total_tokens: None,
+                    cached_input_tokens_present: false,
+                    cached_input_tokens: None,
+                    cache_tokens: None,
+                    reasoning_tokens: None,
+                    duration_ms: None,
+                };
+                while let Some(key) = map.next_key::<Cow<'de, str>>()? {
+                    match key.as_ref() {
+                        "time" => rec.time_raw = map.next_value_seed(OptStringSeed)?,
+                        "request_id" => rec.request_id = map.next_value_seed(OptStringSeed)?,
+                        "key_id" => rec.key_id = map.next_value_seed(OptStringSeed)?,
+                        "model" => rec.model = map.next_value_seed(OptStringSeed)?,
+                        "status" => rec.status = map.next_value_seed(OptStringSeed)?,
+                        "attribution" => {
+                            rec.attribution_present = true;
+                            rec.attribution = map.next_value_seed(OptStringSeed)?;
+                        }
+                        "usage_source" => rec.usage_source = map.next_value_seed(OptStringSeed)?,
+                        "estimated" => rec.estimated = map.next_value_seed(OptBoolSeed)?,
+                        "cache_report_status" => {
+                            rec.cache_report_status = map.next_value_seed(OptStringSeed)?;
+                        }
+                        "input_tokens" => rec.input_tokens = map.next_value_seed(NonNegNumSeed)?,
+                        "output_tokens" => rec.output_tokens = map.next_value_seed(NonNegNumSeed)?,
+                        "total_tokens" => rec.total_tokens = map.next_value_seed(NonNegNumSeed)?,
+                        "cached_input_tokens" => {
+                            rec.cached_input_tokens_present = true;
+                            rec.cached_input_tokens = map.next_value_seed(NonNegNumSeed)?;
+                        }
+                        "cache_tokens" => rec.cache_tokens = map.next_value_seed(NonNegNumSeed)?,
+                        "reasoning_tokens" => {
+                            rec.reasoning_tokens = map.next_value_seed(NonNegNumSeed)?;
+                        }
+                        "duration_ms" => rec.duration_ms = map.next_value_seed(NonNegNumSeed)?,
+                        _ => {
+                            map.next_value::<IgnoredAny>()?;
+                        }
+                    }
+                }
+                Ok(rec)
+            }
+        }
+
+        deserializer.deserialize_map(RecordVisitor)
+    }
+}
+
+impl RawShareRecord {
+    fn into_parsed(self, line_no: usize) -> ParsedShareRecord {
+        let at_ms = self.time_raw.as_deref().and_then(parse_ts_str);
+        let beijing_day = at_ms.map(beijing_day_index);
+        let status = self
+            .status
+            .filter(|value| !value.is_empty())
+            .map(String::into_boxed_str);
+        let result = match status.as_deref() {
+            None => RequestResult::Unknown,
+            Some(COMPLETE_STATUS) => RequestResult::Success,
+            Some("client_disconnected" | "cancelled" | "canceled") => RequestResult::Cancelled,
+            Some(_) => RequestResult::Failed,
         };
-        if value.is_boolean() {
-            continue;
+        let status_is_complete = status.as_deref().unwrap_or(COMPLETE_STATUS) == COMPLETE_STATUS;
+        let attribution = match self.attribution.filter(|value| !value.is_empty()) {
+            Some(reason) => AttributionField::Named(reason.into_boxed_str()),
+            None if self.attribution_present => AttributionField::Absent,
+            None => AttributionField::Legacy,
+        };
+        let raw_source = match self.usage_source.as_deref() {
+            Some("upstream") => UsageSource::Upstream,
+            Some("partial") => UsageSource::Partial,
+            Some("estimated") => UsageSource::Estimated,
+            Some("none") => UsageSource::None,
+            _ => match self.estimated {
+                Some(true) => UsageSource::Estimated,
+                Some(false) => UsageSource::Upstream,
+                None => UsageSource::None,
+            },
+        };
+        let has_any_tokens = self.input_tokens.is_some()
+            || self.output_tokens.is_some()
+            || self.total_tokens.is_some();
+        let source = if raw_source == UsageSource::None || !has_any_tokens {
+            UsageSource::None
+        } else {
+            raw_source
+        };
+        let cache_status = match self.cache_report_status.as_deref() {
+            Some("reported") => CacheStatus::Reported,
+            Some("unreported") => CacheStatus::Unreported,
+            _ => CacheStatus::Unknown,
+        };
+        let cached_tokens_trusted = if self.cached_input_tokens_present {
+            self.cached_input_tokens.and_then(NonNegNum::trusted)
+        } else {
+            self.cache_tokens.and_then(NonNegNum::trusted)
+        };
+        let cached_tokens_count = self
+            .cached_input_tokens
+            .or(self.cache_tokens)
+            .map(NonNegNum::count);
+        ParsedShareRecord {
+            line_no,
+            time_raw: self.time_raw.map(String::into_boxed_str),
+            at_ms,
+            beijing_day,
+            request_id: self
+                .request_id
+                .filter(|value| !value.is_empty())
+                .map(String::into_boxed_str),
+            key_id: self
+                .key_id
+                .filter(|value| !value.is_empty())
+                .map(String::into_boxed_str),
+            model: self
+                .model
+                .filter(|value| !value.is_empty())
+                .map(String::into_boxed_str),
+            status,
+            status_is_complete,
+            result,
+            attribution,
+            source,
+            cache_status,
+            input_tokens: self.input_tokens,
+            output_tokens: self.output_tokens,
+            cached_tokens_trusted,
+            cached_tokens_count,
+            reasoning_tokens: self.reasoning_tokens.map(NonNegNum::count),
+            duration_ms: self.duration_ms.map(NonNegNum::count),
         }
-        if let Some(value) = value.as_i64() {
-            if value >= 0 {
-                return Some(value);
-            }
-        }
-        if let Some(value) = value.as_f64() {
-            if value.is_finite() && value >= 0.0 {
-                return Some(value as i64);
-            }
-        }
     }
-    None
-}
-
-fn trusted_count(value: Option<&Value>) -> Option<i64> {
-    value.and_then(Value::as_i64).filter(|value| *value >= 0)
-}
-
-fn source_of(record: &Map<String, Value>) -> &'static str {
-    let source = match record.get("usage_source").and_then(Value::as_str) {
-        Some("upstream") => "upstream",
-        Some("partial") => "partial",
-        Some("estimated") => "estimated",
-        Some("none") => "none",
-        _ => match record.get("estimated").and_then(Value::as_bool) {
-            Some(true) => "estimated",
-            Some(false) => "upstream",
-            None => return "none",
-        },
-    };
-    if source == "none" {
-        return source;
-    }
-    if count(record, &["input_tokens", "output_tokens", "total_tokens"]).is_none() {
-        return "none";
-    }
-    source
-}
-
-fn cache_report_status(record: &Map<String, Value>) -> &'static str {
-    match record.get("cache_report_status").and_then(Value::as_str) {
-        Some("reported") => "reported",
-        Some("unreported") => "unreported",
-        _ => "unknown",
-    }
-}
-
-fn request_result(record: &Map<String, Value>) -> &'static str {
-    let status = record.get("status").and_then(Value::as_str);
-    let Some(status) = status else {
-        return "unknown";
-    };
-    if status.is_empty() {
-        return "unknown";
-    }
-    if status == COMPLETE_STATUS {
-        return "success";
-    }
-    if matches!(status, "client_disconnected" | "cancelled" | "canceled") {
-        return "cancelled";
-    }
-    "failed"
 }
 
 fn filter_value(
@@ -201,46 +797,37 @@ fn window_cutoff(window: &str, now_ms: f64) -> Result<Option<f64>, ValueError> {
     Ok(seconds.map(|seconds| now_ms - seconds * 1000.0))
 }
 
+#[inline]
 fn record_matches(
-    record: &Map<String, Value>,
-    at_ms: Option<f64>,
+    record: &ParsedShareRecord,
     cutoff: Option<f64>,
     key_id: Option<&str>,
     model: Option<&str>,
-    result: Option<&str>,
+    result: Option<RequestResult>,
 ) -> bool {
     if let Some(cutoff) = cutoff {
-        match at_ms {
-            Some(at_ms) if at_ms >= cutoff => {}
+        match record.at_ms {
+            Some(at_ms) if (at_ms as f64) >= cutoff => {}
             _ => return false,
         }
     }
     if let Some(key_id) = key_id {
-        let record_key = record.get("key_id");
         if key_id == UNATTRIBUTED_FILTER {
-            if record_key
-                .and_then(Value::as_str)
-                .map(|value| !value.is_empty())
-                .unwrap_or(false)
-            {
+            if record.key_id.is_some() {
                 return false;
             }
-        } else if record_key.and_then(Value::as_str) != Some(key_id) {
+        } else if record.key_id.as_deref() != Some(key_id) {
             return false;
         }
     }
     if let Some(model) = model {
-        let record_model = record
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("unknown");
+        let record_model = record.model.as_deref().unwrap_or("unknown");
         if record_model != model {
             return false;
         }
     }
     if let Some(result) = result {
-        if request_result(record) != result {
+        if record.result != result {
             return false;
         }
     }
@@ -270,498 +857,350 @@ struct ReadCoverage {
     truncated: bool,
 }
 
-fn empty_summary() -> Map<String, Value> {
-    let mut coverage = Map::new();
-    coverage.insert("records".to_string(), json!(0));
-    coverage.insert("unknownTimeRequests".to_string(), json!(0));
-    coverage.insert("cacheReportedRequests".to_string(), json!(0));
-    coverage.insert("cacheUnreportedRequests".to_string(), json!(0));
-    coverage.insert("cacheUnknownRequests".to_string(), json!(0));
-    let mut token_usage = Map::new();
-    for field in [
-        "completeRequests",
-        "lowerBoundRequests",
-        "estimatedRequests",
-        "unknownRequests",
-        "inputTokens",
-        "outputTokens",
-        "lowerBoundInputTokens",
-        "lowerBoundOutputTokens",
-        "estimatedInputTokens",
-        "estimatedOutputTokens",
-        "lowerBoundInputKnown",
-        "lowerBoundOutputKnown",
-        "estimatedInputKnown",
-        "estimatedOutputKnown",
-        "cachedInputTokens",
-        "cacheReportedRequests",
-        "cacheUnreportedRequests",
-        "cacheUnknownRequests",
-    ] {
-        token_usage.insert(field.to_string(), json!(0));
-    }
-    let mut summary = Map::new();
-    summary.insert("requests".to_string(), json!(0));
-    summary.insert("unknownRequests".to_string(), json!(0));
-    summary.insert("inputTokens".to_string(), json!(0));
-    summary.insert("outputTokens".to_string(), json!(0));
-    summary.insert("coverage".to_string(), Value::Object(coverage));
-    summary.insert("tokenUsage".to_string(), Value::Object(token_usage));
-    summary
+#[derive(Default, Clone)]
+struct TokenUsageAcc {
+    complete_requests: i64,
+    lower_bound_requests: i64,
+    estimated_requests: i64,
+    unknown_requests: i64,
+    input_tokens: i64,
+    output_tokens: i64,
+    lower_bound_input_tokens: i64,
+    lower_bound_output_tokens: i64,
+    estimated_input_tokens: i64,
+    estimated_output_tokens: i64,
+    lower_bound_input_known: i64,
+    lower_bound_output_known: i64,
+    estimated_input_known: i64,
+    estimated_output_known: i64,
+    cached_input_tokens: i64,
+    cache_reported_requests: i64,
+    cache_unreported_requests: i64,
+    cache_unknown_requests: i64,
 }
 
-fn empty_key(key_id: Option<&str>) -> Map<String, Value> {
-    let mut key = empty_summary();
-    key.insert(
-        "key_id".to_string(),
-        key_id.map(Value::from).unwrap_or(Value::Null),
-    );
-    key.insert("models".to_string(), json!({}));
-    key.insert("days".to_string(), json!({}));
-    let mut undated = empty_summary();
-    undated.insert("day".to_string(), Value::Null);
-    key.insert("undated".to_string(), Value::Object(undated));
-    key
-}
-
-fn accumulate_token_usage(
-    usage: &mut Map<String, Value>,
-    record: &Map<String, Value>,
-    source: &str,
-) {
-    let cache_status = cache_report_status(record);
-    match cache_status {
-        "reported" => {
-            let cached = trusted_count(
-                record
-                    .get("cached_input_tokens")
-                    .or_else(|| record.get("cache_tokens")),
-            );
-            match cached {
-                None => increment(usage, "cacheUnknownRequests", 1),
+impl TokenUsageAcc {
+    #[inline]
+    fn accumulate(&mut self, record: &ParsedShareRecord) {
+        match record.cache_status {
+            CacheStatus::Reported => match record.cached_tokens_trusted {
+                None => self.cache_unknown_requests += 1,
                 Some(cached) => {
-                    increment(usage, "cacheReportedRequests", 1);
-                    add(usage, "cachedInputTokens", cached);
+                    self.cache_reported_requests += 1;
+                    self.cached_input_tokens += cached;
                 }
+            },
+            CacheStatus::Unreported => self.cache_unreported_requests += 1,
+            CacheStatus::Unknown => self.cache_unknown_requests += 1,
+        }
+        let input_tok = record.input_tokens.and_then(NonNegNum::trusted);
+        let output_tok = record.output_tokens.and_then(NonNegNum::trusted);
+        if record.source == UsageSource::None || (input_tok.is_none() && output_tok.is_none()) {
+            self.unknown_requests += 1;
+            return;
+        }
+        if record.source == UsageSource::Upstream
+            && input_tok.is_some()
+            && output_tok.is_some()
+            && record.status_is_complete
+        {
+            self.complete_requests += 1;
+            self.input_tokens += input_tok.unwrap_or_default();
+            self.output_tokens += output_tok.unwrap_or_default();
+            return;
+        }
+        if record.source == UsageSource::Estimated {
+            self.estimated_requests += 1;
+            if let Some(value) = input_tok {
+                self.estimated_input_tokens += value;
+                self.estimated_input_known += 1;
+            }
+            if let Some(value) = output_tok {
+                self.estimated_output_tokens += value;
+                self.estimated_output_known += 1;
+            }
+        } else {
+            self.lower_bound_requests += 1;
+            if let Some(value) = input_tok {
+                self.lower_bound_input_tokens += value;
+                self.lower_bound_input_known += 1;
+            }
+            if let Some(value) = output_tok {
+                self.lower_bound_output_tokens += value;
+                self.lower_bound_output_known += 1;
             }
         }
-        "unreported" => increment(usage, "cacheUnreportedRequests", 1),
-        _ => increment(usage, "cacheUnknownRequests", 1),
     }
-    let input_tok = trusted_count(record.get("input_tokens"));
-    let output_tok = trusted_count(record.get("output_tokens"));
-    if source == "none" || (input_tok.is_none() && output_tok.is_none()) {
-        increment(usage, "unknownRequests", 1);
-        return;
-    }
-    let complete = input_tok.is_some() && output_tok.is_some();
-    if source == "upstream"
-        && complete
-        && record
-            .get("status")
-            .and_then(Value::as_str)
-            .filter(|status| !status.is_empty())
-            .unwrap_or(COMPLETE_STATUS)
-            == COMPLETE_STATUS
-    {
-        increment(usage, "completeRequests", 1);
-        add(usage, "inputTokens", input_tok.unwrap_or_default());
-        add(usage, "outputTokens", output_tok.unwrap_or_default());
-        return;
-    }
-    let prefix = if source == "estimated" {
-        "estimated"
-    } else {
-        "lowerBound"
-    };
-    increment(usage, &format!("{prefix}Requests"), 1);
-    for (side, value) in [("Input", input_tok), ("Output", output_tok)] {
-        if let Some(value) = value {
-            add(usage, &format!("{prefix}{side}Tokens"), value);
-            increment(usage, &format!("{prefix}{side}Known"), 1);
-        }
-    }
-}
 
-fn add_summary(
-    entry: &mut Map<String, Value>,
-    record: &Map<String, Value>,
-    source: &str,
-    at_ms: Option<f64>,
-    include_unknown_request: bool,
-) {
-    if source != "none" || include_unknown_request {
-        increment(entry, "requests", 1);
-    }
-    let cache_status = cache_report_status(record);
-    {
-        let coverage = entry
-            .get_mut("coverage")
-            .and_then(Value::as_object_mut)
-            .expect("coverage");
-        increment(coverage, "records", 1);
-        if at_ms.is_none() {
-            increment(coverage, "unknownTimeRequests", 1);
-        }
-        if cache_status == "reported" {
-            increment(coverage, "cacheReportedRequests", 1);
-        } else if cache_status == "unreported" {
-            increment(coverage, "cacheUnreportedRequests", 1);
-        } else {
-            increment(coverage, "cacheUnknownRequests", 1);
-        }
-    }
-    let token_usage = entry
-        .get_mut("tokenUsage")
-        .and_then(Value::as_object_mut)
-        .expect("token usage");
-    accumulate_token_usage(token_usage, record, source);
-    if source == "none" {
-        increment(entry, "unknownRequests", 1);
-        return;
-    }
-    for (field, names) in [
-        ("inputTokens", vec!["input_tokens"]),
-        ("outputTokens", vec!["output_tokens"]),
-    ] {
-        if let Some(value) = count(record, &names) {
-            add(entry, field, value);
-        }
-    }
-}
-
-fn increment(object: &mut Map<String, Value>, field: &str, by: i64) {
-    let current = object
-        .get(field)
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    object.insert(field.to_string(), json!(current + by));
-}
-
-fn add(object: &mut Map<String, Value>, field: &str, by: i64) {
-    increment(object, field, by);
-}
-
-fn finish_token_usage(usage: &Map<String, Value>, records: i64) -> Value {
-    let mut result = Map::new();
-    for field in [
-        "completeRequests",
-        "lowerBoundRequests",
-        "estimatedRequests",
-        "unknownRequests",
-    ] {
-        result.insert(
-            field.to_string(),
-            usage.get(field).cloned().unwrap_or_default(),
-        );
-    }
-    let complete_requests = usage
-        .get("completeRequests")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    for field in ["inputTokens", "outputTokens"] {
-        let value = usage.get(field).and_then(Value::as_i64).unwrap_or_default();
-        result.insert(
-            field.to_string(),
-            if complete_requests > 0 {
-                json!(value)
-            } else {
-                Value::Null
-            },
-        );
-    }
-    let input = usage
-        .get("inputTokens")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    let output = usage
-        .get("outputTokens")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    result.insert(
-        "totalTokens".to_string(),
-        if complete_requests > 0 {
-            json!(input + output)
-        } else {
-            Value::Null
-        },
-    );
-    for prefix in ["lowerBound", "estimated"] {
-        let mut sides = Vec::new();
-        for side in ["Input", "Output"] {
-            let field = format!("{prefix}{side}Tokens");
-            let known = usage
-                .get(&format!("{prefix}{side}Known"))
-                .and_then(Value::as_i64)
-                .unwrap_or_default();
-            let value = usage
-                .get(&field)
-                .and_then(Value::as_i64)
-                .unwrap_or_default();
-            result.insert(field, if known > 0 { json!(value) } else { Value::Null });
-            sides.push((value, known));
-        }
-        let total = sides.iter().map(|(value, _)| *value).sum::<i64>();
-        let known = sides.iter().any(|(_, known)| *known > 0);
-        result.insert(
-            format!("{prefix}Tokens"),
-            if known { json!(total) } else { Value::Null },
-        );
-    }
-    result.insert(
-        "complete".to_string(),
-        json!(records > 0 && complete_requests == records),
-    );
-    let cache_reported = usage
-        .get("cacheReportedRequests")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    result.insert(
-        "cachedInputTokens".to_string(),
-        if cache_reported > 0 {
-            usage
-                .get("cachedInputTokens")
-                .cloned()
-                .unwrap_or_else(|| json!(0))
-        } else {
-            Value::Null
-        },
-    );
-    for field in [
-        "cacheReportedRequests",
-        "cacheUnreportedRequests",
-        "cacheUnknownRequests",
-    ] {
-        result.insert(
-            field.to_string(),
-            usage.get(field).cloned().unwrap_or_else(|| json!(0)),
-        );
-    }
-    Value::Object(result)
-}
-
-fn finish_summary(entry: &Map<String, Value>) -> Value {
-    let mut result = Map::new();
-    for field in ["requests", "inputTokens", "outputTokens", "unknownRequests"] {
-        result.insert(
-            field.to_string(),
-            entry.get(field).cloned().unwrap_or_default(),
-        );
-    }
-    let coverage = entry
-        .get("coverage")
-        .and_then(Value::as_object)
-        .cloned()
-        .unwrap_or_default();
-    let records = coverage
-        .get("records")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    let token_usage = finish_token_usage(
-        entry
-            .get("tokenUsage")
-            .and_then(Value::as_object)
-            .expect("token usage"),
-        records,
-    );
-    let mut coverage = coverage;
-    for (source, target) in [
-        ("completeRequests", "completeUsageRequests"),
-        ("lowerBoundRequests", "partialUsageRequests"),
-        ("estimatedRequests", "estimatedUsageRequests"),
-        ("unknownRequests", "unknownUsageRequests"),
-    ] {
-        coverage.insert(
-            target.to_string(),
-            token_usage.get(source).cloned().unwrap_or_else(|| json!(0)),
-        );
-    }
-    result.insert("coverage".to_string(), Value::Object(coverage));
-    result.insert("tokenUsage".to_string(), token_usage);
-    Value::Object(result)
-}
-
-fn finish_key(bucket: &Map<String, Value>) -> Value {
-    let mut models: Vec<&Map<String, Value>> = bucket
-        .get("models")
-        .and_then(Value::as_object)
-        .map(|models| models.values().filter_map(Value::as_object).collect())
-        .unwrap_or_default();
-    models.sort_by(|left, right| {
-        let left_requests = left
-            .get("requests")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        let right_requests = right
-            .get("requests")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        right_requests.cmp(&left_requests).then_with(|| {
-            let left_model = left
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let right_model = right
-                .get("model")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            left_model.cmp(right_model)
+    fn finish(&self, records: i64) -> Value {
+        let complete = self.complete_requests > 0;
+        let lb_known = self.lower_bound_input_known > 0 || self.lower_bound_output_known > 0;
+        let est_known = self.estimated_input_known > 0 || self.estimated_output_known > 0;
+        json!({
+            "completeRequests": self.complete_requests,
+            "lowerBoundRequests": self.lower_bound_requests,
+            "estimatedRequests": self.estimated_requests,
+            "unknownRequests": self.unknown_requests,
+            "inputTokens": if complete { json!(self.input_tokens) } else { Value::Null },
+            "outputTokens": if complete { json!(self.output_tokens) } else { Value::Null },
+            "totalTokens": if complete { json!(self.input_tokens + self.output_tokens) } else { Value::Null },
+            "lowerBoundInputTokens": if self.lower_bound_input_known > 0 { json!(self.lower_bound_input_tokens) } else { Value::Null },
+            "lowerBoundOutputTokens": if self.lower_bound_output_known > 0 { json!(self.lower_bound_output_tokens) } else { Value::Null },
+            "lowerBoundTokens": if lb_known { json!(self.lower_bound_input_tokens + self.lower_bound_output_tokens) } else { Value::Null },
+            "estimatedInputTokens": if self.estimated_input_known > 0 { json!(self.estimated_input_tokens) } else { Value::Null },
+            "estimatedOutputTokens": if self.estimated_output_known > 0 { json!(self.estimated_output_tokens) } else { Value::Null },
+            "estimatedTokens": if est_known { json!(self.estimated_input_tokens + self.estimated_output_tokens) } else { Value::Null },
+            "complete": records > 0 && self.complete_requests == records,
+            "cachedInputTokens": if self.cache_reported_requests > 0 { json!(self.cached_input_tokens) } else { Value::Null },
+            "cacheReportedRequests": self.cache_reported_requests,
+            "cacheUnreportedRequests": self.cache_unreported_requests,
+            "cacheUnknownRequests": self.cache_unknown_requests,
         })
-    });
-    let mut days: Vec<&String> = bucket
-        .get("days")
-        .and_then(Value::as_object)
-        .map(|days| days.keys().collect())
-        .unwrap_or_default();
-    days.sort();
-    let mut result = Map::new();
-    result.insert(
-        "key_id".to_string(),
-        bucket.get("key_id").cloned().unwrap_or(Value::Null),
-    );
-    if let Value::Object(summary) = finish_summary(bucket) {
-        result.extend(summary);
     }
-    result.insert(
-        "models".to_string(),
-        Value::Array(
-            models
-                .into_iter()
-                .map(|entry| {
-                    let mut value = Map::new();
-                    value.insert(
-                        "model".to_string(),
-                        entry.get("model").cloned().unwrap_or(Value::Null),
-                    );
-                    if let Value::Object(summary) = finish_summary(entry) {
-                        value.extend(summary);
-                    }
-                    Value::Object(value)
-                })
-                .collect(),
-        ),
-    );
-    result.insert(
-        "days".to_string(),
-        Value::Array(
-            days.into_iter()
-                .filter_map(|day| bucket.get("days").and_then(|days| days.get(day.as_str())))
-                .filter_map(Value::as_object)
-                .map(|entry| {
-                    let mut value = Map::new();
-                    value.insert(
-                        "day".to_string(),
-                        entry.get("day").cloned().unwrap_or(Value::Null),
-                    );
-                    if let Value::Object(summary) = finish_summary(entry) {
-                        value.extend(summary);
-                    }
-                    Value::Object(value)
-                })
-                .collect(),
-        ),
-    );
-    let undated = bucket.get("undated").and_then(Value::as_object);
-    let undated = undated
-        .filter(|entry| {
-            entry
-                .get("coverage")
-                .and_then(|coverage| coverage.get("records"))
-                .and_then(Value::as_i64)
-                .unwrap_or_default()
-                > 0
-        })
-        .map(|entry| {
+}
+
+#[derive(Default, Clone)]
+struct SummaryAcc {
+    requests: i64,
+    unknown_requests: i64,
+    input_tokens: i64,
+    output_tokens: i64,
+    records: i64,
+    unknown_time_requests: i64,
+    cache_reported_requests: i64,
+    cache_unreported_requests: i64,
+    cache_unknown_requests: i64,
+    token_usage: TokenUsageAcc,
+}
+
+impl SummaryAcc {
+    #[inline]
+    fn add(&mut self, record: &ParsedShareRecord, include_unknown_request: bool) {
+        if record.source != UsageSource::None || include_unknown_request {
+            self.requests += 1;
+        }
+        self.records += 1;
+        if record.at_ms.is_none() {
+            self.unknown_time_requests += 1;
+        }
+        match record.cache_status {
+            CacheStatus::Reported => self.cache_reported_requests += 1,
+            CacheStatus::Unreported => self.cache_unreported_requests += 1,
+            CacheStatus::Unknown => self.cache_unknown_requests += 1,
+        }
+        self.token_usage.accumulate(record);
+        if record.source == UsageSource::None {
+            self.unknown_requests += 1;
+            return;
+        }
+        if let Some(value) = record.input_tokens {
+            self.input_tokens += value.count();
+        }
+        if let Some(value) = record.output_tokens {
+            self.output_tokens += value.count();
+        }
+    }
+
+    fn write_into(&self, target: &mut Map<String, Value>) {
+        let token_usage = self.token_usage.finish(self.records);
+        let coverage = json!({
+            "records": self.records,
+            "unknownTimeRequests": self.unknown_time_requests,
+            "cacheReportedRequests": self.cache_reported_requests,
+            "cacheUnreportedRequests": self.cache_unreported_requests,
+            "cacheUnknownRequests": self.cache_unknown_requests,
+            "completeUsageRequests": self.token_usage.complete_requests,
+            "partialUsageRequests": self.token_usage.lower_bound_requests,
+            "estimatedUsageRequests": self.token_usage.estimated_requests,
+            "unknownUsageRequests": self.token_usage.unknown_requests,
+        });
+        target.insert("requests".to_string(), json!(self.requests));
+        target.insert("inputTokens".to_string(), json!(self.input_tokens));
+        target.insert("outputTokens".to_string(), json!(self.output_tokens));
+        target.insert("unknownRequests".to_string(), json!(self.unknown_requests));
+        target.insert("coverage".to_string(), coverage);
+        target.insert("tokenUsage".to_string(), token_usage);
+    }
+}
+
+#[derive(Default)]
+struct KeyBucketAcc<'a> {
+    summary: SummaryAcc,
+    models: HashMap<&'a str, SummaryAcc>,
+    days: BTreeMap<i32, SummaryAcc>,
+    undated: SummaryAcc,
+}
+
+impl KeyBucketAcc<'_> {
+    fn finish(&self, key_id: Option<&str>) -> Value {
+        let mut models: Vec<(&str, &SummaryAcc)> =
+            self.models.iter().map(|(&name, acc)| (name, acc)).collect();
+        models.sort_by(|(left_name, left_acc), (right_name, right_acc)| {
+            right_acc
+                .requests
+                .cmp(&left_acc.requests)
+                .then_with(|| left_name.cmp(right_name))
+        });
+        let mut result = Map::new();
+        result.insert(
+            "key_id".to_string(),
+            key_id.map(Value::from).unwrap_or(Value::Null),
+        );
+        self.summary.write_into(&mut result);
+        result.insert(
+            "models".to_string(),
+            Value::Array(
+                models
+                    .into_iter()
+                    .map(|(model, acc)| {
+                        let mut value = Map::new();
+                        value.insert("model".to_string(), json!(model));
+                        acc.write_into(&mut value);
+                        Value::Object(value)
+                    })
+                    .collect(),
+            ),
+        );
+        result.insert(
+            "days".to_string(),
+            Value::Array(
+                self.days
+                    .iter()
+                    .map(|(&day_index, acc)| {
+                        let mut value = Map::new();
+                        value.insert("day".to_string(), json!(format_beijing_day(day_index)));
+                        acc.write_into(&mut value);
+                        Value::Object(value)
+                    })
+                    .collect(),
+            ),
+        );
+        let undated = if self.undated.records > 0 {
             let mut value = Map::new();
             value.insert("day".to_string(), Value::Null);
-            if let Value::Object(summary) = finish_summary(entry) {
-                value.extend(summary);
-            }
+            self.undated.write_into(&mut value);
             Value::Object(value)
-        })
-        .unwrap_or(Value::Null);
-    result.insert("undated".to_string(), undated);
-    Value::Object(result)
+        } else {
+            Value::Null
+        };
+        result.insert("undated".to_string(), undated);
+        Value::Object(result)
+    }
 }
 
-fn finish_results(counts: &Map<String, Value>) -> Value {
-    let success = counts
-        .get("success")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    let failed = counts
-        .get("failed")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    let cancelled = counts
-        .get("cancelled")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    let unknown = counts
-        .get("unknown")
-        .and_then(Value::as_i64)
-        .unwrap_or_default();
-    json!({
-        "success": success,
-        "failed": failed,
-        "cancelled": cancelled,
-        "unknown": unknown,
-        "total": success + failed + cancelled + unknown,
-        "coverage": {"unknownResult": unknown},
-    })
+#[derive(Default)]
+struct UsageCounters<'a> {
+    records: usize,
+    records_scanned: usize,
+    attributed: i64,
+    unattributed: i64,
+    incomplete_requests: i64,
+    unknown_usage_requests: i64,
+    unknown_time_requests: i64,
+    excluded_unknown_time_requests: i64,
+    cache_reported_requests: i64,
+    cache_unreported_requests: i64,
+    cache_unknown_requests: i64,
+    result_success: i64,
+    result_failed: i64,
+    result_cancelled: i64,
+    result_unknown: i64,
+    attribution_reasons: BTreeMap<&'a str, i64>,
 }
 
-fn request_row(record: &Map<String, Value>) -> Value {
-    let at_ms = parse_ts(record.get("time"));
-    let model = record
-        .get("model")
-        .and_then(Value::as_str)
-        .filter(|value| !value.is_empty());
-    let source = source_of(record);
-    let cache_status = cache_report_status(record);
-    let request_id = record.get("request_id").and_then(Value::as_str);
-    let key_id = record.get("key_id").and_then(Value::as_str);
-    let attribution = record.get("attribution").and_then(Value::as_str);
-    let status = record.get("status").and_then(Value::as_str);
-    let (input_tokens, output_tokens, cache_tokens, reasoning_tokens) = if source == "none" {
-        (None, None, None, None)
-    } else {
-        (
-            count(record, &["input_tokens"]),
-            count(record, &["output_tokens"]),
-            if cache_status == "reported" {
-                count(record, &["cached_input_tokens", "cache_tokens"])
-            } else {
-                None
-            },
-            count(record, &["reasoning_tokens"]),
-        )
-    };
+fn request_row(record: &ParsedShareRecord) -> Value {
+    let (input_tokens, output_tokens, cache_tokens, reasoning_tokens) =
+        if record.source == UsageSource::None {
+            (None, None, None, None)
+        } else {
+            (
+                record.input_tokens.map(NonNegNum::count),
+                record.output_tokens.map(NonNegNum::count),
+                if record.cache_status == CacheStatus::Reported {
+                    record.cached_tokens_count
+                } else {
+                    None
+                },
+                record.reasoning_tokens,
+            )
+        };
     json!({
-        "requestId": request_id.filter(|value| !value.is_empty()),
-        "time": record.get("time").and_then(Value::as_str),
-        "day": beijing_day(at_ms),
-        "keyId": key_id.filter(|value| !value.is_empty()),
-        "model": model,
-        "status": status.filter(|value| !value.is_empty()),
-        "result": request_result(record),
-        "attribution": attribution.filter(|value| !value.is_empty()),
-        "usageSource": source,
-        "cacheReportStatus": cache_status,
+        "requestId": record.request_id.as_deref(),
+        "time": record.time_raw.as_deref(),
+        "day": record.beijing_day.map(format_beijing_day),
+        "keyId": record.key_id.as_deref(),
+        "model": record.model.as_deref(),
+        "status": record.status.as_deref(),
+        "result": record.result.as_str(),
+        "attribution": record.attribution.row_value(),
+        "usageSource": record.source.as_str(),
+        "cacheReportStatus": record.cache_status.as_str(),
         "inputTokens": input_tokens,
         "outputTokens": output_tokens,
-        "durationMs": count(record, &["duration_ms"]),
+        "durationMs": record.duration_ms,
         "cacheTokens": cache_tokens,
         "reasoningTokens": reasoning_tokens,
     })
 }
 
-type NumberedRecords = Vec<(usize, Map<String, Value>)>;
+struct ParsedShareLedger {
+    records: Vec<ParsedShareRecord>,
+    unparsed_lines: usize,
+}
 
-fn read_records_numbered(
-    path: &Path,
-    limit: usize,
-) -> Result<(NumberedRecords, ReadCoverage), ValueError> {
+struct CachedLedgerEntry {
+    file_len: u64,
+    modified: Option<SystemTime>,
+    ended_with_newline: bool,
+    next_line_no: usize,
+    head_sample: Vec<u8>,
+    tail_sample: Vec<u8>,
+    ledger: Arc<ParsedShareLedger>,
+}
+
+fn read_prefix_samples(file: &mut File, len: u64) -> std::io::Result<(Vec<u8>, Vec<u8>)> {
+    let head_len = len.min(SAMPLE_BYTES as u64) as usize;
+    let mut head = vec![0u8; head_len];
+    if head_len > 0 {
+        file.seek(SeekFrom::Start(0))?;
+        file.read_exact(&mut head)?;
+    }
+    let tail_len = len.min(SAMPLE_BYTES as u64) as usize;
+    let mut tail = vec![0u8; tail_len];
+    if tail_len > 0 {
+        file.seek(SeekFrom::Start(len - tail_len as u64))?;
+        file.read_exact(&mut tail)?;
+    }
+    Ok((head, tail))
+}
+
+fn parse_lines_into(
+    text: &str,
+    start_line_no: usize,
+    records: &mut Vec<ParsedShareRecord>,
+    unparsed: &mut usize,
+) -> usize {
+    let mut line_no = start_line_no;
+    for line in text.lines() {
+        let trimmed = line.trim();
+        if !trimmed.is_empty() {
+            match serde_json::from_str::<RawShareRecord>(trimmed) {
+                Ok(raw) => records.push(raw.into_parsed(line_no)),
+                Err(_) => *unparsed += 1,
+            }
+        }
+        line_no += 1;
+    }
+    line_no
+}
+
+enum LoadedLedger {
+    Missing,
+    Unreadable,
+    Loaded(Arc<ParsedShareLedger>),
+}
+
+fn load_cached_ledger(path: &Path) -> Result<LoadedLedger, ValueError> {
     let name = path
         .file_name()
         .and_then(|name| name.to_str())
@@ -772,77 +1211,155 @@ fn read_records_numbered(
                 + "backend ledger explicitly",
         ));
     }
-    let content = match std::fs::read(path) {
-        Ok(content) => content,
+    let mut file = match File::open(path) {
+        Ok(file) => file,
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok((
-                Vec::new(),
-                ReadCoverage {
-                    ledger_present: false,
-                    ledger_readable: false,
-                    records_total: 0,
-                    unparsed_lines: 0,
-                    truncated: false,
-                },
-            ))
+            return Ok(LoadedLedger::Missing);
         }
-        Err(_) => {
-            return Ok((
-                Vec::new(),
-                ReadCoverage {
-                    ledger_present: true,
-                    ledger_readable: false,
-                    records_total: 0,
-                    unparsed_lines: 0,
-                    truncated: false,
-                },
-            ))
-        }
+        Err(_) => return Ok(LoadedLedger::Unreadable),
     };
-    let content = match String::from_utf8(content) {
-        Ok(content) => content,
-        Err(_) => {
-            return Ok((
-                Vec::new(),
-                ReadCoverage {
-                    ledger_present: true,
-                    ledger_readable: false,
-                    records_total: 0,
-                    unparsed_lines: 0,
-                    truncated: false,
-                },
-            ))
-        }
+    let Ok(meta) = file.metadata() else {
+        return Ok(LoadedLedger::Unreadable);
     };
-    let mut records = Vec::new();
-    let mut unparsed = 0;
-    for (line_no, line) in content.lines().enumerate() {
-        let line = line.trim();
-        if line.is_empty() {
-            continue;
-        }
-        match serde_json::from_str::<Value>(line) {
-            Ok(Value::Object(record)) => records.push((line_no + 1, record)),
-            _ => unparsed += 1,
+    if !meta.is_file() {
+        return Ok(LoadedLedger::Unreadable);
+    }
+    let file_len = meta.len();
+    let modified = meta.modified().ok();
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedLedgerEntry>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let cache_key = path.to_path_buf();
+
+    let mut append_base: Option<(u64, usize, Arc<ParsedShareLedger>)> = None;
+    if let Ok(guard) = cache.lock() {
+        if let Some(entry) = guard.get(&cache_key) {
+            if entry.file_len == file_len && entry.modified == modified {
+                if let Ok((head, tail)) = read_prefix_samples(&mut file, file_len) {
+                    if head == entry.head_sample && tail == entry.tail_sample {
+                        return Ok(LoadedLedger::Loaded(Arc::clone(&entry.ledger)));
+                    }
+                }
+            } else if file_len > entry.file_len && entry.ended_with_newline {
+                if let Ok((head, tail)) = read_prefix_samples(&mut file, entry.file_len) {
+                    if head == entry.head_sample && tail == entry.tail_sample {
+                        append_base = Some((
+                            entry.file_len,
+                            entry.next_line_no,
+                            Arc::clone(&entry.ledger),
+                        ));
+                    }
+                }
+            }
         }
     }
-    let total = records.len();
-    let truncated = total > limit;
-    let tail = if limit == 0 {
-        Vec::new()
-    } else {
-        records[total.saturating_sub(limit)..].to_vec()
-    };
-    Ok((
-        tail,
-        ReadCoverage {
-            ledger_present: true,
-            ledger_readable: true,
-            records_total: total,
-            unparsed_lines: unparsed,
-            truncated,
-        },
-    ))
+
+    let (records, unparsed_lines, next_line_no, ended_with_newline, head_sample, tail_sample) =
+        if let Some((base_len, start_line_no, base_ledger)) = append_base {
+            let delta_len = (file_len - base_len) as usize;
+            let mut appended = Vec::with_capacity(delta_len);
+            if file.seek(SeekFrom::Start(base_len)).is_err()
+                || file.read_to_end(&mut appended).is_err()
+            {
+                return Ok(LoadedLedger::Unreadable);
+            }
+            let Ok(text) = std::str::from_utf8(&appended) else {
+                return Ok(LoadedLedger::Unreadable);
+            };
+            let mut records = base_ledger.records.clone();
+            let mut unparsed = base_ledger.unparsed_lines;
+            let next_line = parse_lines_into(text, start_line_no, &mut records, &mut unparsed);
+            let ended_with_nl = appended.last().copied() == Some(b'\n');
+            let Ok((head, tail)) = read_prefix_samples(&mut file, file_len) else {
+                return Ok(LoadedLedger::Unreadable);
+            };
+            (records, unparsed, next_line, ended_with_nl, head, tail)
+        } else {
+            let mut raw = Vec::with_capacity(file_len as usize);
+            if file.seek(SeekFrom::Start(0)).is_err() || file.read_to_end(&mut raw).is_err() {
+                return Ok(LoadedLedger::Unreadable);
+            }
+            let Ok(text) = std::str::from_utf8(&raw) else {
+                return Ok(LoadedLedger::Unreadable);
+            };
+            let est_records = (raw.len() / 220).min(DEFAULT_LIMIT);
+            let mut records = Vec::with_capacity(est_records);
+            let mut unparsed = 0usize;
+            let next_line = parse_lines_into(text, 1, &mut records, &mut unparsed);
+            let ended_with_nl = raw.last().copied() == Some(b'\n');
+            let head = raw[..raw.len().min(SAMPLE_BYTES)].to_vec();
+            let tail = raw[raw.len().saturating_sub(SAMPLE_BYTES)..].to_vec();
+            (records, unparsed, next_line, ended_with_nl, head, tail)
+        };
+
+    let ledger = Arc::new(ParsedShareLedger {
+        records,
+        unparsed_lines,
+    });
+    if let Ok(mut guard) = cache.lock() {
+        if guard.len() >= MAX_CACHED_LEDGERS && !guard.contains_key(&cache_key) {
+            guard.clear();
+        }
+        guard.insert(
+            cache_key,
+            CachedLedgerEntry {
+                file_len,
+                modified,
+                ended_with_newline,
+                next_line_no,
+                head_sample,
+                tail_sample,
+                ledger: Arc::clone(&ledger),
+            },
+        );
+    }
+    Ok(LoadedLedger::Loaded(ledger))
+}
+
+fn read_ledger_slice(
+    path: &Path,
+    limit: usize,
+) -> Result<(Option<Arc<ParsedShareLedger>>, usize, ReadCoverage), ValueError> {
+    match load_cached_ledger(path)? {
+        LoadedLedger::Missing => Ok((
+            None,
+            0,
+            ReadCoverage {
+                ledger_present: false,
+                ledger_readable: false,
+                records_total: 0,
+                unparsed_lines: 0,
+                truncated: false,
+            },
+        )),
+        LoadedLedger::Unreadable => Ok((
+            None,
+            0,
+            ReadCoverage {
+                ledger_present: true,
+                ledger_readable: false,
+                records_total: 0,
+                unparsed_lines: 0,
+                truncated: false,
+            },
+        )),
+        LoadedLedger::Loaded(ledger) => {
+            let total = ledger.records.len();
+            let truncated = total > limit;
+            let start = if limit == 0 {
+                total
+            } else {
+                total.saturating_sub(limit)
+            };
+            let coverage = ReadCoverage {
+                ledger_present: true,
+                ledger_readable: true,
+                records_total: total,
+                unparsed_lines: ledger.unparsed_lines,
+                truncated,
+            };
+            Ok((Some(ledger), start, coverage))
+        }
+    }
 }
 
 fn coverage_fields(coverage: &ReadCoverage) -> Map<String, Value> {
@@ -898,190 +1415,110 @@ pub fn read_share_usage(
         Some(&SHARE_REQUEST_RESULTS),
         200,
     )?;
+    let result_enum = result_filter.as_deref().and_then(RequestResult::from_filter);
     let now_ms = now.map(|now| now * 1000.0).unwrap_or_else(now_ms);
     let cutoff = window_cutoff(&window, now_ms)?;
-    let (records, read_coverage) = read_records_numbered(ledger_path, limit)?;
-    let scanned_records = records.len();
-    let mut excluded_unknown_time = 0;
-    let mut filtered = Vec::new();
-    for (_line_no, record) in records {
-        let at_ms = parse_ts(record.get("time"));
+    let (ledger_opt, slice_start, read_coverage) = read_ledger_slice(ledger_path, limit)?;
+    let empty_slice: &[ParsedShareRecord] = &[];
+    let slice = ledger_opt
+        .as_deref()
+        .map(|ledger| &ledger.records[slice_start..])
+        .unwrap_or(empty_slice);
+
+    let mut counters = UsageCounters {
+        records_scanned: slice.len(),
+        ..UsageCounters::default()
+    };
+    let mut buckets: HashMap<Option<&str>, KeyBucketAcc<'_>> = HashMap::new();
+
+    for record in slice {
         if !record_matches(
-            &record,
-            at_ms,
+            record,
             cutoff,
             key_filter.as_deref(),
             model_filter.as_deref(),
-            result_filter.as_deref(),
+            result_enum,
         ) {
-            if cutoff.is_some() && at_ms.is_none() {
-                excluded_unknown_time += 1;
+            if cutoff.is_some() && record.at_ms.is_none() {
+                counters.excluded_unknown_time_requests += 1;
             }
             continue;
         }
-        filtered.push(record);
-    }
-    let records = filtered;
-    let mut buckets: BTreeMap<Option<String>, Map<String, Value>> = BTreeMap::new();
-    let mut counters = Map::new();
-    counters.insert("records".to_string(), json!(records.len()));
-    counters.insert("recordsScanned".to_string(), json!(scanned_records));
-    counters.insert("attributed".to_string(), json!(0));
-    counters.insert("unattributed".to_string(), json!(0));
-    counters.insert("incompleteRequests".to_string(), json!(0));
-    counters.insert("unknownUsageRequests".to_string(), json!(0));
-    counters.insert("unknownTimeRequests".to_string(), json!(0));
-    counters.insert("attributionReasons".to_string(), json!({}));
-    counters.insert("cacheReportedRequests".to_string(), json!(0));
-    counters.insert("cacheUnreportedRequests".to_string(), json!(0));
-    counters.insert("cacheUnknownRequests".to_string(), json!(0));
-    counters.insert(
-        "excludedUnknownTimeRequests".to_string(),
-        json!(excluded_unknown_time),
-    );
-    counters.insert(
-        "results".to_string(),
-        json!({"success": 0, "failed": 0, "cancelled": 0, "unknown": 0}),
-    );
-    for record in &records {
-        let key_id = record
-            .get("key_id")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .map(str::to_string);
+        counters.records += 1;
+        let key_id = record.key_id.as_deref();
         if key_id.is_some() {
-            increment(&mut counters, "attributed", 1);
+            counters.attributed += 1;
         } else {
-            increment(&mut counters, "unattributed", 1);
+            counters.unattributed += 1;
+            *counters
+                .attribution_reasons
+                .entry(record.attribution.unattributed_reason())
+                .or_insert(0) += 1;
         }
-        let bucket = buckets
-            .entry(key_id.clone())
-            .or_insert_with(|| empty_key(key_id.as_deref()));
-        if key_id.is_none() {
-            let reason = record
-                .get("attribution")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    if record.contains_key("attribution") {
-                        "absent".to_string()
-                    } else {
-                        "legacy".to_string()
-                    }
-                });
-            increment_reasons(&mut counters, &reason, 1);
+        if !record.status_is_complete {
+            counters.incomplete_requests += 1;
         }
-        if record
-            .get("status")
-            .and_then(Value::as_str)
-            .filter(|status| !status.is_empty())
-            .unwrap_or(COMPLETE_STATUS)
-            != COMPLETE_STATUS
-        {
-            increment(&mut counters, "incompleteRequests", 1);
+        match record.result {
+            RequestResult::Success => counters.result_success += 1,
+            RequestResult::Failed => counters.result_failed += 1,
+            RequestResult::Cancelled => counters.result_cancelled += 1,
+            RequestResult::Unknown => counters.result_unknown += 1,
         }
-        let result = request_result(record);
-        if let Some(results) = counters.get_mut("results").and_then(Value::as_object_mut) {
-            increment(results, result, 1);
+        if record.at_ms.is_none() {
+            counters.unknown_time_requests += 1;
         }
-        let model = record
-            .get("model")
-            .and_then(Value::as_str)
-            .filter(|value| !value.is_empty())
-            .unwrap_or("unknown")
-            .to_string();
-        let at_ms = parse_ts(record.get("time"));
-        if at_ms.is_none() {
-            increment(&mut counters, "unknownTimeRequests", 1);
+        match record.cache_status {
+            CacheStatus::Reported => counters.cache_reported_requests += 1,
+            CacheStatus::Unreported => counters.cache_unreported_requests += 1,
+            CacheStatus::Unknown => counters.cache_unknown_requests += 1,
         }
-        let source = source_of(record);
-        let cache_status = cache_report_status(record);
-        match cache_status {
-            "reported" => increment(&mut counters, "cacheReportedRequests", 1),
-            "unreported" => increment(&mut counters, "cacheUnreportedRequests", 1),
-            _ => increment(&mut counters, "cacheUnknownRequests", 1),
+        if record.source == UsageSource::None {
+            counters.unknown_usage_requests += 1;
         }
-        if source == "none" {
-            increment(&mut counters, "unknownUsageRequests", 1);
-        }
-        let day = beijing_day(at_ms);
-        {
-            let models = bucket
-                .entry("models".to_string())
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .expect("models");
-            let model_entry = models
-                .entry(model.clone())
-                .or_insert_with(|| {
-                    let mut entry = empty_summary();
-                    entry.insert("model".to_string(), json!(model));
-                    Value::Object(entry)
-                })
-                .as_object_mut()
-                .expect("model entry");
-            add_summary(model_entry, record, source, at_ms, false);
-        }
-        if let Some(day) = day {
-            let days = bucket
-                .entry("days".to_string())
-                .or_insert_with(|| json!({}))
-                .as_object_mut()
-                .expect("days");
-            let day_entry = days
-                .entry(day.clone())
-                .or_insert_with(|| {
-                    let mut entry = empty_summary();
-                    entry.insert("day".to_string(), json!(day));
-                    Value::Object(entry)
-                })
-                .as_object_mut()
-                .expect("day entry");
-            add_summary(day_entry, record, source, at_ms, false);
+
+        let bucket = buckets.entry(key_id).or_default();
+        let model = record.model.as_deref().unwrap_or("unknown");
+        bucket.models.entry(model).or_default().add(record, false);
+        if let Some(day_index) = record.beijing_day {
+            bucket.days.entry(day_index).or_default().add(record, false);
         } else {
-            let undated = bucket
-                .entry("undated".to_string())
-                .or_insert_with(|| Value::Object(empty_summary()))
-                .as_object_mut()
-                .expect("undated");
-            add_summary(undated, record, source, at_ms, false);
+            bucket.undated.add(record, false);
         }
-        add_summary(bucket, record, source, at_ms, true);
+        bucket.summary.add(record, true);
     }
-    let mut keys: Vec<&Map<String, Value>> = buckets.values().collect();
-    keys.sort_by(|left, right| {
-        let left_requests = left
-            .get("requests")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        let right_requests = right
-            .get("requests")
-            .and_then(Value::as_i64)
-            .unwrap_or_default();
-        right_requests.cmp(&left_requests).then_with(|| {
-            let left_key = left
-                .get("key_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            let right_key = right
-                .get("key_id")
-                .and_then(Value::as_str)
-                .unwrap_or_default();
-            left_key.cmp(right_key)
-        })
+
+    let mut keys: Vec<(&str, &KeyBucketAcc<'_>)> = buckets
+        .iter()
+        .filter_map(|(&key_id, bucket)| key_id.map(|id| (id, bucket)))
+        .collect();
+    keys.sort_by(|(left_key, left_bucket), (right_key, right_bucket)| {
+        right_bucket
+            .summary
+            .requests
+            .cmp(&left_bucket.summary.requests)
+            .then_with(|| left_key.cmp(right_key))
     });
     let unattributed = buckets
         .get(&None)
-        .map(finish_key)
-        .unwrap_or_else(|| finish_key(&empty_key(None)));
-    let coverage = finish_coverage(&counters, &read_coverage, limit, ledger_path, records.len());
+        .map(|bucket| bucket.finish(None))
+        .unwrap_or_else(|| KeyBucketAcc::default().finish(None));
+    let coverage = finish_coverage(&counters, &read_coverage, limit, ledger_path);
+    let results = json!({
+        "success": counters.result_success,
+        "failed": counters.result_failed,
+        "cancelled": counters.result_cancelled,
+        "unknown": counters.result_unknown,
+        "total": counters.result_success
+            + counters.result_failed
+            + counters.result_cancelled
+            + counters.result_unknown,
+        "coverage": {"unknownResult": counters.result_unknown},
+    });
     Ok(json!({
-        "requests": records.len(),
+        "requests": counters.records,
         "keys": keys
             .into_iter()
-            .filter(|key| key.get("key_id").and_then(Value::as_str).is_some())
-            .map(finish_key)
+            .map(|(key_id, bucket)| bucket.finish(Some(key_id)))
             .collect::<Vec<_>>(),
         "unattributed": unattributed,
         "checkedAt": checked_at(),
@@ -1091,72 +1528,57 @@ pub fn read_share_usage(
             model_filter.as_deref(),
             result_filter.as_deref(),
         ),
-        "results": finish_results(
-            counters.get("results").and_then(Value::as_object).expect("results")
-        ),
+        "results": results,
         "coverage": coverage,
     }))
 }
 
-fn increment_reasons(counters: &mut Map<String, Value>, reason: &str, by: i64) {
-    let reasons = counters
-        .entry("attributionReasons".to_string())
-        .or_insert_with(|| json!({}))
-        .as_object_mut()
-        .expect("attribution reasons");
-    increment(reasons, reason, by);
-}
-
 fn finish_coverage(
-    counters: &Map<String, Value>,
+    counters: &UsageCounters<'_>,
     read_coverage: &ReadCoverage,
     limit: usize,
     ledger_path: &Path,
-    matched_records: usize,
 ) -> Value {
     let mut result = coverage_fields(read_coverage);
     result.insert("ledger".to_string(), json!(ledger_basename(ledger_path)));
     result.insert("limit".to_string(), json!(limit));
+    result.insert("recordsScanned".to_string(), json!(counters.records_scanned));
+    result.insert("recordsMatched".to_string(), json!(counters.records));
+    result.insert("records".to_string(), json!(counters.records));
+    result.insert("attributed".to_string(), json!(counters.attributed));
+    result.insert("unattributed".to_string(), json!(counters.unattributed));
     result.insert(
-        "recordsScanned".to_string(),
-        counters
-            .get("recordsScanned")
-            .cloned()
-            .unwrap_or_else(|| json!(counters.get("records").cloned().unwrap_or(json!(0)))),
+        "incompleteRequests".to_string(),
+        json!(counters.incomplete_requests),
     );
-    result.insert("recordsMatched".to_string(), json!(matched_records));
     result.insert(
-        "records".to_string(),
-        counters.get("records").cloned().unwrap_or_else(|| json!(0)),
+        "unknownUsageRequests".to_string(),
+        json!(counters.unknown_usage_requests),
     );
-    for field in [
-        "attributed",
-        "unattributed",
-        "incompleteRequests",
-        "unknownUsageRequests",
-        "unknownTimeRequests",
-        "excludedUnknownTimeRequests",
-        "cacheReportedRequests",
-        "cacheUnreportedRequests",
-        "cacheUnknownRequests",
-    ] {
-        result.insert(
-            field.to_string(),
-            counters.get(field).cloned().unwrap_or_else(|| json!(0)),
-        );
-    }
-    let mut reasons: BTreeMap<String, i64> = BTreeMap::new();
-    if let Some(map) = counters
-        .get("attributionReasons")
-        .and_then(Value::as_object)
-    {
-        for (key, value) in map {
-            if let Some(value) = value.as_i64() {
-                reasons.insert(key.clone(), value);
-            }
-        }
-    }
-    result.insert("attributionReasons".to_string(), json!(reasons));
+    result.insert(
+        "unknownTimeRequests".to_string(),
+        json!(counters.unknown_time_requests),
+    );
+    result.insert(
+        "excludedUnknownTimeRequests".to_string(),
+        json!(counters.excluded_unknown_time_requests),
+    );
+    result.insert(
+        "cacheReportedRequests".to_string(),
+        json!(counters.cache_reported_requests),
+    );
+    result.insert(
+        "cacheUnreportedRequests".to_string(),
+        json!(counters.cache_unreported_requests),
+    );
+    result.insert(
+        "cacheUnknownRequests".to_string(),
+        json!(counters.cache_unknown_requests),
+    );
+    result.insert(
+        "attributionReasons".to_string(),
+        json!(counters.attribution_reasons),
+    );
     Value::Object(result)
 }
 
@@ -1187,6 +1609,7 @@ pub fn read_share_requests(
         Some(&SHARE_REQUEST_RESULTS),
         200,
     )?;
+    let result_enum = result_filter.as_deref().and_then(RequestResult::from_filter);
     let cursor_line = match cursor {
         None => None,
         Some(cursor) => {
@@ -1201,37 +1624,43 @@ pub fn read_share_requests(
     };
     let now_ms = now.map(|now| now * 1000.0).unwrap_or_else(now_ms);
     let cutoff = window_cutoff(&window, now_ms)?;
-    let (numbered, read_coverage) = read_records_numbered(ledger_path, DEFAULT_LIMIT)?;
-    let mut matched = Vec::new();
-    let mut excluded_unknown_time = 0;
-    for (line_no, record) in numbered.iter().rev() {
-        let at_ms = parse_ts(record.get("time"));
+    let (ledger_opt, slice_start, read_coverage) = read_ledger_slice(ledger_path, DEFAULT_LIMIT)?;
+    let empty_slice: &[ParsedShareRecord] = &[];
+    let numbered = ledger_opt
+        .as_deref()
+        .map(|ledger| &ledger.records[slice_start..])
+        .unwrap_or(empty_slice);
+
+    let limit_usize = limit as usize;
+    let mut page: Vec<&ParsedShareRecord> = Vec::with_capacity(limit_usize);
+    let mut matched_total = 0usize;
+    let mut excluded_unknown_time = 0usize;
+    for record in numbered.iter().rev() {
         if !record_matches(
             record,
-            at_ms,
             cutoff,
             key_id.as_deref(),
             model.as_deref(),
-            result_filter.as_deref(),
+            result_enum,
         ) {
-            if cutoff.is_some() && at_ms.is_none() {
+            if cutoff.is_some() && record.at_ms.is_none() {
                 excluded_unknown_time += 1;
             }
             continue;
         }
         if let Some(cursor_line) = cursor_line {
-            if *line_no >= cursor_line {
+            if record.line_no >= cursor_line {
                 continue;
             }
         }
-        matched.push((*line_no, record));
+        matched_total += 1;
+        if page.len() < limit_usize {
+            page.push(record);
+        }
     }
-    let limit_usize = limit as usize;
-    let page: Vec<(usize, &Map<String, Value>)> =
-        matched.iter().take(limit_usize).cloned().collect();
-    let has_more = matched.len() > limit_usize;
+    let has_more = matched_total > limit_usize;
     let next_cursor = if has_more && !page.is_empty() {
-        Some(page[page.len() - 1].0.to_string())
+        Some(page[page.len() - 1].line_no.to_string())
     } else {
         None
     };
@@ -1240,7 +1669,7 @@ pub fn read_share_requests(
     coverage.insert("readLimit".to_string(), json!(DEFAULT_LIMIT));
     coverage.insert("limit".to_string(), json!(limit));
     coverage.insert("recordsScanned".to_string(), json!(numbered.len()));
-    coverage.insert("recordsMatched".to_string(), json!(matched.len()));
+    coverage.insert("recordsMatched".to_string(), json!(matched_total));
     coverage.insert("recordsReturned".to_string(), json!(page.len()));
     coverage.insert(
         "olderRecordsUnread".to_string(),
@@ -1263,10 +1692,7 @@ pub fn read_share_requests(
     for (field, value) in page_counters {
         coverage.insert(field, value);
     }
-    let rows: Vec<Value> = page
-        .iter()
-        .map(|(_line_no, record)| request_row(record))
-        .collect();
+    let rows: Vec<Value> = page.iter().map(|record| request_row(record)).collect();
     Ok(json!({
         "rows": rows,
         "nextCursor": next_cursor,
@@ -1282,65 +1708,57 @@ pub fn read_share_requests(
     }))
 }
 
-fn page_counters(page: &[(usize, &Map<String, Value>)]) -> Map<String, Value> {
-    let mut counters = Map::new();
-    for field in [
-        "attributedRequests",
-        "unattributedRequests",
-        "unknownUsageRequests",
-        "cacheReportedRequests",
-        "cacheUnreportedRequests",
-        "cacheUnknownRequests",
-    ] {
-        counters.insert(field.to_string(), json!(0));
-    }
-    counters.insert("attributionReasons".to_string(), json!({}));
-    for (_line_no, record) in page {
-        if record
-            .get("key_id")
-            .and_then(Value::as_str)
-            .map(|value| !value.is_empty())
-            .unwrap_or(false)
-        {
-            increment(&mut counters, "attributedRequests", 1);
+fn page_counters(page: &[&ParsedShareRecord]) -> Map<String, Value> {
+    let mut attributed_requests: i64 = 0;
+    let mut unattributed_requests: i64 = 0;
+    let mut unknown_usage_requests: i64 = 0;
+    let mut cache_reported_requests: i64 = 0;
+    let mut cache_unreported_requests: i64 = 0;
+    let mut cache_unknown_requests: i64 = 0;
+    let mut reasons: BTreeMap<&str, i64> = BTreeMap::new();
+    for record in page {
+        if record.key_id.is_some() {
+            attributed_requests += 1;
         } else {
-            increment(&mut counters, "unattributedRequests", 1);
-            let reason = record
-                .get("attribution")
-                .and_then(Value::as_str)
-                .filter(|value| !value.is_empty())
-                .map(str::to_string)
-                .unwrap_or_else(|| {
-                    if record.contains_key("attribution") {
-                        "absent".to_string()
-                    } else {
-                        "legacy".to_string()
-                    }
-                });
-            increment_reasons(&mut counters, &reason, 1);
+            unattributed_requests += 1;
+            *reasons
+                .entry(record.attribution.unattributed_reason())
+                .or_insert(0) += 1;
         }
-        let source = source_of(record);
-        let cache_status = cache_report_status(record);
-        match cache_status {
-            "reported" => increment(&mut counters, "cacheReportedRequests", 1),
-            "unreported" => increment(&mut counters, "cacheUnreportedRequests", 1),
-            _ => increment(&mut counters, "cacheUnknownRequests", 1),
+        match record.cache_status {
+            CacheStatus::Reported => cache_reported_requests += 1,
+            CacheStatus::Unreported => cache_unreported_requests += 1,
+            CacheStatus::Unknown => cache_unknown_requests += 1,
         }
-        if source == "none" {
-            increment(&mut counters, "unknownUsageRequests", 1);
+        if record.source == UsageSource::None {
+            unknown_usage_requests += 1;
         }
     }
-    let mut reasons: BTreeMap<String, i64> = BTreeMap::new();
-    if let Some(map) = counters
-        .get("attributionReasons")
-        .and_then(Value::as_object)
-    {
-        for (key, value) in map {
-            if let Some(value) = value.as_i64() {
-                reasons.insert(key.clone(), value);
-            }
-        }
-    }
+    let mut counters = Map::new();
+    counters.insert(
+        "attributedRequests".to_string(),
+        json!(attributed_requests),
+    );
+    counters.insert(
+        "unattributedRequests".to_string(),
+        json!(unattributed_requests),
+    );
+    counters.insert(
+        "unknownUsageRequests".to_string(),
+        json!(unknown_usage_requests),
+    );
+    counters.insert(
+        "cacheReportedRequests".to_string(),
+        json!(cache_reported_requests),
+    );
+    counters.insert(
+        "cacheUnreportedRequests".to_string(),
+        json!(cache_unreported_requests),
+    );
+    counters.insert(
+        "cacheUnknownRequests".to_string(),
+        json!(cache_unknown_requests),
+    );
     counters.insert("attributionReasons".to_string(), json!(reasons));
     counters
 }

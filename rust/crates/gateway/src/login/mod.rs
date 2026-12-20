@@ -552,6 +552,7 @@ struct LoginState {
     session: Option<Arc<LoginSession>>,
     shutdown: bool,
     browser_catalog_valid: bool,
+    fill_failed: bool,
 }
 
 struct LoginSession {
@@ -713,6 +714,7 @@ impl LoginService {
                     session: None,
                     shutdown: false,
                     browser_catalog_valid: false,
+                    fill_failed: false,
                 }),
                 condvar: Condvar::new(),
                 attempts: Mutex::new(VecDeque::new()),
@@ -1567,6 +1569,7 @@ fn begin_round_locked(
     state.recovery.round = state.round;
     state.recovery.state = "running".to_string();
     state.browser_catalog_valid = false;
+    state.fill_failed = false;
     state.recovery.trigger_source = trigger.map(|trigger| trigger.as_str().to_string());
     state.recovery.trigger_epoch = Some(started_epoch);
     state.recovery.last_outcome = None;
@@ -2101,9 +2104,18 @@ fn finish(inner: &Arc<LoginInner>, round: u64, session: &Arc<LoginSession>, outc
                 || (reason == "idle_timeout"
                     && !has_manual_page_reason
                     && !state.openwebui_retry.pending());
-            if retryable_timeout && state.openwebui_retry.can_retry_exhausted_round() {
-                // Total-budget and non-manual idle timeouts are retryable inside
-                // the daily bound; an observed manual-takeover page is not.
+            let retryable_fill = state.fill_failed
+                && state.recovery.last_submit_count == 0
+                && matches!(
+                    state.recovery.trigger_source.as_deref(),
+                    Some("auth_watch" | "business_request")
+                );
+            if (retryable_timeout || retryable_fill)
+                && state.openwebui_retry.can_retry_exhausted_round()
+            {
+                // Total-budget, non-manual idle timeouts, and transient automatic
+                // browser fill failures (with zero password submissions) are
+                // retryable inside the daily bound.
                 schedule_recovery_retry(inner, &mut state, &reason);
             }
         }
@@ -3053,7 +3065,7 @@ fn drive_login(
                     }
                     let protected_autofill = fields.contains(&CredentialField::ProtectedAutofill);
                     if um_account.is_empty() || um_password.is_empty() {
-                        note_umpass_fields(inner, round, fields, "not_attempted_no_credentials");
+                        note_umpass_fields(inner, round, fields, "not_attempted_no_credentials", None);
                         let (reason, form, detail) = if protected_autofill {
                             (
                                 PROTECTED_AUTOFILL_REASON,
@@ -3085,26 +3097,28 @@ fn drive_login(
                     } else {
                         // Explicit environment credentials are a pair. Never combine a
                         // browser-prefilled account with another password.
-                        let failure = if page
-                            .fill(&UMPASS_ACCOUNT_SELECTORS, um_account)
-                            .is_err()
-                        {
-                            Some("account_fill_failed")
-                        } else if page
-                            .fill(&UMPASS_PASSWORD_SELECTORS, um_password)
-                            .is_err()
-                        {
-                            Some("password_fill_failed")
-                        } else {
-                            None
+                        let failure = match page.fill(&UMPASS_ACCOUNT_SELECTORS, um_account) {
+                            Err(error) => Some(("account_fill_failed", fill_error_stage(&error))),
+                            Ok(()) => match page.fill(&UMPASS_PASSWORD_SELECTORS, um_password) {
+                                Err(error) => {
+                                    Some(("password_fill_failed", fill_error_stage(&error)))
+                                }
+                                Ok(()) => None,
+                            },
                         };
-                        note_umpass_fields(
-                            inner,
-                            round,
-                            fields,
-                            failure.unwrap_or("fill_calls_succeeded"),
-                        );
+                        let (fallback, stage) = match failure {
+                            Some((fallback, stage)) => (fallback, stage),
+                            None => ("fill_calls_succeeded", None),
+                        };
+                        note_umpass_fields(inner, round, fields, fallback, stage);
                         if failure.is_some() {
+                            if stage != Some("untrusted_origin") {
+                                let mut state =
+                                    inner.state.lock().expect("login state poisoned");
+                                if state.round == round {
+                                    state.fill_failed = true;
+                                }
+                            }
                             return stop_for_manual(inner, round, page, "umpass_prefill_missing");
                         }
                     }
@@ -3347,17 +3361,32 @@ fn check_login_window(page: &dyn LoginPage, visible: bool) -> Option<LoginOutcom
     })
 }
 
+fn fill_error_stage(error: &str) -> Option<&'static str> {
+    match error {
+        "unexpected credential origin" => Some("untrusted_origin"),
+        "login field is missing, ambiguous or not editable" => Some("prepare_failed"),
+        "login field lost focus before entry" => Some("lost_focus"),
+        "credential target changed before entry" => Some("target_changed"),
+        "login field did not retain the inserted value" => Some("value_mismatch"),
+        _ => None,
+    }
+}
+
 fn note_umpass_fields(
     inner: &LoginInner,
     round: u64,
     [account, password]: [CredentialField; 2],
     fallback: &'static str,
+    stage: Option<&'static str>,
 ) {
-    let detail = format!(
+    let mut detail = format!(
         "umpass_form account:{} password:{} fallback:{fallback}",
         account.diagnostic_name(),
         password.diagnostic_name()
     );
+    if let Some(stage) = stage {
+        detail.push_str(&format!(" stage:{stage}"));
+    }
     inner.history.note_detail(round, Some(&detail));
 }
 

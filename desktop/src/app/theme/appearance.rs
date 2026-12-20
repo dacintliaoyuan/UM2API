@@ -11,8 +11,33 @@ struct Applied {
 }
 impl gpui_kit::Global for Applied {}
 
+pub(crate) fn is_acrylic(cx: &App) -> bool {
+    cx.try_global::<Applied>()
+        .is_some_and(|v| v.material == Material::Acrylic)
+}
+
 pub(crate) fn panel_surface(cx: &App) -> Hsla {
-    Theme::global(cx).secondary
+    let theme = Theme::global(cx);
+    if is_acrylic(cx) {
+        theme
+            .secondary
+            .opacity(if theme.is_dark() { 0.82 } else { 0.84 })
+    } else {
+        theme.secondary
+    }
+}
+
+pub(crate) fn panel_border(cx: &App) -> Hsla {
+    let theme = Theme::global(cx);
+    if is_acrylic(cx) {
+        if theme.is_dark() {
+            super::hex_rgba(0xffffff, 0.14)
+        } else {
+            super::hex_rgba(0x0f172a, 0.14)
+        }
+    } else {
+        theme.border
+    }
 }
 
 pub(super) fn apply(config: &DesktopConfig, window: &mut Window, cx: &mut App) {
@@ -22,12 +47,9 @@ pub(super) fn apply(config: &DesktopConfig, window: &mut Window, cx: &mut App) {
         AccentMode::Unified => s.look.accent_rgb.map(hex),
     };
     Theme::update(cx, |theme| palette(theme, config, custom));
-    let material = if s.reduce_transparency {
-        Material::Solid
-    } else {
-        s.look.material
-    };
-    let effective = if set_material(window, material) {
+    let dark = Theme::global(cx).is_dark();
+    let material = s.look.material;
+    let effective = if set_material(window, material, dark) {
         material
     } else {
         Material::Solid
@@ -38,9 +60,6 @@ pub(super) fn apply(config: &DesktopConfig, window: &mut Window, cx: &mut App) {
 }
 
 pub(super) fn effective(config: &DesktopConfig, cx: &App) -> Material {
-    if config.settings.reduce_transparency {
-        return Material::Solid;
-    }
     cx.try_global::<Applied>()
         .map(|v| v.material)
         .filter(|&v| v == config.settings.look.material)
@@ -49,30 +68,37 @@ pub(super) fn effective(config: &DesktopConfig, cx: &App) -> Material {
 
 pub(crate) fn material_description(config: &DesktopConfig, cx: &App) -> &'static str {
     let requested = config.settings.look.material;
-    if config.settings.reduce_transparency && requested != Material::Solid {
-        return "已开启降低透明度，当前使用纯色。关闭后恢复所选材质。";
-    }
     if effective(config, cx) != requested {
         return "系统未启用所选材质，当前使用纯色。";
     }
     match requested {
         Material::Mica => "云母轻透桌面色彩。",
         Material::MicaAlt => "云母 Alt 的层次更深。",
-        Material::Acrylic => "亚克力模糊窗口背后的内容。",
+        Material::Acrylic => "亚克力模糊窗口背后内容，卡片同步呈现轻磨砂玻璃层次。",
         Material::Solid => "纯色背景不透出窗口后的内容。",
     }
 }
 
 #[cfg(windows)]
-fn set_material(window: &Window, material: Material) -> bool {
+fn set_material(window: &Window, material: Material, dark: bool) -> bool {
     use gpui_kit::WindowBackgroundAppearance;
     use windows::Win32::Graphics::Dwm::{
         DwmGetWindowAttribute, DwmSetWindowAttribute, DWMSBT_MAINWINDOW, DWMSBT_NONE,
         DWMSBT_TABBEDWINDOW, DWMSBT_TRANSIENTWINDOW, DWMWA_SYSTEMBACKDROP_TYPE,
+        DWMWA_USE_IMMERSIVE_DARK_MODE,
     };
     let Some(hwnd) = crate::instance::native_handle(window) else {
         return false;
     };
+    let dark_flag: i32 = i32::from(dark);
+    unsafe {
+        let _ = DwmSetWindowAttribute(
+            hwnd,
+            DWMWA_USE_IMMERSIVE_DARK_MODE,
+            std::ptr::from_ref(&dark_flag).cast(),
+            std::mem::size_of_val(&dark_flag) as u32,
+        );
+    }
     let (value, renderer) = match material {
         Material::Mica => (DWMSBT_MAINWINDOW, WindowBackgroundAppearance::MicaBackdrop),
         Material::MicaAlt => (
@@ -113,7 +139,7 @@ fn set_material(window: &Window, material: Material) -> bool {
     confirmed
 }
 #[cfg(not(windows))]
-fn set_material(_window: &Window, _material: Material) -> bool {
+fn set_material(_window: &Window, _material: Material, _dark: bool) -> bool {
     false
 }
 
@@ -123,7 +149,9 @@ mod tests {
     use gpui_kit::TestAppContext;
 
     #[gpui_kit::test]
-    fn confirmed_materials_have_distinct_surfaces_and_opaque_cards(cx: &mut TestAppContext) {
+    fn confirmed_materials_have_distinct_surfaces_and_acrylic_frosted_cards(
+        cx: &mut TestAppContext,
+    ) {
         cx.update(gpui_kit::init);
         cx.update(|cx| {
             let mut cfg = DesktopConfig::default();
@@ -137,7 +165,11 @@ mod tests {
                 cfg.settings.look.material = material;
                 cx.set_global(Applied { material });
                 let surface = super::super::shell_surface(&cfg, cx);
-                assert_eq!(panel_surface(cx).a, 1.);
+                if material == Material::Acrylic {
+                    assert!(panel_surface(cx).a < 1. && panel_surface(cx).a >= 0.8);
+                } else {
+                    assert_eq!(panel_surface(cx).a, 1.);
+                }
                 assert!(surface.a > 0. && surface.a <= 1.);
                 assert!(
                     !alphas.contains(&surface.a),
@@ -145,8 +177,12 @@ mod tests {
                 );
                 alphas.push(surface.a);
             }
-            cfg.settings.reduce_transparency = true;
+            cfg.settings.look.material = Material::Solid;
+            cx.set_global(Applied {
+                material: Material::Solid,
+            });
             assert_eq!(super::super::shell_surface(&cfg, cx).a, 1.);
+            assert_eq!(panel_surface(cx).a, 1.);
         });
     }
 
@@ -168,10 +204,6 @@ mod tests {
             });
             assert_eq!(effective(&cfg, cx), Material::Acrylic);
             cfg.settings.look.material = Material::Solid;
-            assert_eq!(effective(&cfg, cx), Material::Solid);
-            cfg.settings.look.material = Material::Acrylic;
-            cfg.settings.reduce_transparency = true;
-            assert!(material_description(&cfg, cx).contains("降低透明度"));
             assert_eq!(effective(&cfg, cx), Material::Solid);
             assert_eq!(super::super::shell_surface(&cfg, cx).a, 1.);
         });

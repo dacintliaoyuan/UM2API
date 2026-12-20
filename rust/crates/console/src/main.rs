@@ -10,7 +10,7 @@
 use std::io::Write;
 use std::process::ExitCode;
 
-use um_console::config::{apply_local_defaults, ConsoleConfig, EntryKind, Role};
+use um_console::config::{ConsoleConfig, EntryKind, Role};
 use um_console::ConsoleServer;
 use um_gateway::config::BindMode;
 
@@ -53,7 +53,7 @@ fn main() -> ExitCode {
                         config.port = value.default_port();
                     }
                 }
-                None => return usage("--role must be local or cloud"),
+                None => return usage("--role must be cloud"),
             },
             "--state-file" => match args.next() {
                 Some(value) => config.console_state_file = Some(value.into()),
@@ -87,26 +87,6 @@ fn main() -> ExitCode {
                 Some(value) => config.expected_uid = Some(value),
                 None => return usage("--expected-uid requires an integer"),
             },
-            "--usage-log" => match args.next() {
-                Some(value) => config.usage_log = value.into(),
-                None => return usage("--usage-log requires a path"),
-            },
-            "--dsh-snapshot" => match args.next() {
-                Some(value) => config.dsh_snapshot = value.into(),
-                None => return usage("--dsh-snapshot requires a path"),
-            },
-            "--service-log" => match args.next() {
-                Some(value) => config.service_log = value.into(),
-                None => return usage("--service-log requires a path"),
-            },
-            "--upstream-fault-log" => match args.next() {
-                Some(value) => config.upstream_fault_log = value.into(),
-                None => return usage("--upstream-fault-log requires a path"),
-            },
-            "--watch-dir" => match args.next() {
-                Some(value) => config.watch_dir = Some(value.into()),
-                None => return usage("--watch-dir requires a path"),
-            },
             "--dist-dir" => match args.next() {
                 Some(value) => config.console_dist_dir = value.into(),
                 None => return usage("--dist-dir requires a path"),
@@ -114,26 +94,20 @@ fn main() -> ExitCode {
             "--help" | "-h" => {
                 println!(
                     "usage: um-console-candidate [--mode candidate|production] \
-                     [--host 127.0.0.1] [--bind-port 0|8001|8002] \
-                     [--report-port 8001|8002] [--role local|cloud] [--state-file PATH] \
+                     [--host 127.0.0.1] [--bind-port 0|8002] \
+                     [--report-port 8002] [--role cloud] [--state-file PATH] \
                      [--gateway-pid-file PATH] [--gateway-state-dir PATH] \
                      [--gateway-port 8003] [--gateway-entry NAME] \
                      [--gateway-entry-kind python|native] [--proc-root PATH] \
-                     [--expected-uid N]\n\
+                     [--expected-uid N] [--dist-dir PATH]\n\
                      modes: candidate (default) binds an ephemeral loopback port only; \
-                     production must be selected explicitly and binds 8001 for the local \
-                     role or 8002 for the cloud role on loopback only"
+                     production must be selected explicitly and binds 8002 for the cloud \
+                     role on loopback only"
                 );
                 return ExitCode::SUCCESS;
             }
             other => return usage(&format!("unknown argument: {other}")),
         }
-    }
-    // The role defaults must follow the final resolved role, whether it came
-    // from `UM_SHARE_ROLE` or `--role`. `apply_local_defaults` only fills
-    // absent values, so explicit arguments and environment values still win.
-    if config.role == Role::Local {
-        apply_local_defaults(&mut config);
     }
     let server = match ConsoleServer::start(config) {
         Ok(server) => server,

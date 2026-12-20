@@ -20,8 +20,8 @@ bash scripts/check-desktop.sh --no-fail-fast
 ## 外观
 
 - Windows 标题栏把拖动区与窗口按钮分开。原生关闭和普通点击 × 都会先遮住密码、检查托盘入口。
-- 启动时请求 Mica（`WindowBackgroundAppearance::MicaBackdrop`）；Windows 11 旧版本或失败时由 GPUI 自动保持纯色。设置「降低透明」后切到 `Opaque`。
-- 主题默认跟随系统浅/深色；`app/theme.rs` 的 `window_background(reduced)` 是纯函数，测试直接断言 Mica/Opaque。
+- 启动时按所选窗口材质请求 Mica / Mica Alt / Acrylic / 纯色；Windows 11 旧版本或失败时由 GPUI 自动回落纯色。
+- 主题默认跟随系统浅/深色；`app/theme.rs` 的 `window_background(material)` 是纯函数，测试直接断言 Mica/MicaAlt/Acrylic/Opaque。
 - 侧栏展开时宽 180px，收起时宽 56px。窗口窄于 800px 时自动收起，放宽后恢复手动选择。
 - 点击 × 后，在任务栏时钟附近或上箭头展开的隐藏图标中找程序图标。左键恢复原窗口，右键打开菜单。网关或登录异常时图标右下角带有琥珀色角标。
 - 若托盘不可用，关闭时保留窗口。已收起后图标丢失，应用会尝试恢复图标。无法恢复时原窗口会最小化到任务栏，网关继续运行。

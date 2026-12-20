@@ -328,10 +328,7 @@ impl SettingsPage {
         };
         body = body.flex_col().gap_2().on_key_down(cx.listener(
             |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape"
-                    && !this.port_audit_open
-                    && !this.access_modal_open
-                {
+                if event.keystroke.key == "escape" && !this.port_audit_open {
                     this.back_to_categories(window, cx);
                     cx.stop_propagation();
                 }

@@ -19,7 +19,7 @@ class ReleaseCandidate(unittest.TestCase):
         self.addCleanup(space.cleanup)
         self.root = Path(space.name)
         self.commit = "b" * 40
-        self.version = "1.0.0-rc.2"
+        self.version = "1.0.0-rc.3"
         self.tag = "v" + self.version
         self.packages = self.root / "packages"
         self.updates = self.root / "updates"
@@ -100,7 +100,7 @@ class ReleaseCandidate(unittest.TestCase):
                 rc.verify_signed(self.root, self.version, self.public_key)
             path.write_bytes(before)
         with self.assertRaises(ValueError):
-            rc.verify_signed(self.root, "1.0.0-rc.3", self.public_key)
+            rc.verify_signed(self.root, "1.0.0-rc.4", self.public_key)
         self.public_key.write_bytes(bytes(32))
         with self.assertRaises(ValueError):
             rc.verify_signed(self.root, self.version, self.public_key)

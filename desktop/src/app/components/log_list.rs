@@ -40,6 +40,10 @@ impl RowLayout {
         }
     }
 
+    pub fn summary_height(self) -> f32 {
+        self.summary
+    }
+
     pub fn height(self, expanded: bool) -> f32 {
         self.summary + if expanded { self.detail } else { 0. }
     }
@@ -47,11 +51,11 @@ impl RowLayout {
 
 /// The semantic colour for a log level.
 pub fn level_color(level: &str, theme: &Theme) -> Hsla {
-    match level.to_ascii_lowercase().as_str() {
-        "error" => theme.danger,
-        "warn" | "warning" => theme.warning,
-        "info" => theme.info,
-        "debug" => theme.muted_foreground,
+    match level.trim().to_ascii_lowercase().as_str() {
+        "error" | "错误" => theme.danger,
+        "warn" | "warning" | "警告" => theme.warning,
+        "info" | "信息" => theme.info,
+        "debug" | "调试" => theme.muted_foreground,
         _ => theme.foreground,
     }
 }
@@ -92,15 +96,26 @@ fn summary_row(
         .text_xs()
         .child(
             div()
-                .min_w(px(84.))
+                .w(px(108.))
+                .flex_shrink_0()
+                .whitespace_nowrap()
                 .font_family(mono.clone())
                 .text_color(theme.muted_foreground)
                 .child(time),
         )
-        .child(div().min_w(px(44.)).text_color(level_color).child(level))
         .child(
             div()
-                .min_w(px(56.))
+                .w(px(36.))
+                .flex_shrink_0()
+                .whitespace_nowrap()
+                .text_color(level_color)
+                .child(level),
+        )
+        .child(
+            div()
+                .w(px(48.))
+                .flex_shrink_0()
+                .truncate()
                 .text_color(theme.muted_foreground)
                 .child(source),
         );

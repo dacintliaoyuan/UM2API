@@ -6,10 +6,10 @@
 
 - **仓库根就是应用根**：`usagesrv.py`、`check_port_bindings.py`、`chat2api/`、`console/`、`share/`、`model_sync/`、`web/`、`tests/`、`um-cloud-deploy/` 都在根级，没有上一级目录。根级模块按域收进包：控制台路由在 `console/`，分享链在 `share/`，模型目录在 `model_sync/`。`usagesrv.py` 不 import `app`；未上线的 `local/` 组合根与 `app/` 装配已删除（ADR 0009）。
 - **桌面 App** 使用独立的 GPUI Kit crate `desktop/`（不在 `rust/` workspace 内），二进制为 `um-desktop`。支持首启跳过、单个 UM 账号登录与更换、六页控制台和托盘驻留。安装版设置保存在 `%LOCALAPPDATA%\UM2API\desktop.json`，便携版保存在程序目录下的 `data/desktop.json`。账号保存与本实例的数据边界见 [desktop/README.md](desktop/README.md#账号和数据)。
-- **两个角色**：`UM_SHARE_ROLE=local`（本机 8001，Windows）与 `cloud`（云端 8002，Linux；Python 回滚 8096）；前端按构建期角色装入 `web/src/local/local-console.ts` 或 `web/src/cloud/cloud-console.ts`（ADR 0001）。
-- **生产目录**：`web/dist` 是本机生产页，`web/dist-cloud` 是云端生产页（打包为 `web/dist`）；两者都在 `.gitignore` 里，构建产物不入库。
+- **运行形态**：本机使用原生桌面 App（`desktop/` + `um-gateway` `Role::Local`）；云端使用 `UM_SHARE_ROLE=cloud`（8002 控制台 + 8003 分享网关，Linux）。旧本机 `8000/8001` 网页控制台部署与 `web/src/local/` 已退役并清理；`um-console` 仅保留云端角色，前端仅构建 `web/src/cloud/cloud-console.ts`。
+- **生产目录**：`web/dist-cloud` 是云端生产页（打包为 `web/dist`）；`web/dist` 与 `web/dist-cloud` 都在 `.gitignore` 里，构建产物不入库。
 - **凭据与运行数据不入库**：`data/`、`profile/`、`tmp/`、`output/`、`chat2api/token.json`、`chat2api/.edge-profile/` 都由根 `.gitignore` 覆盖。
-- **验证**：`web/` 下 `npm run check:cloud-console`、`npm run check:um`；Python 回归 `python -m unittest discover -s tests -p "test_*.py"`。Rust 全量测试用 `bash scripts/check-rust.sh`（串行，避开既有 login flake），真实 Edge 回归用 `bash scripts/check-rust.sh --edge`（`#[ignore]`，隔离 profile + loopback 夹具，不访问真实 UM）；`scripts/check.sh` 在缺 `web/node_modules` 时先 `npm ci`；`web/package.json` 的 `esbuild` 是前端契约门禁的 devDependency。两者只服务门禁环境，不改变产品行为。
+- **验证**：`web/` 下 `npm run check:cloud-console`、`npm run check:contracts`；Python 回归 `python -m unittest discover -s tests -p "test_*.py"`。Rust 全量测试用 `bash scripts/check-rust.sh`（串行，避开既有 login flake），真实 Edge 回归用 `bash scripts/check-rust.sh --edge`（`#[ignore]`，隔离 profile + loopback 夹具，不访问真实 UM）；`scripts/check.sh` 在缺 `web/node_modules` 时先 `npm ci`；`web/package.json` 的 `esbuild` 是前端契约门禁的 devDependency。两者只服务门禁环境，不改变产品行为。
 - **契约夹具**：改 `usagesrv.py`/`console/adapters.py`/`console/model_actions.py`/`share/metering.py`/`console/stats.py`/`console/log_reader.py` 后运行 `python tests/generate_frontend_contract_fixture.py`；`check-generated` 会因夹具过期失败。
 - **implement-spec 分派** 按本轮授权确定实现、评审与集成负责人。先读 `tdd`。并行时用 `Agent` 直接分派，不用 `CreateWorkflow`、`AmendWorkflow` 或 `ResumeWorkflowRun`。每票独立工作树和分支。先核对工作树、起点和允许改动的路径。单人任务可使用 `execution: single`。并行分派前另做一次只读试运行，核对实际模型和工具结果，见[并行任务的分工和验收](docs/agents/parallel-work.md)。
 - **交付与集成** 执行者提交前处理钩子失败，交付时附 `git log --oneline -1`、`git rev-parse HEAD` 与 `git status --short` 的真实输出。总控用 `scripts/check_agent_work.py` 的 `delivery` 核对票枝尖端与文件范围，合入后用 `landed` 确认提交已在本轮指定的集成分支中。
@@ -31,7 +31,6 @@
 | 本机 8000 中断、近期报错汇总、8001 错配、发布产物核验 | [本机网关运维](docs/agents/local-gateway.md) |
 | 桌面 App 构建/预览/安全重启 | [docs/agents/desktop-preview.md](docs/agents/desktop-preview.md)；[desktop/README.md](desktop/README.md) |
 | 桌面 UI 评审偏好与评分口径 | [docs/agents/desktop-review.md](docs/agents/desktop-review.md) |
-| Colab 补充验证（Linux/长任务/网络视角） | [docs/agents/colab.md](docs/agents/colab.md) |
 | 当前工作树与分支 | `git worktree list --porcelain`，按本轮任务核对路径、分支与 HEAD |
 | 工作树与测试汇总、单人或并行预检、交付和集成核对 | [并行任务的分工和验收](docs/agents/parallel-work.md) |
 | 提交前检查 | [scripts/check.sh](scripts/check.sh)；首次运行 `bash scripts/install-hooks.sh` |

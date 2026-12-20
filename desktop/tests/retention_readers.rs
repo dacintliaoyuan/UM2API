@@ -3,7 +3,7 @@ use std::path::Path;
 use chrono::{FixedOffset, TimeZone};
 use serde_json::{json, Value};
 use tempfile::TempDir;
-use um_console::local_um::{
+use um_desktop::ledger_query::{
     desktop_requests, scoped_requests, scoped_trend, um_requests, um_today, RequestSource,
 };
 

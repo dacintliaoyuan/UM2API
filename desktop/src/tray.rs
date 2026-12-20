@@ -25,7 +25,6 @@ mod imp {
     pub const QUIT: u8 = 2;
     pub const MENU: u8 = 3;
     pub const COPY: u8 = 4;
-    pub const COPY_V1: u8 = 5;
     pub const START: u8 = 6;
     pub const STOP: u8 = 7;
     pub const RESTART: u8 = 8;
@@ -216,7 +215,6 @@ mod imp {
                         add(0, "", false)?;
                         add(ID_SHOW, "显示主窗口", true)?;
                         add(COPY as usize, "复制 API 地址", true)?;
-                        add(COPY_V1 as usize, "复制 API 地址 (/v1)", true)?;
                         add(0, "", false)?;
                         add(START as usize, "启动网关", !running)?;
                         add(STOP as usize, "停止网关", running)?;
@@ -361,7 +359,7 @@ mod imp {
 }
 
 #[cfg(windows)]
-pub use imp::{install, Tray, COPY, COPY_V1, LOGIN, QUIT, RESTART, SETTINGS, SHOW, START, STOP};
+pub use imp::{install, Tray, COPY, LOGIN, QUIT, RESTART, SETTINGS, SHOW, START, STOP};
 
 #[cfg(not(windows))]
 pub const SHOW: u8 = 1;

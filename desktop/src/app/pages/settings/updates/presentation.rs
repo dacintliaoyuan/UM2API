@@ -222,7 +222,7 @@ impl SettingsPage {
             .py_3()
             .rounded_lg()
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(theme::panel_border(cx))
             .bg(theme::panel_surface(cx))
             .child(
                 h_flex()
@@ -377,7 +377,7 @@ impl SettingsPage {
             .py_1()
             .bg(theme::panel_surface(cx))
             .border_b_1()
-            .border_color(cx.theme().border)
+            .border_color(theme::panel_border(cx))
             .child(
                 Icon::from(IconName::Info)
                     .size(px(16.))
@@ -437,7 +437,7 @@ impl SettingsPage {
             .gap_3()
             .rounded_lg()
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(theme::panel_border(cx))
             .bg(theme::panel_surface(cx))
             .child(div().font_semibold().child("正在准备更新"))
             .child(

@@ -350,11 +350,18 @@ fn nav_item(
 ) -> impl IntoElement {
     let handler = on_select.clone();
     let label = page.label();
-    let selected_bg = theme::nav_selected_surface(cx.theme());
+    let acrylic = theme::is_acrylic(cx);
+    let selected_bg = if acrylic {
+        theme::panel_surface(cx)
+    } else {
+        theme::nav_selected_surface(cx.theme())
+    };
     let (hover_bg, pressed) = theme::nav_interaction_surfaces(cx.theme(), selected);
     let indicator = theme::nav_indicator_color(cx.theme());
     let text_color = if selected {
         cx.theme().foreground
+    } else if acrylic {
+        cx.theme().foreground.opacity(0.84)
     } else {
         cx.theme().muted_foreground
     };
@@ -377,6 +384,9 @@ fn nav_item(
             selected_bg
         } else {
             gpui_kit::transparent_black()
+        })
+        .when(selected && acrylic, |this| {
+            this.border_1().border_color(theme::panel_border(cx))
         })
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg).text_color(ink))

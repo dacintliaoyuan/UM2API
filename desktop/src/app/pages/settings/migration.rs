@@ -286,7 +286,7 @@ impl SettingsPage {
             .p_3()
             .rounded_lg()
             .border_1()
-            .border_color(cx.theme().border)
+            .border_color(theme::panel_border(cx))
             .bg(theme::panel_surface(cx))
             .child(
                 h_flex()

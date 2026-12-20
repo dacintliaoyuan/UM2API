@@ -205,7 +205,9 @@ fn migration_refuses_stale_changes_and_keeps_memory_after_a_failed_write(cx: &mu
 }
 
 #[gpui_kit::test]
-fn migration_previews_retention_and_updates_the_running_gateway_without_starting_capture(cx: &mut TestAppContext) {
+fn migration_previews_retention_and_updates_the_running_gateway_without_starting_capture(
+    cx: &mut TestAppContext,
+) {
     use um_desktop::capture::CaptureClient;
     let dir = TempDir::new("migration-retention");
     let (mut window, svc, _) = panel(cx, &dir);

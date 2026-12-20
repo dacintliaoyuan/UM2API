@@ -703,7 +703,6 @@ fn parse_recovery_row(value: &Value) -> Option<FaultRow> {
     if let Some(detail) = object.get("recovery_detail").and_then(Value::as_str) {
         evidence.push_str(&format!(" · {detail}"));
     }
-    evidence.push_str(&format!(" · 恢复于 {}", fault_time(recovered)));
     Some(FaultRow {
         title: format!("已恢复 · {}", fault_classification(classification)),
         detail: fault_detail(object, Some(recovered))?,
@@ -726,11 +725,15 @@ fn fault_detail(object: &serde_json::Map<String, Value>, recovered: Option<f64>)
     if let Some(summary) = summary {
         detail.push_str(&format!(" · {summary}"));
     }
-    detail.push_str(&format!(
-        " · 失败 {failures} 次 · 开始 {} · 最近 {}",
-        fault_time(started),
-        fault_time(last)
-    ));
+    let started_text = fault_time(started);
+    let last_text = fault_time(last);
+    if started_text == last_text {
+        detail.push_str(&format!(" · 失败 {failures} 次 · {started_text}"));
+    } else {
+        detail.push_str(&format!(
+            " · 失败 {failures} 次 · 开始 {started_text} · 最近 {last_text}"
+        ));
+    }
     match recovered {
         Some(recovered) => detail.push_str(&format!(" · 恢复于 {}", fault_time(recovered))),
         None => detail.push_str(" · 尚未恢复"),

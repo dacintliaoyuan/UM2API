@@ -31,7 +31,7 @@ use serde_json::Value;
 
 use crate::account::{AuthAdmin, AuthStatus, HttpAuthAdmin, LoadOutcome, VerifyReport};
 use crate::app::components::{
-    access_modal::{AccessModal, HttpConnectivityProbe},
+    access_modal::{ConnectivityProbe, HttpConnectivityProbe, LocalProbeState},
     copy_button::CopyButton,
     page_header::PageHeader,
     section_card::SectionCard,
@@ -44,6 +44,7 @@ use crate::app::RequestPreset;
 use crate::config::{RequestResult, TimeRange};
 use crate::gateway::ControlToken;
 use crate::gateway::{GatewayState, StopReason};
+use crate::ledger_query::{desktop_overview, DesktopOverview, UmQueryError};
 use crate::maintenance::{action_result, read_records, Action, MenuState, RecordsView};
 use crate::overview::{
     read_fault_history, read_overview_with_status, status_line, FaultHistory, Overview, Probe,
@@ -58,7 +59,6 @@ use crate::usage::{
     request_summary, usage_failure, usage_view, Coverage, Range, RequestSource, RequestSummary,
     UsageView,
 };
-use um_console::local_um::{desktop_overview, DesktopOverview, UmQueryError};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PageEvent {
@@ -158,8 +158,39 @@ struct LedgerSnapshot {
     issues: IssueSources,
 }
 
+fn mask_future_today_buckets(usage: &mut UsageView, range: Range, now_ms: i64) {
+    if range != Range::Today || usage.buckets.len() != 24 {
+        return;
+    }
+    let Some(now) = chrono::DateTime::from_timestamp_millis(now_ms) else {
+        return;
+    };
+    let current_hour = ((now + chrono::Duration::hours(8)).format("%H").to_string())
+        .parse::<usize>()
+        .unwrap_or(23);
+    for (index, bucket) in usage.buckets.iter_mut().enumerate() {
+        if index <= current_hour {
+            continue;
+        }
+        let empty_models = usage
+            .by_model
+            .get(index)
+            .is_none_or(|models| models.is_empty());
+        if empty_models
+            && bucket.token_count.unwrap_or(0) == 0
+            && bucket.request_count.unwrap_or(0) == 0
+        {
+            bucket.token_count = None;
+            bucket.request_count = None;
+            bucket.tokens = "—".to_string();
+            bucket.requests = "—".to_string();
+        }
+    }
+}
+
 fn ledger_snapshot_from_overview(
     overview: Result<DesktopOverview, UmQueryError>,
+    now_ms: i64,
     login: &LoginRounds,
     service: Option<&ServiceView>,
 ) -> LedgerSnapshot {
@@ -168,6 +199,7 @@ fn ledger_snapshot_from_overview(
             usage: usage_view(&overview.trend),
             scope: request_summary(&overview.summary, &overview.model_speeds),
             issues: issue_sources_from_today(
+                now_ms,
                 overview.today_status,
                 &overview.today_note,
                 &overview.today_counts,
@@ -180,7 +212,7 @@ fn ledger_snapshot_from_overview(
             LedgerSnapshot {
                 usage: usage_failure(&error),
                 scope: RequestSummary::default(),
-                issues: issue_sources_from_error(&error, login, service),
+                issues: issue_sources_from_error(now_ms, &error, login, service),
             }
         }
     }
@@ -332,6 +364,7 @@ pub struct OverviewPage {
     issues: Option<IssueSources>,
     model_issues: ModelIssues,
     faults: Option<FaultHistory>,
+    fault_history_expanded: bool,
     range: Range,
     metric: ChartMetric,
     mode: ChartMode,
@@ -340,8 +373,9 @@ pub struct OverviewPage {
     chart_focus: FocusHandle,
     restart: RestartState,
     copy_base: Entity<CopyButton>,
-    copy_v1: Entity<CopyButton>,
-    access_modal: Entity<AccessModal>,
+    connectivity: Arc<dyn ConnectivityProbe>,
+    probe_state: LocalProbeState,
+    probe_seq: u64,
     candidate: Option<Arc<crate::gateway::change::Candidate>>,
     protection: Option<protection::Protection>,
     maintenance_open: bool,
@@ -385,15 +419,8 @@ impl OverviewPage {
         records_reader: Arc<dyn MaintenanceRecordsReader>,
     ) -> Self {
         let base = services.base_url();
-        let v1 = format!("{base}/v1");
         let copy_base = cx.new(|cx| {
             CopyButton::new("overview-address-base-copy", base, cx).named("复制网关地址")
-        });
-        let copy_v1 = cx.new(|cx| {
-            CopyButton::new("overview-address-v1-copy", v1, cx).named("复制模型 API 地址")
-        });
-        let access_modal = cx.new(|cx| {
-            AccessModal::new(cx, services.clone(), Arc::new(HttpConnectivityProbe::new()))
         });
         let chart_focus = cx.focus_handle();
         Self {
@@ -421,6 +448,7 @@ impl OverviewPage {
             issues: None,
             model_issues: ModelIssues::new(None, None),
             faults: None,
+            fault_history_expanded: false,
             range: Range::Today,
             metric: ChartMetric::Tokens,
             mode: ChartMode::Line,
@@ -429,8 +457,9 @@ impl OverviewPage {
             chart_focus,
             restart: RestartState::Idle,
             copy_base,
-            copy_v1,
-            access_modal,
+            connectivity: Arc::new(HttpConnectivityProbe::new()),
+            probe_state: LocalProbeState::Idle,
+            probe_seq: 0,
             candidate: None,
             protection: None,
             maintenance_open: false,
@@ -543,12 +572,62 @@ impl OverviewPage {
         self.begin_read(now, cx);
     }
 
+    pub fn with_connectivity(mut self, probe: Arc<dyn ConnectivityProbe>) -> Self {
+        self.connectivity = probe;
+        self
+    }
+
+    pub(super) fn run_connectivity_probe(&mut self, cx: &mut Context<Self>) {
+        if self.probe_state.is_running() {
+            return;
+        }
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        let seq = self.probe_seq;
+        self.probe_state = LocalProbeState::Running;
+        let probe = Arc::clone(&self.connectivity);
+        let base = self.services.base_url();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { probe.check(&base) }).await;
+            let ok = matches!(&result, Ok(report) if report.ok);
+            let applied = this
+                .update(cx, |page, cx| {
+                    if page.probe_seq != seq {
+                        return false;
+                    }
+                    page.probe_state = match result {
+                        Ok(report) => LocalProbeState::Done(report),
+                        Err(reason) => LocalProbeState::Failed(reason),
+                    };
+                    cx.notify();
+                    true
+                })
+                .unwrap_or(false);
+            if applied && ok {
+                cx.background_executor().timer(Duration::from_secs(5)).await;
+                this.update(cx, |page, cx| {
+                    if page.probe_seq == seq
+                        && matches!(&page.probe_state, LocalProbeState::Done(r) if r.ok)
+                    {
+                        page.probe_state = LocalProbeState::Idle;
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn dismiss_connectivity_probe(&mut self, cx: &mut Context<Self>) {
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        self.probe_state = LocalProbeState::Idle;
+        cx.notify();
+    }
+
     fn sync_address_buttons(&mut self, base: String, cx: &mut Context<Self>) {
         self.copy_base.update(cx, |button, cx| {
-            button.set_text(base.clone(), cx);
-        });
-        self.copy_v1.update(cx, |button, cx| {
-            button.set_text(format!("{base}/v1"), cx);
+            button.set_text(base, cx);
         });
     }
 
@@ -615,7 +694,7 @@ impl OverviewPage {
                     }
                     let service = service_view(&overview);
                     let ledger_snapshot =
-                        ledger_snapshot_from_overview(ledger_overview, &login, Some(&service));
+                        ledger_snapshot_from_overview(ledger_overview, now, &login, Some(&service));
                     Some(OverviewRead {
                         now,
                         snapshot,
@@ -652,11 +731,12 @@ impl OverviewPage {
         }
     }
 
-    fn finish_read(&mut self, read: OverviewRead, cx: &mut Context<Self>) {
+    fn finish_read(&mut self, mut read: OverviewRead, cx: &mut Context<Self>) {
         if ReadSnapshot::current(&self.services).as_ref() != Some(&read.snapshot) {
             self.cancel_stale_read(cx);
             return;
         }
+        mask_future_today_buckets(&mut read.usage, read.snapshot.range, read.now);
         self.last_refresh = Some(read.now);
         self.overview = Some(read.overview);
         self.health = read.health;
@@ -1300,7 +1380,7 @@ mod tests {
         login: &LoginRounds,
         service: &ServiceView,
     ) -> (LedgerSnapshot, crate::recent_issues::RecentIssues) {
-        let overview = um_console::local_um::desktop_overview(
+        let overview = crate::ledger_query::desktop_overview(
             ledger,
             range.key(),
             range.query_time(now),
@@ -1308,7 +1388,7 @@ mod tests {
             source,
         )
         .expect("desktop overview");
-        let snapshot = ledger_snapshot_from_overview(Ok(overview), login, Some(service));
+        let snapshot = ledger_snapshot_from_overview(Ok(overview), now, login, Some(service));
         assert_eq!(
             snapshot.usage,
             scoped_usage(ledger, range, now, source),
@@ -1644,9 +1724,10 @@ mod tests {
         );
 
         let snapshot = ledger_snapshot_from_overview(
-            Err(um_console::local_um::UmQueryError(
+            Err(crate::ledger_query::UmQueryError(
                 "synthetic overview failure".to_string(),
             )),
+            1_700_000_200_000,
             &login,
             Some(&service),
         );
@@ -1875,10 +1956,11 @@ fn restart_controls(state: &RestartState, cx: &mut Context<OverviewPage>) -> Any
 /// One upstream-fault row's entry into the request diagnostics page. The
 /// diagnostics preset is the same failed/today filter the fault evidence implies.
 fn fault_diagnose_button(id: String, cx: &mut Context<OverviewPage>) -> impl IntoElement {
-    div()
+    h_flex()
         .id(id.clone())
         .test_support()
         .aria_label("查看诊断")
+        .flex_shrink_0()
         .child(
             Button::new(format!("{id}-button"))
                 .compact()
@@ -1897,45 +1979,13 @@ fn issue_row(
     row: &crate::recent_issues::IssueRow,
     cx: &mut Context<OverviewPage>,
 ) -> AnyElement {
-    let mut card = v_flex()
-        .id(format!("overview-issue-row-{index}"))
-        .test_support()
-        .aria_label(row.title.clone())
-        .gap_1()
-        .rounded_md()
-        .border_1()
-        .border_color(cx.theme().border)
-        .p_2()
-        .child(
+    let action: Option<AnyElement> = if let Some(evidence) = row.evidence {
+        Some(
             h_flex()
-                .justify_between()
-                .items_center()
-                .child(
-                    StatusDot::new(
-                        format!("overview-issue-dot-{index}"),
-                        StatusTone::from(row.tone),
-                    )
-                    .label(row.title.clone()),
-                )
-                .child(
-                    div()
-                        .font_family(cx.theme().mono_font_family.clone())
-                        .text_sm()
-                        .child(row.count.clone()),
-                ),
-        )
-        .child(
-            div()
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child(row.detail.clone()),
-        );
-    if let Some(evidence) = row.evidence {
-        card = card.child(
-            div()
                 .id(format!("overview-issue-evidence-{index}"))
                 .test_support()
                 .aria_label("查看证据")
+                .flex_shrink_0()
                 .child(
                     Button::new(format!("overview-issue-evidence-{index}-button"))
                         .compact()
@@ -1946,27 +1996,84 @@ fn issue_row(
                                 range: evidence.window,
                             }));
                         })),
-                ),
-        );
+                )
+                .into_any_element(),
+        )
     } else if let Some(login) = row.login.clone() {
-        card = card.child(
-            Button::new("overview-issue-login")
-                .compact()
-                .label("查看登录记录")
-                .on_click(cx.listener(move |_, _, _, cx| {
-                    cx.emit(PageEvent::OpenLogin(login.clone()));
-                })),
-        );
-    } else if !row.evidence_note.is_empty() {
-        card = card.child(
+        Some(
+            h_flex()
+                .flex_shrink_0()
+                .child(
+                    Button::new("overview-issue-login")
+                        .compact()
+                        .label("查看登录记录")
+                        .on_click(cx.listener(move |_, _, _, cx| {
+                            cx.emit(PageEvent::OpenLogin(login.clone()));
+                        })),
+                )
+                .into_any_element(),
+        )
+    } else {
+        None
+    };
+
+    let info = v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .child(
+            h_flex()
+                .items_center()
+                .gap_2()
+                .flex_wrap()
+                .child(
+                    StatusDot::new(
+                        format!("overview-issue-dot-{index}"),
+                        StatusTone::from(row.tone),
+                    )
+                    .label(row.title.clone()),
+                )
+                .child(
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(row.count.clone()),
+                ),
+        )
+        .child(
             div()
-                .id(format!("overview-issue-evidence-note-{index}"))
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(row.evidence_note.clone()),
-        );
-    }
-    card.into_any_element()
+                .child(row.detail.clone()),
+        )
+        .when(action.is_none() && !row.evidence_note.is_empty(), |col| {
+            col.child(
+                div()
+                    .id(format!("overview-issue-evidence-note-{index}"))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(row.evidence_note.clone()),
+            )
+        });
+
+    h_flex()
+        .id(format!("overview-issue-row-{index}"))
+        .test_support()
+        .aria_label(row.title.clone())
+        .w_full()
+        .min_w_0()
+        .items_center()
+        .justify_between()
+        .gap_3()
+        .rounded_md()
+        .border_1()
+        .border_color(crate::app::theme::panel_border(cx))
+        .px_3()
+        .py_2()
+        .child(info)
+        .when_some(action, |row, button| row.child(button))
+        .into_any_element()
 }
 
 impl Render for OverviewPage {
@@ -2202,13 +2309,66 @@ impl OverviewPage {
 
         // A wrapped toolbar can occupy the entire page at high zoom. In a narrow or
         // short window keep it in the same scroll region as the status cards.
+        let probe_banner = (!self.probe_state.is_idle()).then(|| {
+            let text = self.probe_state.text();
+            let tone = self.probe_state.tone();
+            let color = crate::app::theme::tone_color(tone, cx.theme());
+            let bg = match tone {
+                Tone::Good | Tone::Bad => crate::app::theme::heat_tint(tone, cx.theme()),
+                _ => crate::app::theme::panel_surface(cx),
+            };
+            h_flex()
+                .id("overview-connectivity-banner")
+                .test_support()
+                .aria_label(text.clone())
+                .w_full()
+                .min_w_0()
+                .items_center()
+                .justify_between()
+                .gap_2()
+                .rounded_md()
+                .border_1()
+                .border_color(crate::app::theme::panel_border(cx))
+                .bg(bg)
+                .px_3()
+                .py_1p5()
+                .child(
+                    h_flex().flex_1().min_w_0().items_center().gap_2().child(
+                        div()
+                            .id("overview-connectivity-status")
+                            .test_support()
+                            .aria_label(text.clone())
+                            .text_xs()
+                            .font_family(mono.clone())
+                            .text_color(color)
+                            .child(text),
+                    ),
+                )
+                .child(
+                    crate::app::components::icon_button(
+                        "overview-connectivity-close",
+                        gpui_kit::component::IconName::Close,
+                        "关闭连通自测提示",
+                    )
+                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_connectivity_probe(cx))),
+                )
+        });
         let header = PageHeader::new("page-overview-header", "总览").actions(header_actions);
+        let header_block = v_flex()
+            .w_full()
+            .min_w_0()
+            .gap_2()
+            .child(header)
+            .children(probe_banner);
         let (fixed, inline) = if narrow
             || window.viewport_size().height < crate::app::theme::metric(cx, 460., 460.)
         {
-            (None, Some(div().flex_shrink_0().w_full().child(header)))
+            (
+                None,
+                Some(div().flex_shrink_0().w_full().child(header_block)),
+            )
         } else {
-            (Some(div().px_5().pt_4().pb_2().child(header)), None)
+            (Some(div().px_5().pt_4().pb_2().child(header_block)), None)
         };
         v_flex()
             .size_full()
@@ -2296,7 +2456,7 @@ impl OverviewPage {
                                 .header_right(crate::app::components::info_button(
                                     "overview-pulse-help",
                                     "实时状态说明",
-                                    "并发和排队显示当前请求数。首字耗时从请求开始算到首个输出，整次平均输出速度包含首字等待。",
+                                    "并发和排队显示当前请求数。最近首字耗时与最近输出速率反映最近一次完成的请求（包括首字等待），与下方所选范围的均值分别统计。",
                                 ))
                                 .when(loading, |this| {
                                     this.child(
@@ -2340,7 +2500,7 @@ impl OverviewPage {
                                                     .child(pulse_metric(
                                                         window,
                                                         "overview-pulse-speed",
-                                                        "整次平均输出速率",
+                                                        "最近输出速率",
                                                         pulse_speed,
                                                         c_speed,
                                                         mono.clone(),
@@ -2533,89 +2693,162 @@ impl OverviewPage {
                                     card
                                 }),
                         )
-                        .child(
-                            SectionCard::new("overview-faults-card", "上游故障")
-                                .when(loading, |this| {
+                        .child({
+                            let history_count =
+                                faults.as_ref().map_or(0, |f| f.history.len());
+                            let expanded = self.fault_history_expanded;
+                            let mut card = SectionCard::new("overview-faults-card", "上游故障");
+                            if !loading && history_count > 0 {
+                                card = card.header_right(
+                                    Button::new("overview-faults-toggle")
+                                        .compact()
+                                        .ghost()
+                                        .label(if expanded {
+                                            format!("收起已恢复（{history_count}）")
+                                        } else {
+                                            format!("最近已恢复 {history_count} 条")
+                                        })
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.fault_history_expanded =
+                                                !this.fault_history_expanded;
+                                            cx.notify();
+                                        })),
+                                );
+                            }
+                            card.when(loading, |this| {
+                                this.child(
+                                    div()
+                                        .id("overview-faults-skeleton")
+                                        .test_support()
+                                        .aria_label("正在读取…")
+                                        .text_sm()
+                                        .text_color(muted)
+                                        .child("正在读取上游故障记录…"),
+                                )
+                            })
+                            .when_some(faults, |this, faults| {
+                                let show_history = expanded;
+                                this.child(
+                                    h_flex()
+                                        .w_full()
+                                        .min_w_0()
+                                        .items_center()
+                                        .justify_between()
+                                        .flex_wrap()
+                                        .gap_2()
+                                        .child(
+                                            div()
+                                                .id("overview-fault-status")
+                                                .test_support()
+                                                .aria_label(faults.status.clone())
+                                                .text_sm()
+                                                .text_color(crate::app::theme::tone_color(
+                                                    faults.tone,
+                                                    cx.theme(),
+                                                ))
+                                                .child(faults.status.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .id("overview-fault-check")
+                                                .test_support()
+                                                .aria_label(faults.check.clone())
+                                                .text_xs()
+                                                .text_color(muted)
+                                                .child(faults.check.clone()),
+                                        ),
+                                )
+                                .when_some(faults.active.clone(), |this, active| {
                                     this.child(
-                                        div()
-                                            .id("overview-faults-skeleton")
+                                        h_flex()
+                                            .id("overview-fault-active")
                                             .test_support()
-                                            .aria_label("正在读取…")
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child("正在读取上游故障记录…"),
+                                            .aria_label(active.title.clone())
+                                            .w_full()
+                                            .min_w_0()
+                                            .items_center()
+                                            .justify_between()
+                                            .gap_3()
+                                            .rounded_md()
+                                            .border_1()
+                                            .border_color(cx.theme().danger.opacity(0.35))
+                                            .bg(crate::app::theme::heat_tint(Tone::Bad, cx.theme()))
+                                            .px_3()
+                                            .py_2()
+                                            .child(
+                                                v_flex()
+                                                    .flex_1()
+                                                    .min_w_0()
+                                                    .gap_1()
+                                                    .child(
+                                                        div()
+                                                            .text_sm()
+                                                            .font_semibold()
+                                                            .child(active.title),
+                                                    )
+                                                    .child(
+                                                        div()
+                                                            .text_xs()
+                                                            .text_color(muted)
+                                                            .child(active.detail),
+                                                    ),
+                                            )
+                                            .child(fault_diagnose_button(
+                                                "overview-fault-active-diagnose".to_string(),
+                                                cx,
+                                            )),
                                     )
                                 })
-                                .when_some(faults, |this, faults| {
-                                    this.child(
-                                        div()
-                                            .id("overview-fault-status")
-                                            .test_support()
-                                            .aria_label(faults.status.clone())
-                                            .text_sm()
-                                            .text_color(crate::app::theme::tone_color(
-                                                faults.tone,
-                                                cx.theme(),
-                                            ))
-                                            .child(faults.status.clone()),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("overview-fault-check")
-                                            .test_support()
-                                            .aria_label(faults.check.clone())
-                                            .text_xs()
-                                            .text_color(muted)
-                                            .child(faults.check.clone()),
-                                    )
-                                    .when_some(faults.active.clone(), |this, active| {
-                                        this.child(
-                                            v_flex()
-                                                .id("overview-fault-active")
-                                                .test_support()
-                                                .aria_label(active.title.clone())
-                                                .gap_1()
-                                                .child(div().font_semibold().child(active.title))
-                                                .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(muted)
-                                                        .child(active.detail),
-                                                )
-                                                .child(fault_diagnose_button(
-                                                    "overview-fault-active-diagnose".to_string(),
-                                                    cx,
-                                                )),
-                                        )
-                                    })
-                                    .children(
-                                        faults.history.iter().enumerate().map(|(index, row)| {
-                                            v_flex()
+                                .when(show_history, |this| {
+                                    this.children(faults.history.iter().enumerate().map(
+                                        |(index, row)| {
+                                            h_flex()
                                                 .id(format!("overview-fault-row-{index}"))
                                                 .test_support()
                                                 .aria_label(row.title.clone())
-                                                .gap_1()
-                                                .child(div().font_semibold().child(row.title.clone()))
+                                                .w_full()
+                                                .min_w_0()
+                                                .items_center()
+                                                .justify_between()
+                                                .gap_3()
+                                                .rounded_md()
+                                                .border_1()
+                                                .border_color(crate::app::theme::panel_border(cx))
+                                                .px_3()
+                                                .py_2()
                                                 .child(
-                                                    div()
-                                                        .text_sm()
-                                                        .text_color(muted)
-                                                        .child(row.detail.clone()),
-                                                )
-                                                .child(
-                                                    div()
-                                                        .text_xs()
-                                                        .text_color(muted)
-                                                        .child(row.evidence.clone()),
+                                                    v_flex()
+                                                        .flex_1()
+                                                        .min_w_0()
+                                                        .gap_1()
+                                                        .child(
+                                                            div()
+                                                                .text_sm()
+                                                                .font_semibold()
+                                                                .child(row.title.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(muted)
+                                                                .child(row.detail.clone()),
+                                                        )
+                                                        .child(
+                                                            div()
+                                                                .text_xs()
+                                                                .text_color(muted)
+                                                                .child(row.evidence.clone()),
+                                                        ),
                                                 )
                                                 .child(fault_diagnose_button(
                                                     format!("overview-fault-diagnose-{index}"),
                                                     cx,
                                                 ))
-                                        }),
-                                    )
-                                }),
-                        ),
+                                        },
+                                    ))
+                                })
+                            })
+                        }),
                 )
                 .child(crate::app::components::scroll_rail("page-overview-scroll-rail", &self.page_scroll)),
             )

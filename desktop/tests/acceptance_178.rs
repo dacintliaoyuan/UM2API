@@ -18,8 +18,8 @@ use um_desktop::app::pages::Page;
 use um_desktop::app::services::Services;
 use um_desktop::app::ConsoleApp;
 use um_desktop::config::{
-    self, AccentMode, AutoRefresh, DesktopConfig, LogRange, MotionPreference, RequestResult, Settings,
-    SidebarMode, ThemeMode, TimeRange,
+    self, AccentMode, AutoRefresh, DesktopConfig, LogRange, MotionPreference, RequestResult,
+    Settings, SidebarMode, ThemeMode, TimeRange,
 };
 use um_desktop::gateway::{GatewayState, GatewayStatus, InstancePaths};
 
@@ -233,9 +233,7 @@ fn filtered_export_and_related_logs_preserve_the_request_context(cx: &mut TestAp
     );
     let (mut window, app) = open_console(cx, services);
 
-    window.update(|window, cx| {
-        app.update(cx, |app, cx| app.navigate(Page::Requests, window, cx))
-    });
+    window.update(|window, cx| app.update(cx, |app, cx| app.navigate(Page::Requests, window, cx)));
     render(&mut window);
     click(&mut window, "requests-result-menu");
     click(&mut window, "requests-result-failed");
@@ -284,7 +282,12 @@ fn returning_from_a_request_preserves_the_narrow_log_viewport(cx: &mut TestAppCo
     let at = beijing(noon_ms(), 1);
     write_rows(
         &services.paths.usage_log,
-        &[ledger_row(&at, "upstream_unavailable", "fixture", REQUEST_A)],
+        &[ledger_row(
+            &at,
+            "upstream_unavailable",
+            "fixture",
+            REQUEST_A,
+        )],
     );
     write_rows(
         &services.paths.service_log,
@@ -307,9 +310,8 @@ fn returning_from_a_request_preserves_the_narrow_log_viewport(cx: &mut TestAppCo
         .simulate_window_resize(handle, size(px(540.), px(420.)));
     render(&mut window);
     render(&mut window);
-    let top = |win: &mut VisualTestContext| {
-        win.update(|w, _| w.find("logs-live-status").bounds().top())
-    };
+    let top =
+        |win: &mut VisualTestContext| win.update(|w, _| w.find("logs-live-status").bounds().top());
     let initial = top(&mut window);
     window.update(|w, cx| {
         w.scroll(
@@ -466,7 +468,6 @@ fn ordinary_config_migration_keeps_preferences_and_omits_login_material() {
         "log_keyword": "fixture-log",
         "sidebar": "icons",
         "reduced_motion": "reduced",
-        "reduce_transparency": true,
         "accent": "system",
         "launch_at_login": true,
         "retention": {"runtime_log_days": 7, "content_capture_hours": 72},

@@ -1,9 +1,9 @@
 //! Domain checks for the saved appearance settings (#148): theme, sidebar,
-//! reduced motion and reduced transparency.
+//! reduced motion and legacy `reduce_transparency` migration.
 
 use um_desktop::config::{
-    apply_motion, apply_reduce_transparency, apply_sidebar, load_from, parse_config_with_warnings,
-    DesktopConfig, LoadOutcome, MotionPreference, SidebarMode,
+    apply_motion, apply_sidebar, load_from, parse_config_with_warnings, save_to, DesktopConfig,
+    LoadOutcome, Material, MotionPreference, SidebarMode,
 };
 
 mod common;
@@ -17,16 +17,17 @@ fn appearance_choices_persist_to_desktop_json() {
 
     apply_sidebar(Some(&path), &mut config, SidebarMode::IconsOnly).expect("save sidebar");
     apply_motion(Some(&path), &mut config, MotionPreference::Reduced).expect("save motion");
-    apply_reduce_transparency(Some(&path), &mut config, true).expect("save transparency");
+    config.settings.look.material = Material::Solid;
+    save_to(&path, &config).expect("save look material");
     assert_eq!(config.settings.sidebar, SidebarMode::IconsOnly);
     assert_eq!(config.settings.reduced_motion, MotionPreference::Reduced);
-    assert!(config.settings.reduce_transparency);
+    assert_eq!(config.settings.look.material, Material::Solid);
 
     match load_from(&path) {
         LoadOutcome::Loaded(loaded) => {
             assert_eq!(loaded.settings.sidebar, SidebarMode::IconsOnly);
             assert_eq!(loaded.settings.reduced_motion, MotionPreference::Reduced);
-            assert!(loaded.settings.reduce_transparency);
+            assert_eq!(loaded.settings.look.material, Material::Solid);
         }
         other => panic!("保存后的外观设置必须能重新加载，实际 {other:?}"),
     }
@@ -57,7 +58,21 @@ fn older_config_keeps_default_appearance_and_invalid_values_fall_back() {
     assert!(warnings.is_empty(), "{warnings:?}");
     assert_eq!(older.settings.sidebar, SidebarMode::Expanded);
     assert_eq!(older.settings.reduced_motion, MotionPreference::System);
-    assert!(!older.settings.reduce_transparency);
+    assert_eq!(older.settings.look.material, Material::Mica);
+
+    let (migrated, migrate_warnings) = parse_config_with_warnings(
+        r#"{"version":2,"model_api_port":7999,"reduce_transparency":true}"#,
+    )
+    .expect("legacy reduce_transparency migrates to solid material");
+    assert!(migrate_warnings.is_empty(), "{migrate_warnings:?}");
+    assert_eq!(migrated.settings.look.material, Material::Solid);
+
+    let (explicit, explicit_warnings) = parse_config_with_warnings(
+        r#"{"version":2,"model_api_port":7999,"reduce_transparency":true,"look":{"material":"acrylic"}}"#,
+    )
+    .expect("explicit look.material wins over legacy reduce_transparency");
+    assert!(explicit_warnings.is_empty(), "{explicit_warnings:?}");
+    assert_eq!(explicit.settings.look.material, Material::Acrylic);
 
     let (invalid, warnings) = parse_config_with_warnings(
         r#"{
@@ -69,7 +84,7 @@ fn older_config_keeps_default_appearance_and_invalid_values_fall_back() {
         }"#,
     )
     .expect("invalid appearance values are warnings");
-    for field in ["sidebar", "reduced_motion", "reduce_transparency"] {
+    for field in ["sidebar", "reduced_motion"] {
         assert!(
             warnings.iter().any(|warning| warning.contains(field)),
             "{field} 非法时必须说明原因：{warnings:?}"
@@ -77,5 +92,5 @@ fn older_config_keeps_default_appearance_and_invalid_values_fall_back() {
     }
     assert_eq!(invalid.settings.sidebar, SidebarMode::Expanded);
     assert_eq!(invalid.settings.reduced_motion, MotionPreference::System);
-    assert!(!invalid.settings.reduce_transparency);
+    assert_eq!(invalid.settings.look.material, Material::Mica);
 }

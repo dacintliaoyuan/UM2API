@@ -98,6 +98,10 @@ impl Series {
     pub(super) fn count(&self, index: usize) -> Option<i64> {
         self.points.get(&index)?.count
     }
+
+    pub(super) fn has_point(&self, index: usize) -> bool {
+        self.points.contains_key(&index)
+    }
 }
 
 #[derive(Default)]

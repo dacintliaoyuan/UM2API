@@ -380,10 +380,6 @@ fn candidate_refuses_production_ports_before_bind() {
     config.bind_host = "0.0.0.0".to_string();
     let error = ConsoleServer::start(config).expect_err("non-loopback must fail");
     assert!(error.to_string().contains("loopback"));
-
-    let mut config = base_config(&temp);
-    config.role = um_console::Role::Local;
-    ConsoleServer::start(config).expect("local role must start");
 }
 
 #[test]

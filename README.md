@@ -180,14 +180,13 @@ $env:UM_DESKTOP_GATEWAY_BIN = (Resolve-Path 'rust/target/debug/um-gateway-candid
 
 ### 既有本机与云端路线
 
-- 本机 `8000/8001` 源码部署、核验和恢复：[本机网关运维](docs/agents/local-gateway.md)、[本机 UM 流程](docs/local-um-flows.md)。
-- 云端 `8002/8003` 控制台与分享 API：[um-cloud-deploy/README.md](um-cloud-deploy/README.md)、[SHARING.md](SHARING.md)、[云端 onboarding](docs/agents/cloud-onboarding.md)。旧 Windows 本机分享链已退役。
+- 云端 `8002/8003` 控制台与分享 API：[um-cloud-deploy/README.md](um-cloud-deploy/README.md)、[SHARING.md](SHARING.md)、[云端 onboarding](docs/agents/cloud-onboarding.md)。旧 Windows 本机分享链与本机 `8000/8001` 网页控制台部署均已退役。
 - 架构、产品与设计边界：[GLOSSARY.md](GLOSSARY.md)、[PRODUCT.md](PRODUCT.md)、[DESIGN.md](DESIGN.md)、[ADR 0016](docs/adr/0016-retire-local-web-console.md)、[ADR 0018](docs/adr/0018-desktop-gpui-kit-and-six-page-architecture.md)、[ADR 0019](docs/adr/0019-desktop-um-account-change-and-sign-out.md)、[ADR 0020](docs/adr/0020-desktop-temporary-content-capture.md)、[ADR 0021](docs/adr/0021-desktop-gateway-maintenance.md)。
 - 规划、进度与发行说明：[UM2API v1.0.0 总体规划](docs/um2api-v1/README.md)、[决策记录](docs/um2api-v1/decisions.md)、[进度记录](docs/um2api-v1/progress.md)、[RC.2 发行说明](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.2)。
 
 ### 仓库与验证
 
-- `desktop/` 为独立桌面程序；`rust/` 为网关与控制台生产实现；`web/` 为 TypeScript/Vite 前端；`scripts/` 与 `lib/` 为部署、启动、核验和检查脚本；`share/` 与 `um-cloud-deploy/` 为云端分享链与 Linux 部署工具；`docs/`、`tests/`、`assets/` 分别为文档、回归测试和图标源文件。
+- `desktop/` 为独立桌面程序；`rust/` 为网关与云端控制台生产实现；`web/` 为云端 TypeScript/Vite 前端；`scripts/` 为核验和检查脚本；`share/` 与 `um-cloud-deploy/` 为云端分享链与 Linux 部署工具；`docs/`、`tests/`、`assets/` 分别为文档、回归测试和图标源文件。
 - 文档与行尾检查（仓库根）：`python scripts/check_line_endings.py`、`python scripts/check_docs_references.py`、`git -c core.whitespace=cr-at-eol diff --check`。
 - 完整门禁入口为 `scripts/check.sh`，首次使用可先运行 `bash scripts/install-hooks.sh`。桌面测试入口与前端、Python、Rust 单项检查见 [desktop/README.md](desktop/README.md)、[web/README.md](web/README.md) 与 [scripts/check.sh](scripts/check.sh)；真实 UM、干净机和正式发行仍需单独验收。
 

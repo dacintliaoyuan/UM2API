@@ -180,8 +180,9 @@ fn valid_status() -> Value {
 }
 
 #[test]
-fn display_state_reads_a_valid_gateway_auth_round_in_both_roles() {
-    for role in [Role::Cloud, Role::Local] {
+fn display_state_reads_a_valid_gateway_auth_round() {
+    let role = Role::Cloud;
+    {
         let temp = temp();
         let gateway = FakeGateway::start(Reply::Json(200, valid_status()));
         let console = start_console(
@@ -358,7 +359,7 @@ fn display_state_reports_a_gateway_manual_failure() {
     ));
     let console = start_console(
         &temp,
-        Role::Local,
+        Role::Cloud,
         gateway.port(),
         Some(&control_token_file(&temp)),
     );

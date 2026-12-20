@@ -30,7 +30,6 @@ ALLOWLIST = frozenset({
     "SHARING.md",
     "web/public/sw.js",
     "web/src/shell/appearance.ts",
-    "web/scripts/check-log-presentation.mjs",
 
     # 断言退役项不存在的测试与检查。
     "scripts/check_retired_features.py",
@@ -38,8 +37,6 @@ ALLOWLIST = frozenset({
     "tests/test_zcode_file_lock.py",
     "tests/test_zcode_hot_sync.py",
     "tests/test_check_port_bindings.py",
-    "web/scripts/check-um-views.mjs",
-    "web/scripts/console-gate/um.mjs",
     "web/scripts/backend-contract/check-generated.mjs",
 })
 

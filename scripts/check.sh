@@ -55,8 +55,6 @@ run git -c core.whitespace=cr-at-eol diff --cached --check -- . ':(exclude).agen
 run git -c core.whitespace=cr-at-eol diff --check -- . ':(exclude).agents/skills'
 web_run npx tsc --noEmit
 web_run npm run check:contracts
-web_run npm run check:logs
-web_run npm run check:um
 
 case "${1:-}" in
   --quick)

@@ -933,12 +933,9 @@ impl ConsoleApp {
                         this.services.set_paused(false);
                     });
                 }
-                crate::tray::COPY | crate::tray::COPY_V1 => {
+                crate::tray::COPY => {
                     this.update(cx, |app, cx| {
-                        let mut url = app.services.base_url();
-                        if flag == crate::tray::COPY_V1 {
-                            url.push_str("/v1");
-                        }
+                        let url = app.services.base_url();
                         if let Err(reason) = crate::clipboard::write_in_app(&url, cx) {
                             app.handle_shell_event(ShellEvent::TrayShow, window, cx);
                             app.login_result = Some(format!("复制失败：{reason}"));

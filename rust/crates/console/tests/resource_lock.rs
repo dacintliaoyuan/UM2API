@@ -16,7 +16,7 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use um_console::lock::{lock_path, ResourceLock};
 use um_console::operation_manager::{
-    local_registry, ActionExecutor, ActionFailure, OperationContext, OperationManager,
+    cloud_registry, ActionExecutor, ActionFailure, OperationContext, OperationManager,
 };
 use um_test_harness::TempDataDir;
 
@@ -29,7 +29,7 @@ fn manager_with_timeout(
         OperationManager::with_timeout(
             temp.path().join("console.sqlite3"),
             temp.path().join("locks"),
-            local_registry(),
+            cloud_registry(),
             executor,
             acquire_timeout,
         )
@@ -139,7 +139,7 @@ impl ActionExecutor for GatedExecutor {
 fn hold_account_lock(temp: &TempDataDir) -> ResourceLock {
     ResourceLock::acquire(
         &temp.path().join("locks"),
-        "account:um",
+        "account:login",
         "test-holder",
         Duration::from_secs(30),
         &AtomicBool::new(false),
@@ -160,7 +160,7 @@ fn concurrent_actions_on_the_same_resource_stay_mutually_exclusive() {
     let manager = manager_with_timeout(&temp, executor.clone(), Duration::from_secs(10));
 
     let (_, first) = manager
-        .submit("account.um_verify", "chat2api", None, None)
+        .submit("account.login", "share-gateway", None, None)
         .expect("first submit");
     let first_id = first["id"].as_str().unwrap().to_string();
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -170,11 +170,11 @@ fn concurrent_actions_on_the_same_resource_stay_mutually_exclusive() {
     }
 
     let (_, second) = manager
-        .submit("account.um_verify", "chat2api", None, None)
+        .submit("account.login", "share-gateway", None, None)
         .expect("second submit");
     let second_id = second["id"].as_str().unwrap().to_string();
 
-    // The second action shares `account:um`, so it must wait for the lock
+    // The second action shares `account:login`, so it must wait for the lock
     // instead of entering the executor beside the first one.
     std::thread::sleep(Duration::from_millis(250));
     let waiting = manager.get(&second_id).unwrap().unwrap();
@@ -198,7 +198,7 @@ fn a_held_lock_times_out_with_resource_busy_timeout() {
     let manager = manager_with_timeout(&temp, executor.clone(), Duration::from_millis(300));
 
     let (_, operation) = manager
-        .submit("account.um_verify", "chat2api", None, None)
+        .submit("account.login", "share-gateway", None, None)
         .expect("submit");
     let op_id = operation["id"].as_str().unwrap().to_string();
     let failed = wait_state(&manager, &op_id, &["failed"]);
@@ -228,7 +228,7 @@ fn cancelling_a_waiting_action_is_distinct_from_a_timeout() {
     let manager = manager_with_timeout(&temp, executor.clone(), Duration::from_secs(10));
 
     let (_, operation) = manager
-        .submit("account.um_verify", "chat2api", None, None)
+        .submit("account.login", "share-gateway", None, None)
         .expect("submit");
     let op_id = operation["id"].as_str().unwrap().to_string();
     std::thread::sleep(Duration::from_millis(250));
@@ -251,13 +251,13 @@ fn a_genuine_open_failure_fails_fast_and_is_not_contention() {
     std::fs::create_dir_all(&lock_dir).expect("lock dir");
     // A directory at the lock file path makes the exclusive open fail for a
     // real path/permission reason, never with a sharing violation.
-    std::fs::create_dir_all(lock_path(&lock_dir, "account:um")).expect("blocking directory");
+    std::fs::create_dir_all(lock_path(&lock_dir, "account:login")).expect("blocking directory");
 
     let executor = Arc::new(RecordingExecutor::new());
     let manager = manager_with_timeout(&temp, executor.clone(), Duration::from_secs(10));
     let started = Instant::now();
     let (_, operation) = manager
-        .submit("account.um_verify", "chat2api", None, None)
+        .submit("account.login", "share-gateway", None, None)
         .expect("submit");
     let op_id = operation["id"].as_str().unwrap().to_string();
     let failed = wait_state(&manager, &op_id, &["failed"]);
@@ -316,7 +316,7 @@ fn spawn_python_lock_holder(lock_dir: &Path) -> Child {
         .arg("-c")
         .arg(PYTHON_LOCK_HOLDER)
         .arg(lock_dir)
-        .arg("account:um")
+        .arg("account:login")
         .current_dir(repo_root())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -361,7 +361,7 @@ fn a_python_resource_file_lock_holder_blocks_and_releases_the_action() {
     let executor = Arc::new(RecordingExecutor::new());
     let manager = manager_with_timeout(&temp, executor.clone(), Duration::from_secs(10));
     let (_, operation) = manager
-        .submit("account.um_verify", "chat2api", None, None)
+        .submit("account.login", "share-gateway", None, None)
         .expect("submit");
     let op_id = operation["id"].as_str().unwrap().to_string();
 

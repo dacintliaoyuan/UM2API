@@ -1,4 +1,4 @@
-//! The two address shortcuts and read-only actions always remain in the header.
+//! The gateway address shortcut and read-only actions remain in the header.
 use super::OverviewPage;
 use crate::app::components::{address_chip::AddressChip, icon_button, refresh_button};
 use crate::app::theme;
@@ -6,36 +6,37 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     popover::Popover,
-    v_flex, IconName,
+    v_flex, Disableable as _, IconName,
 };
 use gpui_kit::prelude::*;
-use gpui_kit::{div, px, Context, IntoElement, ParentElement, Styled, TestSupportExt as _, Window};
+use gpui_kit::{div, px, Context, IntoElement, ParentElement, Styled, TestSupportExt as _};
 
 impl OverviewPage {
-    fn open_access(&self, window: &mut Window, cx: &mut Context<Self>) {
-        self.access_modal
-            .update(cx, |modal, cx| modal.open(window, cx));
-    }
-
     fn more_actions(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let page = cx.entity().downgrade();
+        let probing = self.probe_state.is_running();
         Popover::new("overview-more-popover")
             .p_1()
             .trigger(icon_button("overview-more", IconName::Ellipsis, "更多操作"))
             .content(move |_, _, cx| {
-                let access = page.clone();
+                let probe = page.clone();
                 let maintenance = page.clone();
                 v_flex()
                     .min_w(px(130.))
                     .child(
-                        Button::new("overview-access-config-button")
+                        Button::new("overview-connectivity-probe-button")
                             .ghost()
                             .w_full()
-                            .label("接入配置")
+                            .disabled(probing)
+                            .label(if probing {
+                                "自测中…"
+                            } else {
+                                "连通自测"
+                            })
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);
-                                access
-                                    .update(cx, |page, cx| page.open_access(window, cx))
+                                probe
+                                    .update(cx, |page, cx| page.run_connectivity_probe(cx))
                                     .ok();
                             })),
                     )
@@ -60,7 +61,8 @@ impl OverviewPage {
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         // Includes the page title and horizontal padding at the current zoom.
-        let compact = width < theme::metric(cx, 672., 640.);
+        let compact = width < theme::metric(cx, 620., 590.);
+        let probing = self.probe_state.is_running();
         let mut actions = h_flex()
             .min_w_0()
             .items_center()
@@ -70,25 +72,25 @@ impl OverviewPage {
                 "overview-address-base",
                 self.copy_base.read(cx).text().to_owned(),
                 self.copy_base.clone(),
-            ))
-            .child(AddressChip::new(
-                "overview-address-v1",
-                "/v1",
-                self.copy_v1.clone(),
             ));
         if !compact {
             actions = actions
                 .child(
                     div()
-                        .id("overview-access-config")
+                        .id("overview-connectivity-probe")
                         .test_support()
-                        .aria_label("接入配置")
+                        .aria_label("一键本地连通自测")
                         .child(
-                            Button::new("overview-access-config-button")
+                            Button::new("overview-connectivity-probe-button")
                                 .compact()
-                                .label("接入配置")
+                                .disabled(probing)
+                                .label(if probing {
+                                    "自测中…"
+                                } else {
+                                    "连通自测"
+                                })
                                 .on_click(
-                                    cx.listener(|page, _, window, cx| page.open_access(window, cx)),
+                                    cx.listener(|page, _, _, cx| page.run_connectivity_probe(cx)),
                                 ),
                         ),
                 )

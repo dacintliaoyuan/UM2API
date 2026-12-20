@@ -33,16 +33,14 @@ const stamp = new Date()
 const out = resolve(
   opt("--out", resolve(paths.repoRoot, "output/console-gate", stamp))
 );
-const role = opt("--role", "local");
+const role = opt("--role", "cloud");
 if (role !== null && !Object.hasOwn(ROLE_BUILDS, role)) {
   console.error(`--role 只接受 ${Object.keys(ROLE_BUILDS).join(" / ")}`);
   process.exit(2);
 }
 const build = resolve(opt("--build", ROLE_BUILDS[role]));
 const fixturesFile = resolve(opt("--fixtures", ROLE_FIXTURES[role]));
-const only = new Set(
-  opt("--only", role === "cloud" ? "cloud" : "um").split(",")
-);
+const only = new Set(opt("--only", "cloud").split(","));
 mkdirSync(out, { recursive: true });
 
 let server = null;
@@ -91,16 +89,6 @@ try {
         ).runCloud(c);
       });
     else c.fail("cloud", "cloud.mjs 不存在——云端判据没有运行，不按通过计");
-  }
-  if (only.has("um")) {
-    const mod = resolve(paths.here, "um.mjs");
-    if (existsSync(mod))
-      await guarded("um", async () => {
-        result.um = await (
-          await import(new URL("./um.mjs", import.meta.url))
-        ).runUm(c);
-      });
-    else c.fail("um", "um.mjs 不存在——UM 判据没有运行，不按通过计");
   }
 } finally {
   await c.close();

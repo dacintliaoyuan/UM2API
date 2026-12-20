@@ -25,10 +25,10 @@ sys.path.insert(0, str(ROOT / "packaging/windows"))
 import verify_release as verify  # noqa: E402
 from verify_release import ARCHIVE, SETUP, PAYLOAD  # noqa: E402
 
-PREVIOUS = "1.0.0-rc.1"
+PREVIOUS = "1.0.0-rc.2"
 PREVIOUS_FILES = {
-    SETUP: "04f4a44eea6e037b2bf9d67c3ba9c2f6c6ca75f8584c859b45408a0d096538e4",
-    ARCHIVE: "caae0c2e4411047942ee933a73d84781098d00610a0da62596ed3fc00ac93f6b",
+    SETUP: "7153473b101095a32b8a965533e64e7fe224c240ac82a15649b7303e4111d458",
+    ARCHIVE: "6e6832ca154124cdb772ca72953972069d8b5b11a246529e8a63d15b90c82f86",
 }
 SILENT = ["/SP-", "/VERYSILENT", "/SUPPRESSMSGBOXES", "/NORESTART"]
 

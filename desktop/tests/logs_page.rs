@@ -399,17 +399,24 @@ fn scrolling_up_pauses_follow_and_the_new_log_button_resumes_it(cx: &mut TestApp
     window.update(|window, cx| window.render_frame(cx));
     assert_eq!(with_page(cx, &page, |page| page.new_count()), 2);
 
-    let (visible, label) = window.update(|window, _cx| {
+    let (visible, label, follow_top, list_bottom) = window.update(|window, _cx| {
         let follow = window.find("logs-live-follow");
+        let list = window.find("logs-live-scroll");
         (
             follow.visible(),
             follow.label().unwrap_or_default().to_string(),
+            follow.bounds().top(),
+            list.bounds().bottom(),
         )
     });
     assert!(visible);
     assert!(
         label.contains("有新日志"),
-        "the floating button must name the new lines"
+        "the follow bar must name the new lines"
+    );
+    assert!(
+        follow_top >= list_bottom,
+        "新日志提示栏 ({follow_top:?}) 不得覆盖实时日志滚动区 ({list_bottom:?})"
     );
     window.update(|window, cx| window.click("logs-live-follow-button", cx));
     assert!(with_page(cx, &page, |page| page.follow()));
@@ -1431,4 +1438,111 @@ fn live_source_filter_keeps_raw_keys_after_trim_and_refresh(cx: &mut TestAppCont
         &mut window,
         &["fixture-trim-one", "fixture-trim-two", "fixture-trim"],
     );
+}
+
+#[gpui_kit::test]
+fn live_and_history_rows_align_without_request_link_and_format_json_events(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("logs-align-and-json");
+    let services = services(&dir);
+    let log = services.paths.service_log.clone();
+    fs::create_dir_all(log.parent().unwrap()).expect("log dir");
+    let req_id = "abcdef0123456789abcdef0123456789";
+    let line_with_req = format!(
+        "{}\n",
+        json!({
+            "time": "2026-12-19T18:37:21+08:00",
+            "level": "error",
+            "source": "本机",
+            "event": "request_summary",
+            "request_id": req_id,
+            "protocol": "chat",
+            "final": "HTTP503",
+            "tries": 1,
+        })
+    );
+    let line_json_event = format!(
+        "{}\n",
+        json!({
+            "time": "2026-12-19T18:37:13+08:00",
+            "level": "info",
+            "source": "本机",
+            "event": "um_credential_first_rejected",
+            "reason": "upstream_401",
+            "round": 6,
+        })
+    );
+    fs::write(&log, format!("{line_with_req}{line_json_event}")).expect("write live logs");
+
+    let mut h1 = history_line(
+        "h1",
+        "error",
+        &format!("request_summary {req_id} chat final=HTTP503 tries=1"),
+    );
+    h1["request_id"] = json!(req_id);
+    let h2 = history_line(
+        "h2",
+        "info",
+        &json!({
+            "event": "um_credential_verified",
+            "round": 6,
+        })
+        .to_string(),
+    );
+    let history = Arc::new(FakeHistory::new(vec![Ok(history_page(
+        vec![h1, h2],
+        Value::Null,
+    ))]));
+    let (mut window, page) = open_logs_window(
+        cx,
+        services,
+        sources(history, Arc::new(FakeRounds::new(Vec::new()))),
+    );
+    page.update(cx, |p, cx| p.refresh_now(cx));
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        let row_with_req = w.find("logs-live-row-0").bounds();
+        let row_without_req = w
+            .find(format!("logs-live-row-{}", line_with_req.len()))
+            .bounds();
+        assert_eq!(
+            row_with_req.left(),
+            row_without_req.left(),
+            "实时日志有无请求链接的行必须左对齐"
+        );
+        let summary_label = w
+            .find(format!("logs-live-row-{}", line_with_req.len()))
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            summary_label.contains("UM 凭据首次被拒") && summary_label.contains("第 6 轮"),
+            "JSON 结构化事件应格式化为简明中文摘要：{summary_label}"
+        );
+
+        w.click("logs-tab-history", cx);
+    });
+    cx.run_until_parked();
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        let h1 = w.find("logs-history-row-h1").bounds();
+        let h2 = w.find("logs-history-row-h2").bounds();
+        assert_eq!(h1.left(), h2.left(), "历史日志有无请求链接的行必须左对齐");
+        let link = w.find(format!("log-request-{req_id}")).bounds();
+        assert!(
+            link.right() <= h1.left() + px(1.),
+            "历史日志请求链接必须在行左侧同一排，而非叠在上方：link={link:?} row={h1:?}"
+        );
+        let verified_label = w
+            .find("logs-history-row-h2")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            verified_label.contains("UM 凭据核验通过") && verified_label.contains("第 6 轮"),
+            "历史 JSON 事件应格式化为中文摘要：{verified_label}"
+        );
+    });
 }

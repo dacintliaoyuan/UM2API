@@ -584,28 +584,54 @@ fn the_narrow_window_uses_the_icon_rail_and_keeps_the_page_reachable(cx: &mut Te
 
 #[test]
 fn reduced_transparency_uses_opaque_and_default_uses_mica() {
-    assert_eq!(window_background(true), WindowBackgroundAppearance::Opaque);
+    use um_desktop::config::{Look, Material};
+
     assert_eq!(
-        window_background(false),
+        window_background(Material::Solid),
+        WindowBackgroundAppearance::Opaque
+    );
+    assert_eq!(
+        window_background(Material::Mica),
         WindowBackgroundAppearance::MicaBackdrop
+    );
+    assert_eq!(
+        window_background(Material::MicaAlt),
+        WindowBackgroundAppearance::MicaAltBackdrop
+    );
+    assert_eq!(
+        window_background(Material::Acrylic),
+        WindowBackgroundAppearance::Blurred
     );
 
     assert!(
         shell_background(&DesktopConfig::default()).a < 1.0,
         "默认壳表面必须半透明，让 Mica 透出"
     );
-    let reduced = DesktopConfig {
+    let solid = DesktopConfig {
         settings: Settings {
-            reduce_transparency: true,
+            look: Look {
+                material: Material::Solid,
+                ..Look::default()
+            },
             ..Settings::default()
         },
         ..DesktopConfig::default()
     };
     assert_eq!(
-        shell_background(&reduced).a,
+        shell_background(&solid).a,
         1.0,
-        "降低透明度必须回到不透明主题背景"
+        "纯色材质必须回到不透明主题背景"
     );
+    let legacy = um_desktop::config::parse_config(
+        r#"{"version":2,"model_api_port":7999,"reduce_transparency":true}"#,
+    )
+    .expect("legacy reduce_transparency parses");
+    assert_eq!(
+        legacy.settings.look.material,
+        Material::Solid,
+        "旧版 reduce_transparency 必须自动迁移为纯色材质"
+    );
+    assert_eq!(shell_background(&legacy).a, 1.0);
 }
 
 #[gpui_kit::test]

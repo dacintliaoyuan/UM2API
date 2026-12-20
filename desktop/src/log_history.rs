@@ -362,21 +362,26 @@ pub fn parse_history_payload(payload: &Value) -> Result<HistoryView, String> {
         let Some(text) = object.get("text").and_then(Value::as_str) else {
             return Err("历史日志格式无效：日志行缺少 text".to_string());
         };
-        let text = sanitize_text(text);
+        let raw_text = sanitize_text(text);
+        let display_text = serde_json::from_str::<Value>(text.trim())
+            .ok()
+            .and_then(|body| crate::logs::format_json_event_summary(&body))
+            .map(|summary| sanitize_text(&summary))
+            .unwrap_or_else(|| raw_text.clone());
         let detail = match object
             .get("requestId")
             .and_then(Value::as_str)
             .filter(|id| !id.is_empty())
         {
-            Some(id) => format!("{text}\n\n请求 ID：{}", sanitize_text(id)),
-            None => text.clone(),
+            Some(id) => format!("{raw_text}\n\n请求 ID：{}", sanitize_text(id)),
+            None => raw_text,
         };
         rows.push(HistoryRow {
             key,
             at,
             level: level_label(raw_level).to_string(),
             source: source_label(raw_source, &sources),
-            text,
+            text: display_text,
             detail,
         });
     }

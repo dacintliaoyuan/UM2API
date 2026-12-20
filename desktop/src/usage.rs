@@ -6,13 +6,13 @@ use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 
-use chrono::{FixedOffset, TimeZone};
-use serde_json::Value;
-pub use um_console::local_um::RequestSource;
-use um_console::local_um::{
+pub use crate::ledger_query::RequestSource;
+use crate::ledger_query::{
     scoped_requests, scoped_trend, visit_request_export_rows, RequestExportCoverage,
     RequestExportError,
 };
+use chrono::{FixedOffset, TimeZone};
+use serde_json::Value;
 
 use crate::logs::{parse_log_line, sanitize_text};
 use crate::logstream::{DEFAULT_MAX_LINES, DEFAULT_TAIL_BYTES};
@@ -2142,8 +2142,8 @@ pub(crate) mod ledger_fixture {
 mod tests {
     use super::ledger_fixture::{ledger_row, sample_time, write_rows};
     use super::*;
+    use crate::ledger_query::{scoped_requests, scoped_trend};
     use serde_json::json;
-    use um_console::local_um::{scoped_requests, scoped_trend};
 
     #[test]
     fn usage_view_reuses_scoped_usage_parsing_and_failure_semantics() {
