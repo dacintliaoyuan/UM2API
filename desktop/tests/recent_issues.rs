@@ -222,7 +222,10 @@ fn request_failures_truncations_and_client_disconnects_come_from_the_ledger() {
         })
     );
     assert_eq!(disconnected.tone, Tone::Warn);
-    assert_eq!(issues.status, "近期问题 4 项");
+    assert_eq!(
+        issues.status,
+        "今天：请求失败 2 次 · 截断 1 次 · 客户端断开 1 次"
+    );
     assert_eq!(issues.tone, Tone::Bad);
 }
 
@@ -248,7 +251,7 @@ fn a_clean_ledger_and_clean_read_faces_show_recently_no_issues() {
         Some(0),
         "a legal clean day is a real zero, not an unavailable count"
     );
-    assert_eq!(issues.status, "近期无问题");
+    assert_eq!(issues.status, "今天暂无问题");
     assert_eq!(issues.tone, Tone::Good);
 }
 
@@ -310,32 +313,33 @@ fn failed_and_manual_takeover_login_rounds_are_counted_with_the_latest_reason() 
             "state": "completed",
             "outcome": "rejected",
             "reason": "invalid_credentials",
-            "startedAt": 1_700_000_000_000i64,
+            "startedAt": time("2026-11-23T08:00:00+08:00"),
         },
         {
             "round": 2,
             "state": "completed",
             "outcome": "manual_takeover",
             "reason": "umpass_mfa_required",
-            "startedAt": 1_700_000_100_000i64,
+            "startedAt": time("2026-11-23T09:00:00+08:00"),
         },
         {
             "round": 3,
             "state": "incomplete",
             "reason": "process_exit",
-            "startedAt": 1_700_000_200_000i64,
+            "startedAt": time("2026-11-23T10:00:00+08:00"),
         },
         {
             "round": 4,
             "state": "completed",
             "outcome": "restored",
-            "startedAt": 1_700_000_300_000i64,
+            "startedAt": time("2026-11-23T11:00:00+08:00"),
+            "endedAt": time("2026-11-23T11:00:10+08:00"),
         },
         {
             "round": 5,
             "state": "completed",
             "outcome": "cancelled",
-            "startedAt": 1_700_000_400_000i64,
+            "startedAt": time("2026-11-23T12:00:00+08:00"),
         },
     ]));
     let service = running_service();
@@ -355,17 +359,93 @@ fn failed_and_manual_takeover_login_rounds_are_counted_with_the_latest_reason() 
         .iter()
         .find(|row| row.title.contains("登录"))
         .expect("a login row");
+    assert_eq!(row.title, "登录异常（已恢复）");
+    assert_eq!(row.tone, Tone::Neutral);
     assert_eq!(row.count, "3 轮");
     assert!(row.detail.contains("失败 2 轮"), "{:?}", row.detail);
     assert!(row.detail.contains("人工接管 1 轮"), "{:?}", row.detail);
     assert!(row.detail.contains("轮次中断"), "{:?}", row.detail);
     assert!(row.detail.contains("process_exit"), "{:?}", row.detail);
+    assert!(row.detail.contains("当前已恢复"), "{:?}", row.detail);
     assert_eq!(row.evidence, None);
     assert!(
-        row.evidence_note.contains("运行日志") && row.evidence_note.contains("UM 登录轮次"),
+        row.evidence_note.contains("运行日志") && row.evidence_note.contains("UM 登录记录"),
         "{:?}",
         row.evidence_note
     );
+    assert_eq!(issues.status, "今天：登录异常（已恢复） 3 轮");
+    assert_eq!(issues.tone, Tone::Neutral);
+}
+
+#[test]
+fn login_rounds_from_previous_days_are_excluded_and_unrecovered_today_stays_warn() {
+    let tmp = common::TempDir::new("recent-issues-login-today-scope");
+    let ledger = tmp.path().join("usage.jsonl");
+    write_rows(
+        &ledger,
+        &[ledger_row(
+            "2026-11-23T09:00:00+08:00",
+            "ok",
+            "alpha",
+            "11111111111111111111111111111111",
+        )],
+    );
+    let now = time("2026-11-23T19:00:00+08:00");
+    let service = running_service();
+    let catalog = clean_catalog();
+    let probe = clean_probe();
+
+    let yesterday_only = login_ok(json!([
+        {
+            "round": 1,
+            "state": "completed",
+            "outcome": "rejected",
+            "reason": "umpass_prefill_missing",
+            "startedAt": time("2026-11-22T23:55:00+08:00"),
+        }
+    ]));
+    let clean = read(
+        &ledger,
+        now,
+        &yesterday_only,
+        Some(&service),
+        Some(&catalog),
+        Some(&probe),
+    );
+    assert!(clean.rows.is_empty(), "{:?}", clean.rows);
+    assert_eq!(clean.status, "今天暂无问题");
+    assert_eq!(clean.tone, Tone::Good);
+
+    let active_today = login_ok(json!([
+        {
+            "round": 1,
+            "state": "completed",
+            "outcome": "rejected",
+            "reason": "umpass_prefill_missing",
+            "startedAt": time("2026-11-22T23:55:00+08:00"),
+        },
+        {
+            "round": 2,
+            "state": "completed",
+            "outcome": "manual_takeover",
+            "reason": "umpass_mfa_required",
+            "startedAt": time("2026-11-23T15:00:00+08:00"),
+        }
+    ]));
+    let warn = read(
+        &ledger,
+        now,
+        &active_today,
+        Some(&service),
+        Some(&catalog),
+        Some(&probe),
+    );
+    assert_eq!(warn.rows.len(), 1);
+    assert_eq!(warn.rows[0].title, "登录失败或人工接管");
+    assert_eq!(warn.rows[0].count, "1 轮");
+    assert_eq!(warn.rows[0].tone, Tone::Warn);
+    assert!(!warn.rows[0].detail.contains("当前已恢复"));
+    assert_eq!(warn.tone, Tone::Warn);
 }
 
 #[test]
@@ -477,7 +557,7 @@ fn a_skipped_login_read_does_not_hide_existing_request_failures() {
     );
     assert_eq!(issues.rows.len(), 1);
     assert_eq!(issues.rows[0].title, "请求失败");
-    assert_eq!(issues.status, "近期问题 1 项 · 未读取：登录轮次");
+    assert_eq!(issues.status, "今天：请求失败 1 次 · 未读取：登录轮次");
     assert_eq!(issues.tone, Tone::Bad);
 }
 
@@ -790,6 +870,6 @@ fn pending_model_sources_are_not_counted_as_failures_or_zero_issues() {
         assert_eq!(issues.rows[0].count, "不可用");
     }
     let ready = read_with(&ledger, now, Some(&service), Some(&catalog), Some(&probe));
-    assert_eq!(ready.status, "近期无问题");
+    assert_eq!(ready.status, "今天暂无问题");
     assert_eq!(ready.tone, Tone::Good);
 }

@@ -976,43 +976,56 @@ impl Render for ModelsPage {
         // Keep the scrollbar outside the moving content so it stays reachable.
         let columns_scroll = self.columns_scroll.clone();
         let catalog_table = div()
-            .id("models-catalog-status")
-            .test_support()
-            .aria_label(catalog_status.clone())
-            .relative()
             .w_full()
+            .rounded_lg()
+            .border_1()
+            .border_color(crate::app::theme::panel_border(cx))
+            .bg(crate::app::theme::panel_surface(cx))
+            .overflow_hidden()
             // Let the table take the height left by the tools and history.
             // On short windows the outer page still scrolls to the last row.
             .flex_1()
             .min_h(crate::app::theme::metric(cx, 188., 168.))
-            .child(gpui_kit::container_query(move |size, _, cx| {
-                let min_width = crate::app::theme::metric(cx, 790., 790.);
-                // The horizontal GPUI track overlays 16 px of its host.
-                let height = if size.width < min_width {
-                    size.height - gpui_kit::px(16.)
-                } else {
-                    size.height
-                };
+            .child(
                 div()
-                    .id("models-table-wrap")
-                    .w_full()
-                    .h(height)
-                    .overflow_x_scroll()
-                    .restrict_scroll_to_axis()
-                    .track_scroll(&columns_scroll)
-                    .child(
-                        v_flex().size_full().min_w(min_width).child(header).child(
-                            div()
-                                .id("models-table")
-                                .test_support()
-                                .w_full()
-                                .flex_1()
-                                .min_h_0()
-                                .child(List::new(&list_state).scrollbar_visible(true).size_full()),
-                        ),
-                    )
-            }))
-            .horizontal_scrollbar(&self.columns_scroll);
+                    .id("models-catalog-status")
+                    .test_support()
+                    .aria_label(catalog_status.clone())
+                    .relative()
+                    .size_full()
+                    .child(gpui_kit::container_query(move |size, _, cx| {
+                        let min_width = crate::app::theme::metric(cx, 790., 790.);
+                        // The horizontal GPUI track overlays 16 px of its host.
+                        let height = if size.width < min_width {
+                            size.height - gpui_kit::px(16.)
+                        } else {
+                            size.height
+                        };
+                        div()
+                            .id("models-table-wrap")
+                            .w_full()
+                            .h(height)
+                            .overflow_x_scroll()
+                            .restrict_scroll_to_axis()
+                            .track_scroll(&columns_scroll)
+                            .child(
+                                v_flex().size_full().min_w(min_width).child(header).child(
+                                    div()
+                                        .id("models-table")
+                                        .test_support()
+                                        .w_full()
+                                        .flex_1()
+                                        .min_h_0()
+                                        .child(
+                                            List::new(&list_state)
+                                                .scrollbar_visible(true)
+                                                .size_full(),
+                                        ),
+                                ),
+                            )
+                    }))
+                    .horizontal_scrollbar(&self.columns_scroll),
+            );
         v_flex()
             .id("page-models")
             .test_support()

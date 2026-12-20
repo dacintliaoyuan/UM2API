@@ -1264,31 +1264,42 @@ impl LogsPage {
                         &theme,
                         click,
                     );
+                    let summary_h = px(layout.summary_height());
+                    let link_slot = h_flex()
+                        .w(px(28.))
+                        .h(summary_h)
+                        .flex_shrink_0()
+                        .items_center()
+                        .justify_center()
+                        .when_some(request_id(&line.detail), |slot, id| {
+                            slot.child(request_link(id, cx))
+                        });
                     elements.push(
                         h_flex()
                             .w_full()
                             .min_w_0()
+                            .items_start()
                             .gap_1()
                             .when(!page.live.keyword.is_empty(), |e| {
                                 e.bg(theme.warning.opacity(0.12))
                             })
                             .child(
-                                Checkbox::new(format!("logs-select-{}", id.offset))
-                                    .checked(selected)
-                                    .accessibility_label("选择日志")
-                                    .on_click(cx.listener(move |page, v: &bool, _, cx| {
-                                        if *v {
-                                            page.live.selected.insert(id);
-                                        } else {
-                                            page.live.selected.remove(&id);
-                                        }
-                                        page.update_copy(cx);
-                                        cx.notify();
-                                    })),
+                                h_flex().h(summary_h).flex_shrink_0().items_center().child(
+                                    Checkbox::new(format!("logs-select-{}", id.offset))
+                                        .checked(selected)
+                                        .accessibility_label("选择日志")
+                                        .on_click(cx.listener(move |page, v: &bool, _, cx| {
+                                            if *v {
+                                                page.live.selected.insert(id);
+                                            } else {
+                                                page.live.selected.remove(&id);
+                                            }
+                                            page.update_copy(cx);
+                                            cx.notify();
+                                        })),
+                                ),
                             )
-                            .when_some(request_id(&line.detail), |r, id| {
-                                r.child(request_link(id, cx))
-                            })
+                            .child(link_slot)
                             .child(div().flex_1().min_w_0().child(item))
                             .into_any_element(),
                     );
@@ -1321,37 +1332,41 @@ impl LogsPage {
                     .when(stacked, |d| d.h(px(248.)).flex_shrink_0())
                     .min_h_0()
                     .w_full()
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(crate::app::theme::panel_border(cx))
+                    .bg(crate::app::theme::panel_surface(cx))
+                    .px_2()
                     .child(list)
                     .child(crate::app::components::scroll_rail(
                         "logs-live-rail",
                         &self.live.scroll,
-                    ))
-                    .when(!self.live.follow && self.live.new_count > 0, |this| {
-                        this.child(
-                            div()
-                                .id("logs-live-follow")
-                                .test_support()
-                                .aria_label("有新日志")
-                                .absolute()
-                                .bottom_4()
-                                .left_0()
-                                .right_0()
-                                .flex()
-                                .justify_center()
-                                .child(control(
-                                    "logs-live-follow".to_string(),
-                                    "有新日志".to_string(),
-                                    Button::new("logs-live-follow-button")
-                                        .label(format!("有新日志（{}）", self.live.new_count))
-                                        .primary()
-                                        .accessibility_label("有新日志")
-                                        .on_click(cx.listener(|this, _, _, cx| {
-                                            this.follow_latest(cx);
-                                        })),
-                                )),
-                        )
-                    }),
+                    )),
             )
+            .when(!self.live.follow && self.live.new_count > 0, |this| {
+                this.child(
+                    h_flex()
+                        .id("logs-live-follow")
+                        .test_support()
+                        .aria_label("有新日志")
+                        .w_full()
+                        .flex_shrink_0()
+                        .pt_1()
+                        .justify_center()
+                        .child(control(
+                            "logs-live-follow".to_string(),
+                            "有新日志".to_string(),
+                            Button::new("logs-live-follow-button")
+                                .compact()
+                                .label(format!("有新日志（{}）", self.live.new_count))
+                                .primary()
+                                .accessibility_label("有新日志")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.follow_latest(cx);
+                                })),
+                        )),
+                )
+            })
             .into_any_element()
     }
 
@@ -1386,6 +1401,8 @@ impl LogsPage {
         let mono = theme.mono_font_family.clone();
         let expanded = self.expanded_history.clone();
 
+        let layout = log_list::RowLayout::new(stacked, cx);
+        let summary_h = px(layout.summary_height());
         let mut row_elements = Vec::new();
         for row in &rows {
             let key = row.key.clone();
@@ -1393,18 +1410,35 @@ impl LogsPage {
             let click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
                 this.toggle_history_row(key.clone(), cx);
             });
-            if let Some(id) = request_id(&row.detail).or_else(|| request_id(&row.text)) {
-                row_elements.push(request_link(id, cx));
-            }
-            row_elements.push(log_list::render_history_row(
-                log_list::RowLayout::new(stacked, cx),
+            let link_slot = h_flex()
+                .w(px(28.))
+                .h(summary_h)
+                .flex_shrink_0()
+                .items_center()
+                .justify_center()
+                .when_some(
+                    request_id(&row.detail).or_else(|| request_id(&row.text)),
+                    |slot, id| slot.child(request_link(id, cx)),
+                );
+            let item = log_list::render_history_row(
+                layout,
                 row,
                 now,
                 expanded_row,
                 mono.clone(),
                 &theme,
                 click,
-            ));
+            );
+            row_elements.push(
+                h_flex()
+                    .w_full()
+                    .min_w_0()
+                    .items_start()
+                    .gap_1()
+                    .child(link_slot)
+                    .child(div().flex_1().min_w_0().child(item))
+                    .into_any_element(),
+            );
         }
 
         v_flex()
@@ -1467,6 +1501,11 @@ impl LogsPage {
                     .min_w_0()
                     .when(!stacked, |d| d.flex_1())
                     .when(stacked, |d| d.h(px(248.)).flex_shrink_0())
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(crate::app::theme::panel_border(cx))
+                    .bg(crate::app::theme::panel_surface(cx))
+                    .px_2()
                     .child(
                         div()
                             .id("logs-history-scroll")
@@ -1663,6 +1702,11 @@ impl LogsPage {
                     .min_w_0()
                     .when(!stacked, |d| d.flex_1())
                     .when(stacked, |d| d.h(px(248.)).flex_shrink_0())
+                    .rounded_lg()
+                    .border_1()
+                    .border_color(crate::app::theme::panel_border(cx))
+                    .bg(crate::app::theme::panel_surface(cx))
+                    .px_2()
                     .child(
                         div()
                             .id("logs-rounds-scroll")

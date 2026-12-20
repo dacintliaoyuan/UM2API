@@ -818,9 +818,10 @@ impl LoginPage for RealPage {
         let target = prepared["target"]
             .as_str()
             .ok_or_else(|| "login field is missing, ambiguous or not editable".to_string())?;
+        let is_protected = prepared["protected"] == Value::Bool(true);
         let inserted = (|| {
             #[cfg(windows)]
-            if prepared["protected"] == Value::Bool(true) {
+            if is_protected {
                 // Edge commits protected autofill on trusted input. DOM
                 // select() before that can select an empty value, causing
                 // insertText to append to the newly committed credential.
@@ -834,21 +835,57 @@ impl LoginPage for RealPage {
                     json!({"type": "keyUp", "key": "a", "code": "KeyA",
                            "windowsVirtualKeyCode": 65, "modifiers": 2}),
                 )?;
-                // Edge can commit the suggestion and move the caret on key-up.
-                // Select again after it settles, without emitting another input.
-                let focused = format!(
+                // Edge can commit the suggestion asynchronously after key-up or
+                // move the caret to the end. Poll briefly while still protected
+                // so we select the committed text without emitting extra input.
+                let probe_protected = format!(
                     r#"(() => {{
                         const el = document.activeElement;
                         if (el?.getAttribute('data-um-login-fill-target') !== {0} ||
-                            el.readOnly || el.matches(':disabled') ||
-                            el.closest('[aria-disabled="true"]')) return false;
-                        if (el.value) el.select();
-                        return el.isConnected && document.activeElement === el;
+                            !el.isConnected || el.readOnly || el.matches(':disabled') ||
+                            el.closest('[aria-disabled="true"]')) return {{state: 'lost'}};
+                        if (el.value) {{
+                            el.select();
+                            return {{state: (el.isConnected && document.activeElement === el) ? 'ready' : 'lost'}};
+                        }}
+                        if (!el.matches(':-webkit-autofill')) return {{state: 'ready'}};
+                        const r = el.getBoundingClientRect();
+                        return {{state: 'protected', x: r.left + r.width / 2, y: r.top + r.height / 2}};
                     }})()"#,
                     json!(target)
                 );
-                if self.evaluate(&focused)? != Value::Bool(true) {
-                    return Err("login field lost focus before entry".to_string());
+                for attempt in 0..16 {
+                    let probe = self.evaluate(&probe_protected)?;
+                    match probe["state"].as_str() {
+                        Some("ready") => break,
+                        Some("lost") => return Err("login field lost focus before entry".to_string()),
+                        Some("protected") => {
+                            // Some Chromium autofill previews unlock on a pointer gesture
+                            // rather than Ctrl+A. Try one trusted click midway without typing.
+                            if attempt == 8 {
+                                if let (Some(x), Some(y)) =
+                                    (probe["x"].as_f64(), probe["y"].as_f64())
+                                {
+                                    if !sso_field || super::trusted_umpass_credential_origin(&self.url()) {
+                                        let _ = self.call(
+                                            "Input.dispatchMouseEvent",
+                                            json!({"type": "mousePressed", "x": x, "y": y,
+                                                   "button": "left", "clickCount": 1}),
+                                        );
+                                        let _ = self.call(
+                                            "Input.dispatchMouseEvent",
+                                            json!({"type": "mouseReleased", "x": x, "y": y,
+                                                   "button": "left", "clickCount": 1}),
+                                        );
+                                    }
+                                }
+                            }
+                            if attempt + 1 < 16 {
+                                std::thread::sleep(Duration::from_millis(25));
+                            }
+                        }
+                        _ => return Err("login field lost focus before entry".to_string()),
+                    }
                 }
             }
             // Focus handlers and protected autofill can navigate or replace the control.
@@ -862,7 +899,38 @@ impl LoginPage for RealPage {
             {
                 return Err("credential target changed before entry".into());
             }
-            self.call("Input.insertText", json!({"text": value}))
+            self.call("Input.insertText", json!({"text": value}))?;
+            #[cfg(windows)]
+            if is_protected {
+                // If Edge only unlocked protected autofill during insertText, the
+                // browser may have concatenated the saved text with `value`. On the
+                // exact same still-marked target, select all and replace once.
+                let recovery_check = format!(
+                    r#"(() => {{
+                        const root = document.documentElement;
+                        if (root?.getAttribute('data-um-login-fill') !== {0}) return 'aborted';
+                        const el = document.activeElement;
+                        if (!el || el.getAttribute('data-um-login-fill-target') !== {0} ||
+                            !el.isConnected || el.readOnly || el.matches(':disabled') ||
+                            el.closest('[aria-disabled="true"]')) return 'aborted';
+                        if (el.value === {1}) return 'matched';
+                        if (el.value.length > 0) {{
+                            el.select();
+                            if (el.isConnected && document.activeElement === el) return 'retry';
+                        }}
+                        return 'mismatch';
+                    }})()"#,
+                    json!(target),
+                    json!(value)
+                );
+                if self.evaluate(&recovery_check)? == Value::String("retry".to_string()) {
+                    if sso_field && !super::trusted_umpass_credential_origin(&self.url()) {
+                        return Err("unexpected credential origin".into());
+                    }
+                    self.call("Input.insertText", json!({"text": value}))?;
+                }
+            }
+            Ok(())
         })();
         let settled = self.evaluate(&fill_settle_expression(
             selectors,

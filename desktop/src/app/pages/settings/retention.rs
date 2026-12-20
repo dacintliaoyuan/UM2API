@@ -614,8 +614,8 @@ impl SettingsPage {
                 .py_2()
                 .rounded_lg()
                 .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().secondary)
+                .border_color(crate::app::theme::panel_border(cx))
+                .bg(crate::app::theme::panel_surface(cx))
                 .child(
                     h_flex()
                         .gap_3()

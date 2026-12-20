@@ -210,7 +210,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         });
     }
 
-    let window_background = theme::window_background(loaded_config.settings.reduce_transparency);
+    let window_background = theme::window_background(loaded_config.settings.look.material);
     let services = Arc::clone(&services);
 
     gpui_kit::application()

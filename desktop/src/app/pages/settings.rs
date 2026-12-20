@@ -38,7 +38,7 @@ use gpui_kit::{
 use crate::access_info::{self, AccessInfoReader, AccessInfoView, HttpAccessInfoReader};
 use crate::account::{self, AuthAdmin, AuthRead, HttpAuthAdmin, LoadOutcome};
 use crate::app::components::{
-    access_modal::{AccessModal, ConnectivityProbe, HttpConnectivityProbe},
+    access_modal::{ConnectivityProbe, HttpConnectivityProbe, LocalProbeState},
     copy_button::CopyButton,
     export_button, export_job, icon_button, info_button,
     page_header::PageHeader,
@@ -329,8 +329,9 @@ pub struct SettingsPage {
     port_progress_text: Option<String>,
     port_status: Option<(String, Tone)>,
     port_audit_rows: Option<Vec<PortAuditRow>>,
-    access_modal_open: bool,
     port_audit_open: bool,
+    probe_state: LocalProbeState,
+    probe_seq: u64,
     launch_enabled: Option<bool>,
     launch_status: Option<(String, Tone)>,
     preference_status: Option<(String, Tone)>,
@@ -340,7 +341,6 @@ pub struct SettingsPage {
     port_input_state: Option<Entity<InputState>>,
     export_dir_input: Option<Entity<InputState>>,
     subscriptions: Vec<Subscription>,
-    access_modal: Entity<AccessModal>,
 }
 
 impl EventEmitter<SettingsEvent> for SettingsPage {}
@@ -358,10 +358,6 @@ impl SettingsPage {
     ) -> Self {
         let saved = account::load_from(&account::credentials_path(&services.paths.app_data));
         let port = services.port.load(Ordering::SeqCst);
-        let access_modal = cx.new(|cx| {
-            AccessModal::new(cx, services.clone(), Arc::clone(&sources.connectivity))
-                .with_inline(true)
-        });
         Self {
             services,
             sources,
@@ -395,8 +391,9 @@ impl SettingsPage {
             port_progress_text: None,
             port_status: None,
             port_audit_rows: None,
-            access_modal_open: false,
             port_audit_open: false,
+            probe_state: LocalProbeState::Idle,
+            probe_seq: 0,
             launch_enabled: None,
             launch_status: None,
             preference_status: None,
@@ -406,7 +403,6 @@ impl SettingsPage {
             port_input_state: None,
             export_dir_input: None,
             subscriptions: Vec::new(),
-            access_modal,
         }
     }
 
@@ -1171,14 +1167,36 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn open_access_modal(&mut self, cx: &mut Context<Self>) {
-        self.access_modal.update(cx, |modal, cx| modal.refresh(cx));
-        self.access_modal_open = true;
+    fn run_connectivity_probe(&mut self, cx: &mut Context<Self>) {
+        if self.probe_state.is_running() {
+            return;
+        }
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        let seq = self.probe_seq;
+        self.probe_state = LocalProbeState::Running;
+        let probe = Arc::clone(&self.sources.connectivity);
+        let base = self.services.base_url();
+        cx.spawn(async move |this, cx| {
+            let result = cx.background_spawn(async move { probe.check(&base) }).await;
+            this.update(cx, |page, cx| {
+                if page.probe_seq != seq {
+                    return;
+                }
+                page.probe_state = match result {
+                    Ok(report) => LocalProbeState::Done(report),
+                    Err(reason) => LocalProbeState::Failed(reason),
+                };
+                cx.notify();
+            })
+            .ok();
+        })
+        .detach();
         cx.notify();
     }
 
-    fn close_access_modal(&mut self, cx: &mut Context<Self>) {
-        self.access_modal_open = false;
+    fn dismiss_connectivity_probe(&mut self, cx: &mut Context<Self>) {
+        self.probe_seq = self.probe_seq.wrapping_add(1);
+        self.probe_state = LocalProbeState::Idle;
         cx.notify();
     }
 
@@ -1624,13 +1642,51 @@ impl SettingsPage {
                     )
                     .child(self.copy_address.clone())
                     .child(
-                        Button::new("settings-access-config")
+                        Button::new("settings-connectivity-probe")
                             .compact()
-                            .label("接入配置")
-                            .on_click(cx.listener(|this, _, _, cx| this.open_access_modal(cx))),
+                            .disabled(self.probe_state.is_running())
+                            .label(if self.probe_state.is_running() {
+                                "自测中…"
+                            } else {
+                                "连通自测"
+                            })
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.run_connectivity_probe(cx)),
+                            ),
                     ),
                 cx,
             ))
+            .when(!self.probe_state.is_idle(), |this| {
+                let text = self.probe_state.text();
+                let tone = self.probe_state.tone();
+                this.child(
+                    h_flex()
+                        .id("settings-connectivity-status")
+                        .test_support()
+                        .aria_label(text.clone())
+                        .px_2()
+                        .items_center()
+                        .justify_between()
+                        .gap_2()
+                        .child(
+                            div()
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .text_color(theme::tone_color(tone, cx.theme()))
+                                .child(text),
+                        )
+                        .child(
+                            crate::app::components::icon_button(
+                                "settings-connectivity-close",
+                                IconName::Close,
+                                "关闭连通自测结果",
+                            )
+                            .on_click(
+                                cx.listener(|this, _, _, cx| this.dismiss_connectivity_probe(cx)),
+                            ),
+                        ),
+                )
+            })
             .when_some(access_status, |this, (status, tone)| {
                 this.child(
                     div()
@@ -1816,7 +1872,6 @@ impl SettingsPage {
     fn appearance_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let config = self.services.config_snapshot();
         let sidebar = config.settings.sidebar;
-        let reduce = config.settings.reduce_transparency;
 
         v_flex()
             .id("settings-appearance-card")
@@ -1825,30 +1880,6 @@ impl SettingsPage {
             .w_full()
             .gap(px(6.))
             .child(self.color_settings(&config, cx))
-            .child(setting_row_card(
-                "settings-transparency-row",
-                IconName::Eye,
-                "降低透明",
-                "用纯色背景提高文字对比度。",
-                h_flex()
-                    .gap_1()
-                    .child(info_button(
-                        "settings-transparency-info",
-                        "降低透明说明",
-                        "使用不透明背景。关闭后恢复所选材质。",
-                    ))
-                    .child(
-                        Switch::new("settings-reduce-transparency")
-                            .accessibility_label("降低透明")
-                            .checked(reduce)
-                            .on_change(cx.listener(|this, enabled, window, cx| {
-                                this.update_look("透明度已更新", window, cx, |cfg| {
-                                    cfg.settings.reduce_transparency = *enabled
-                                })
-                            })),
-                    ),
-                cx,
-            ))
             .child(setting_group_title("布局与缩放", cx))
             .child(choice_row(
                 "settings-sidebar",
@@ -2048,42 +2079,6 @@ impl Render for SettingsPage {
         // budget at small zoom and use the viewport, which stays put during a drag.
         let side_by_side = theme::metric(cx, 1080., 1080.).max(px(1080.));
         self.appearance.stack_colors = window.viewport_size().width < side_by_side;
-        let access_modal = self.access_modal_open.then(|| {
-            div()
-                .id("settings-access-modal-overlay")
-                .test_support()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .bg(gpui_kit::black().opacity(0.28))
-                .child(
-                    div()
-                        .id("settings-access-modal-card")
-                        .relative()
-                        .w_full()
-                        .max_w(px(720.))
-                        .max_h(relative(0.92))
-                        .overflow_y_scroll()
-                        .rounded_lg()
-                        .bg(cx.theme().background)
-                        .p_4()
-                        .child(div().text_lg().font_semibold().child("客户端接入配置"))
-                        .child(self.access_modal.clone())
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("settings-access-modal-close")
-                                    .compact()
-                                    .label("关闭")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.close_access_modal(cx)),
-                                    ),
-                            ),
-                        ),
-                )
-        });
         let port_audit = self.port_audit_open.then(|| {
             let rows = self.port_audit_rows.clone().unwrap_or_default();
             div()
@@ -2162,7 +2157,6 @@ impl Render for SettingsPage {
                         .child(message.clone()),
                 )
             })
-            .when_some(access_modal, |this, modal| this.child(modal))
             .when_some(port_audit, |this, modal| this.child(modal))
     }
 }
@@ -2252,7 +2246,7 @@ fn setting_card(
         })
         .rounded_lg()
         .border_1()
-        .border_color(cx.theme().border)
+        .border_color(theme::panel_border(cx))
         .bg(theme::panel_surface(cx))
         .px_4()
         .py_3()

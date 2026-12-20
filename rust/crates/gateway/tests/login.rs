@@ -54,6 +54,7 @@ struct FakePage {
     reveals: AtomicUsize,
     close_timeout: AtomicBool,
     fail_fill_at: AtomicUsize,
+    fill_error: Mutex<Option<String>>,
     filled_values: Mutex<Vec<String>>,
     account_prefilled: AtomicBool,
     account_value: Mutex<Option<String>>,
@@ -100,6 +101,7 @@ impl FakePage {
             reveals: AtomicUsize::new(0),
             close_timeout: AtomicBool::new(false),
             fail_fill_at: AtomicUsize::new(0),
+            fill_error: Mutex::new(None),
             filled_values: Mutex::new(Vec::new()),
             account_prefilled: AtomicBool::new(false),
             account_value: Mutex::new(None),
@@ -398,6 +400,9 @@ impl LoginPage for FakePage {
     fn fill(&self, selectors: &[&str], value: &str) -> Result<(), String> {
         let attempt = self.fill_calls.fetch_add(1, Ordering::SeqCst) + 1;
         if attempt == self.fail_fill_at.load(Ordering::SeqCst) {
+            if let Some(custom) = self.fill_error.lock().unwrap().clone() {
+                return Err(custom);
+            }
             return Err(format!("fixture failed to fill {value}"));
         }
         if selectors.contains(&"input[name=\"Password\"]") {
@@ -5253,4 +5258,70 @@ fn restored_login_keeps_verified_upstream_status_even_if_concurrent_probe_reject
         .expect("completed record");
     assert_eq!(completed.outcome.as_deref(), Some("restored"), "{completed:?}");
     assert_eq!(completed.upstream_status, Some(200), "{completed:?}");
+}
+
+#[test]
+fn automatic_fill_failure_records_sanitized_stage_and_schedules_bounded_retry() {
+    let temp = TempDir::new("um-rust-auto-fill-retry-");
+    let page = FakePage::new("http://127.0.0.1:9", None);
+    page.autofill_protected.store(true, Ordering::SeqCst);
+    page.submit_visible.store(true, Ordering::SeqCst);
+    page.fail_fill_at.store(1, Ordering::SeqCst);
+    *page.fill_error.lock().unwrap() =
+        Some("login field did not retain the inserted value".to_string());
+    *page.click_steps.lock().unwrap() = vec![(trusted_umpass_url().to_string(), None)];
+    let (service, factory) = login_service_with(
+        &temp,
+        page.clone(),
+        ScriptedProbe::valid(),
+        Arc::new(FakeSink::default()),
+        |config| {
+            config.desktop_instance = true;
+            config.um_account = "fixture-private-account".into();
+            config.um_password = "fixture-private-password".into();
+            config.recovery_retry_interval = Duration::from_millis(80);
+            config.recovery_retry_max_per_day = 2;
+        },
+    );
+    let first = service.reauthenticate_for(
+        Instant::now() + Duration::from_secs(2),
+        ReauthTrigger::AuthWatch,
+    );
+    assert_eq!(
+        first,
+        ReauthProviderResult::Failed {
+            reason: "manual_takeover_required:umpass_prefill_missing".to_string()
+        }
+    );
+    let status = service.status();
+    assert_eq!(status["state"], json!("failed"));
+    assert_eq!(status["recovery"]["retry_scheduled"], json!(true), "{status}");
+    assert_eq!(status["recovery"]["retry_count"], json!(1), "{status}");
+    let path = temp.path().join("login-history.jsonl");
+    let records = read_records(&path).unwrap();
+    assert_eq!(
+        records[0].detail.as_deref(),
+        Some("umpass_form account:protected_autofill password:protected_autofill fallback:account_fill_failed stage:value_mismatch")
+    );
+    // Wait for cooldown and confirm the second automatic round self-heals cleanly.
+    thread::sleep(Duration::from_millis(120));
+    page.closed.store(false, Ordering::SeqCst);
+    page.autofill_protected.store(false, Ordering::SeqCst);
+    page.account_prefilled.store(true, Ordering::SeqCst);
+    page.password_prefilled.store(true, Ordering::SeqCst);
+    page.fail_fill_at.store(0, Ordering::SeqCst);
+    *page.url.lock().unwrap() = "http://127.0.0.1:9".to_string();
+    *page.click_steps.lock().unwrap() = vec![
+        (trusted_umpass_url().to_string(), None),
+        ("http://127.0.0.1:9".to_string(), Some("recovered-token".to_string())),
+    ];
+    let second = service.reauthenticate_for(
+        Instant::now() + Duration::from_secs(2),
+        ReauthTrigger::AuthWatch,
+    );
+    assert_eq!(second, ReauthProviderResult::Restored);
+    let recovered = wait_for(&service, |status| status["state"] == json!("valid"));
+    assert_eq!(recovered["recovery"]["round"], json!(2));
+    assert_eq!(recovered["recovery"]["retry_scheduled"], json!(false));
+    assert_eq!(factory.requests().len(), 2);
 }

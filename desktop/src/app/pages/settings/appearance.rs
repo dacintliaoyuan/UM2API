@@ -25,7 +25,6 @@ fn changed_fields(cfg: &DesktopConfig) -> Vec<&'static str> {
             a.accent != b.accent || a.look.accent_rgb != b.look.accent_rgb,
         ),
         ("背景材质", a.look.material != b.look.material),
-        ("降低透明度", a.reduce_transparency != b.reduce_transparency),
     ]
     .into_iter()
     .filter_map(|(field, changed)| changed.then_some(field))
@@ -438,7 +437,6 @@ impl SettingsPage {
                             let d = DesktopConfig::default();
                             cfg.theme = d.theme;
                             cfg.settings.accent = d.settings.accent;
-                            cfg.settings.reduce_transparency = d.settings.reduce_transparency;
                             cfg.settings.look = Look::default();
                         });
                     })),

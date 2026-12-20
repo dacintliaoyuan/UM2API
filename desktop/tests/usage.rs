@@ -3090,3 +3090,84 @@ fn usage_export_refuses_partial_buckets_instead_of_reporting_complete() {
     assert!(error.contains("不完整"), "{error}");
     assert!(!out.exists());
 }
+
+#[test]
+fn zero_consumption_rejections_do_not_degrade_daily_totals_to_lower_bound() {
+    let tmp = common::TempDir::new("usage-zero-consumption-rejection");
+    let ledger = tmp.path().join("usage.jsonl");
+    let now = time("2026-12-20T10:00:00+08:00");
+
+    let mut ok = row("2026-12-20T03:00:00+08:00", "ok", 2_272_141, 45_404);
+    ok["cached_input_tokens"] = json!(2_087_168);
+    ok["cache_report_status"] = json!("reported");
+    ok["usage_source"] = json!("upstream");
+
+    let mut rejected_503 = row("2026-12-20T04:00:00+08:00", "HTTP503", 0, 0);
+    rejected_503["cached_input_tokens"] = json!(0);
+    rejected_503["cache_report_status"] = json!("unreported");
+    rejected_503["usage_source"] = json!("none");
+
+    let mut rejected_limit = row("2026-12-20T04:05:00+08:00", "concurrency_limit", 0, 0);
+    rejected_limit["cached_input_tokens"] = json!(0);
+    rejected_limit["cache_report_status"] = json!("unreported");
+    rejected_limit["usage_source"] = json!("none");
+
+    write_rows(&ledger, &[ok.clone(), rejected_503.clone(), rejected_limit]);
+    let page = read_requests(&ledger, Range::Today, None, 0, "", None, now);
+    let usage = read_usage(&ledger, Range::Today, now);
+    assert_eq!(page.summary.request_total, "3");
+    assert_eq!(page.summary.token_input, "227.21 万");
+    assert_eq!(page.summary.token_output, "4.54 万");
+    assert_eq!(page.summary.cached, "208.72 万");
+    assert_eq!(page.summary.cache_hit_rate, "91.9%");
+    assert!(!usage.token_total.contains('≥'), "{}", usage.token_total);
+    assert!(
+        !page.summary.token_input.contains('≥'),
+        "{}",
+        page.summary.token_input
+    );
+    assert!(
+        !page.summary.token_output.contains('≥'),
+        "{}",
+        page.summary.token_output
+    );
+    assert!(
+        !page.summary.cached.contains('≥'),
+        "{}",
+        page.summary.cached
+    );
+    assert!(
+        !page.summary.cache_hit_rate.contains('约'),
+        "{}",
+        page.summary.cache_hit_rate
+    );
+
+    // 真正可能已消耗但上游未回报（如 HTTP504 / client_disconnected / ok 且 usage_source=none）仍必须保持 ≥ 下界。
+    let mut timeout_504 = row("2026-12-20T05:00:00+08:00", "HTTP504", 0, 0);
+    timeout_504["cached_input_tokens"] = json!(0);
+    timeout_504["cache_report_status"] = json!("unreported");
+    timeout_504["usage_source"] = json!("none");
+
+    write_rows(&ledger, &[ok, rejected_503, timeout_504]);
+    let lower_bound = read_requests(&ledger, Range::Today, None, 0, "", None, now);
+    assert!(
+        lower_bound.summary.token_input.starts_with('≥'),
+        "{}",
+        lower_bound.summary.token_input
+    );
+    assert!(
+        lower_bound.summary.token_output.starts_with('≥'),
+        "{}",
+        lower_bound.summary.token_output
+    );
+    assert!(
+        lower_bound.summary.cached.starts_with('≥'),
+        "{}",
+        lower_bound.summary.cached
+    );
+    assert!(
+        lower_bound.summary.cache_hit_rate.starts_with("约"),
+        "{}",
+        lower_bound.summary.cache_hit_rate
+    );
+}

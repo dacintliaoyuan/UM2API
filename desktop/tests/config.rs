@@ -25,7 +25,6 @@ fn assert_default_settings(settings: &Settings) {
     assert_eq!(settings.log_keyword, "");
     assert_eq!(settings.sidebar, SidebarMode::Expanded);
     assert_eq!(settings.reduced_motion, MotionPreference::System);
-    assert!(!settings.reduce_transparency);
     assert_eq!(settings.accent, AccentMode::Unified);
     assert_eq!(settings.look, Look::default());
     assert_eq!(settings.look.dark, DarkStyle::Gray);
@@ -53,7 +52,6 @@ fn non_default_settings() -> Settings {
         log_keyword: "timeout".to_string(),
         sidebar: SidebarMode::IconsOnly,
         reduced_motion: MotionPreference::Reduced,
-        reduce_transparency: true,
         accent: AccentMode::System,
         look: Look {
             dark: DarkStyle::Black,
@@ -498,7 +496,7 @@ fn saving_writes_every_setting_to_desktop_json() {
     assert_eq!(body["log_keyword"], "timeout", "{text}");
     assert_eq!(body["sidebar"], "icons", "{text}");
     assert_eq!(body["reduced_motion"], "reduced", "{text}");
-    assert_eq!(body["reduce_transparency"], true, "{text}");
+    assert!(body.get("reduce_transparency").is_none(), "{text}");
     assert_eq!(body["accent"], "system", "{text}");
     assert_eq!(body["look"]["dark"], "black", "{text}");
     assert_eq!(body["look"]["material"], "acrylic", "{text}");
@@ -576,7 +574,6 @@ fn invalid_setting_values_fall_back_with_reasons() {
             "log_keyword":false,
             "sidebar":"hidden",
             "reduced_motion":"always",
-            "reduce_transparency":"yes",
             "accent":"sepia",
             "launch_at_login":"yes",
             "export_dir":42,
@@ -596,7 +593,6 @@ fn invalid_setting_values_fall_back_with_reasons() {
         "log_keyword",
         "sidebar",
         "reduced_motion",
-        "reduce_transparency",
         "accent",
         "launch_at_login",
         "export_dir",

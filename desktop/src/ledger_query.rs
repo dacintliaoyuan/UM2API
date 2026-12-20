@@ -264,6 +264,11 @@ impl ReadingAccumulator {
         } else {
             event.output_tokens
         };
+        if is_zero_consumption_rejection(event) {
+            self.count += 1;
+            self.value_count += 1;
+            return;
+        }
         if event.usage_source.as_deref() == Some("none") {
             self.count += 1;
             self.has_gap_or_at_least = true;
@@ -310,6 +315,11 @@ impl ReadingAccumulator {
 
     /// Fast inline path for summing `total_reading(event)` = input + output.
     fn push_total_tokens(&mut self, event: &Event) {
+        if is_zero_consumption_rejection(event) {
+            self.count += 1;
+            self.value_count += 1;
+            return;
+        }
         // Note: `total_reading(event)` is `sum_readings(&[input, output])`.
         // Fast path: common upstream-exact row with both sides present.
         if !event.estimated
@@ -353,6 +363,13 @@ impl ReadingAccumulator {
                 }
             },
             Some("unreported") => {
+                if is_zero_consumption_rejection(event) {
+                    // 网关本地拒接或未调通上游的 0 消耗请求不会产生上游缓存报告，
+                    // 不应拖累其余成功请求的缓存读数为下界（若全为这类请求仍按未报告处理）。
+                    self.count += 1;
+                    self.has_unreported = true;
+                    return;
+                }
                 self.count += 1;
                 self.has_gap_or_at_least = true;
                 self.has_unreported = true;
@@ -1742,12 +1759,48 @@ fn result_kind_of(event: &Event) -> &'static str {
     "unknown"
 }
 
+/// Requests rejected locally or before upstream inference (e.g. auth HTTP 503,
+/// concurrency limits, bad requests) never consume upstream tokens and should
+/// not degrade the window's exact token/cache totals into `≥` lower bounds.
+fn is_zero_consumption_rejection(event: &Event) -> bool {
+    if event.usage_source.as_deref() != Some("none") {
+        return false;
+    }
+    if event.input_tokens.unwrap_or(0) != 0 || event.output_tokens.unwrap_or(0) != 0 {
+        return false;
+    }
+    let Some(status) = event.status.as_ref().and_then(Value::as_str) else {
+        return false;
+    };
+    let lower = status.trim().to_ascii_lowercase();
+    matches!(
+        lower.as_str(),
+        "http400"
+            | "http401"
+            | "http403"
+            | "http404"
+            | "http405"
+            | "http409"
+            | "http413"
+            | "http415"
+            | "http422"
+            | "http429"
+            | "http502"
+            | "http503"
+            | "reauthentication_required"
+            | "concurrency_limit"
+    )
+}
+
 fn token_reading(event: &Event, side: &str) -> Reading {
     let value = if side == "input" {
         event.input_tokens
     } else {
         event.output_tokens
     };
+    if is_zero_consumption_rejection(event) {
+        return Reading::exact_int(0);
+    }
     if event.usage_source.as_deref() == Some("none") {
         return Reading::unknown(&format!("上游没有报告 {side} Token（写端记为 0 表示未知）"));
     }
@@ -2007,12 +2060,20 @@ fn cache_hit_rate_reading(events: &[&Event]) -> Reading {
         return Reading::missing("所选时间没有请求");
     }
     let mut reported_count = 0usize;
+    let mut eligible_count = 0usize;
     let mut unreported_any = false;
     let mut cached = 0i64;
     let mut missing_cache = 0usize;
     let mut input_sum = 0i64;
     let mut any_missing_input = false;
     for event in events {
+        if event.cache_report_status.as_deref() == Some("unreported")
+            && is_zero_consumption_rejection(event)
+        {
+            unreported_any = true;
+            continue;
+        }
+        eligible_count += 1;
         match event.cache_report_status.as_deref() {
             Some("reported") => {
                 reported_count += 1;
@@ -2046,22 +2107,22 @@ fn cache_hit_rate_reading(events: &[&Event]) -> Reading {
         let mut reasons = vec![format!(
             "{missing_cache} 个报告缓存的请求缺少缓存字段，命中率按下界计算"
         )];
-        if reported_count != events.len() {
+        if reported_count != eligible_count {
             reasons.push(format!(
                 "{} 个请求未报告缓存",
-                events.len() - reported_count
+                eligible_count - reported_count
             ));
         }
         return Reading::at_least_float(rate, &reasons.join("；"));
     }
-    if reported_count == events.len() {
+    if reported_count == eligible_count {
         Reading::exact_float(rate)
     } else {
         Reading::estimate_float(
             rate,
             &format!(
                 "按 {reported_count} 个报告缓存的请求计算；{} 个请求未报告缓存",
-                events.len() - reported_count
+                eligible_count - reported_count
             ),
         )
     }

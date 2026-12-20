@@ -200,6 +200,22 @@ fn format_axis_num(n: i64) -> String {
     }
 }
 
+fn x_tick_indices(bucket_count: usize, ticks: usize) -> Vec<usize> {
+    if bucket_count == 24 {
+        return match ticks {
+            7 => vec![0, 4, 8, 12, 16, 20, 23],
+            5 => vec![0, 6, 12, 18, 23],
+            3 => vec![0, 12, 23],
+            _ => (0..ticks)
+                .map(|tick| (tick * (bucket_count - 1) + (ticks - 1) / 2) / (ticks - 1).max(1))
+                .collect(),
+        };
+    }
+    (0..ticks)
+        .map(|tick| (tick * (bucket_count - 1) + (ticks - 1) / 2) / (ticks - 1).max(1))
+        .collect()
+}
+
 type HoverHandler = Arc<dyn Fn(&(usize, bool), &mut Window, &mut App) + 'static>;
 type SelectHandler = Arc<dyn Fn(&usize, &mut Window, &mut App) + 'static>;
 type KeyHandler = Arc<dyn Fn(&KeyDownEvent, &mut Window, &mut App) + 'static>;
@@ -315,7 +331,7 @@ impl RenderOnce for UsageChart {
         let focus = self.focus.clone();
         let focus_click = focus.clone();
 
-        let axis_width = crate::app::theme::metric(cx, 48., 48.);
+        let axis_width = crate::app::theme::metric(cx, 58., 56.);
         let mut ticks = vec![String::from("0")];
         if max > 1 {
             ticks.push(format_axis_num(max / 2));
@@ -338,7 +354,12 @@ impl RenderOnce for UsageChart {
             .font_family(mono.clone())
             .text_xs()
             .text_color(muted.opacity(0.8))
-            .children(ticks.into_iter().rev());
+            .children(
+                ticks
+                    .into_iter()
+                    .rev()
+                    .map(|tick| div().whitespace_nowrap().child(tick)),
+            );
 
         // Labels need their own width. Hourly buckets are often narrower than "00:00".
         // Keep the exact date in the readout when only month and day fit on the axis.
@@ -349,13 +370,14 @@ impl RenderOnce for UsageChart {
                 i as f32 / (bucket_count - 1) as f32
             }
         };
-        let ticks = bucket_count.min(if window.viewport_size().width >= axis_width * 21. {
+        let ticks = bucket_count.min(if window.viewport_size().width >= axis_width * 18. {
             7
-        } else if window.viewport_size().width >= axis_width * 14. {
+        } else if window.viewport_size().width >= axis_width * 12. {
             5
         } else {
             3
         });
+        let tick_indices = x_tick_indices(bucket_count, ticks);
         let mut labels = div()
             .relative()
             .flex_1()
@@ -363,8 +385,7 @@ impl RenderOnce for UsageChart {
             .font_family(mono.clone())
             .text_xs()
             .text_color(muted);
-        for tick in 0..ticks {
-            let index = (tick * (bucket_count - 1) + (ticks - 1) / 2) / (ticks - 1).max(1);
+        for (tick, index) in tick_indices.into_iter().enumerate() {
             let label = &self.buckets[index].label;
             let short = if label.len() == 10 && label.as_bytes()[4] == b'-' {
                 label.get(5..).unwrap_or(label)
@@ -424,10 +445,19 @@ impl RenderOnce for UsageChart {
             for (key, series) in self.models.visible() {
                 let strength = emphasis[key];
                 let color = series.color(cx).opacity(1. + 0.80 * strength.min(0.));
-                // A run is made only of actual adjacent samples. Joining
-                // isolated observations would invent a continuous series.
+                // Observed past/current buckets with no events for this model are real
+                // zeroes and connect cleanly; future buckets or truly missing samples stay None.
                 let samples = (0..bucket_count)
-                    .map(|i| series.count(i))
+                    .map(|i| {
+                        if !has_sample(&self.buckets[i], self.metric) {
+                            return None;
+                        }
+                        if series.has_point(i) {
+                            series.count(i)
+                        } else {
+                            Some(0)
+                        }
+                    })
                     .collect::<Vec<_>>();
                 for (start, end) in observed_runs(&samples) {
                     if end - start > 1 {
@@ -444,6 +474,9 @@ impl RenderOnce for UsageChart {
                             continue;
                         };
                         let pinned = selected == Some(index);
+                        if value == 0 && !pinned && end - start > 1 {
+                            continue;
+                        }
                         let size = if pinned {
                             8.
                         } else if end - start == 1 {
@@ -634,8 +667,8 @@ fn y_offset(value: i64, max: i64) -> f32 {
 #[cfg(test)]
 mod tests {
     use super::{
-        adjacent_sample_index, bucket_label, line_samples, observed_runs, ChartMetric,
-        SampleDirection,
+        adjacent_sample_index, bucket_label, line_samples, observed_runs, x_tick_indices,
+        ChartMetric, SampleDirection,
     };
     use crate::usage::Bucket;
 
@@ -779,5 +812,13 @@ mod tests {
                 assert!(part.windows(2).all(|p| (p[1] - p[0]) * (b - a) >= 0.));
             }
         }
+    }
+
+    #[test]
+    fn x_tick_indices_uses_even_intervals_for_24h() {
+        assert_eq!(x_tick_indices(24, 7), vec![0, 4, 8, 12, 16, 20, 23]);
+        assert_eq!(x_tick_indices(24, 5), vec![0, 6, 12, 18, 23]);
+        assert_eq!(x_tick_indices(24, 3), vec![0, 12, 23]);
+        assert_eq!(x_tick_indices(7, 7), vec![0, 1, 2, 3, 4, 5, 6]);
     }
 }

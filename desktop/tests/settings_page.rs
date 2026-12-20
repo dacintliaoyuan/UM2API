@@ -369,6 +369,34 @@ impl ConnectivityProbe for FakeConnectivity {
     }
 }
 
+struct RecordingConnectivity {
+    urls: Mutex<Vec<String>>,
+}
+
+impl RecordingConnectivity {
+    fn new() -> Self {
+        Self {
+            urls: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn urls(&self) -> Vec<String> {
+        self.urls.lock().unwrap().clone()
+    }
+}
+
+impl ConnectivityProbe for RecordingConnectivity {
+    fn check(&self, base_url: &str) -> Result<ProbeReport, String> {
+        self.urls.lock().unwrap().push(base_url.to_string());
+        Ok(ProbeReport {
+            ok: true,
+            status: Some(200),
+            elapsed_ms: 5,
+            detail: "连接成功（HTTP 200）".to_string(),
+        })
+    }
+}
+
 fn auth_status(reason: &str, phase: Option<&str>) -> AuthStatus {
     AuthStatus {
         round: None,
@@ -3789,13 +3817,19 @@ fn the_access_config_entry_reuses_the_client_access_modal(cx: &mut TestAppContex
     click(&mut window, "settings-nav-gateway");
     render(&mut window);
 
-    click(&mut window, "settings-access-config");
-    render(&mut window);
-    assert!(visible(&mut window, "settings-access-modal-overlay"));
-    assert!(visible(&mut window, "access-modal"));
-    click(&mut window, "settings-access-modal-close");
+    click(&mut window, "settings-connectivity-probe");
+    window.cx.run_until_parked();
     render(&mut window);
     assert!(window.update(|window, _| window.try_find("settings-access-modal-overlay").is_none()));
+    assert!(window.update(|window, _| window.try_find("access-modal").is_none()));
+    let status = label(&mut window, "settings-connectivity-status").unwrap_or_default();
+    assert!(
+        status.contains("连接成功") && status.contains("HTTP 200"),
+        "{status}"
+    );
+    click(&mut window, "settings-connectivity-close");
+    render(&mut window);
+    assert!(window.update(|window, _| window.try_find("settings-connectivity-status").is_none()));
 }
 
 #[test]
@@ -3827,31 +3861,27 @@ fn the_inline_access_modal_follows_a_switched_port(cx: &mut TestAppContext) {
             switch_services.publish_gateway_status(running_status(&switch_services, free));
         }),
     );
-    let (mut window, _page) = open_page(
-        cx,
-        services.clone(),
-        sources(
-            Arc::new(FakeAuth::new(Ok(plain_status()), Ok(valid_report()))),
-            Arc::new(EchoAccess),
-            switch,
-            Arc::new(FakePortProbe {
-                occupied: HashSet::new(),
-            }),
-            Arc::new(FakeLoginLaunch::new(false)),
-        ),
+    let probe = Arc::new(RecordingConnectivity::new());
+    let mut page_sources = sources(
+        Arc::new(FakeAuth::new(Ok(plain_status()), Ok(valid_report()))),
+        Arc::new(EchoAccess),
+        switch,
+        Arc::new(FakePortProbe {
+            occupied: HashSet::new(),
+        }),
+        Arc::new(FakeLoginLaunch::new(false)),
     );
+    page_sources.connectivity = probe.clone();
+    let (mut window, _page) = open_page(cx, services.clone(), page_sources);
     render(&mut window);
     click(&mut window, "settings-nav-gateway");
     render(&mut window);
 
-    click(&mut window, "settings-access-config");
+    click(&mut window, "settings-connectivity-probe");
+    window.cx.run_until_parked();
     render(&mut window);
-    assert_eq!(
-        label(&mut window, "access-modal-address").as_deref(),
-        Some("http://127.0.0.1:7999")
-    );
-    click(&mut window, "settings-access-modal-close");
-    render(&mut window);
+    assert_eq!(probe.urls(), vec!["http://127.0.0.1:7999".to_string()]);
+    assert!(visible(&mut window, "settings-connectivity-status"));
 
     click(&mut window, "settings-port-input");
     window.update(|window, cx| window.press("ctrl-a", cx));
@@ -3860,11 +3890,15 @@ fn the_inline_access_modal_follows_a_switched_port(cx: &mut TestAppContext) {
     window.cx.run_until_parked();
     render(&mut window);
 
-    click(&mut window, "settings-access-config");
+    click(&mut window, "settings-connectivity-probe");
+    window.cx.run_until_parked();
     render(&mut window);
     assert_eq!(
-        label(&mut window, "access-modal-address").as_deref(),
-        Some(format!("http://127.0.0.1:{free}").as_str())
+        probe.urls(),
+        vec![
+            "http://127.0.0.1:7999".to_string(),
+            format!("http://127.0.0.1:{free}")
+        ]
     );
 }
 
@@ -3989,7 +4023,7 @@ fn appearance_controls_apply_immediately_and_persist(cx: &mut TestAppContext) {
         DesktopConfig::default(),
         LoadOutcome::Missing,
     );
-    let (mut window, _page) = open_page(
+    let (mut window, _page) = open_sized_page(
         cx,
         services,
         sources(
@@ -4006,6 +4040,8 @@ fn appearance_controls_apply_immediately_and_persist(cx: &mut TestAppContext) {
             }),
             Arc::new(FakeLoginLaunch::new(false)),
         ),
+        1060.,
+        1600.,
     );
     render(&mut window);
     click(&mut window, "settings-nav-appearance");
@@ -4016,7 +4052,8 @@ fn appearance_controls_apply_immediately_and_persist(cx: &mut TestAppContext) {
     assert!(window.cx.update(|cx| Theme::global(cx).is_dark()));
 
     click(&mut window, "settings-accent-system-button");
-    click(&mut window, "settings-reduce-transparency");
+    assert!(window.update(|w, _| w.try_find("settings-reduce-transparency").is_none()));
+    click(&mut window, "look-material-solid-button");
     click(&mut window, "settings-sidebar-icons-button");
     click(&mut window, "settings-nav-general");
     render(&mut window);
@@ -4030,7 +4067,10 @@ fn appearance_controls_apply_immediately_and_persist(cx: &mut TestAppContext) {
     };
     assert_eq!(loaded.theme, ThemeMode::Dark);
     assert_eq!(loaded.settings.accent, AccentMode::System);
-    assert!(loaded.settings.reduce_transparency);
+    assert_eq!(
+        loaded.settings.look.material,
+        um_desktop::config::Material::Solid
+    );
     assert_eq!(loaded.settings.sidebar, SidebarMode::IconsOnly);
     assert_eq!(loaded.settings.auto_refresh, AutoRefresh::Fifteen);
 }
@@ -4588,14 +4628,12 @@ fn switch_has_a_named_track_and_moves_its_thumb_without_changing_its_hit_area(
     );
     let (mut window, _) = open_sized_page(cx, svc.clone(), isolated_sources(), 1120., 1600.);
     render(&mut window);
-    click(&mut window, "settings-nav-appearance");
-    render(&mut window);
     let bounds = |v: &mut VisualTestContext| {
         v.update(|w, _| {
-            let control = w.find("settings-reduce-transparency");
-            assert_eq!(control.label(), Some("降低透明"));
-            let track = w.find("settings-reduce-transparency-track").bounds();
-            let thumb = w.find("settings-reduce-transparency-thumb").bounds();
+            let control = w.find("settings-launch-at-login");
+            assert_eq!(control.label(), Some("随 Windows 登录自启"));
+            let track = w.find("settings-launch-at-login-track").bounds();
+            let thumb = w.find("settings-launch-at-login-thumb").bounds();
             assert_eq!(track.size, size(px(40.), px(20.)));
             assert!(track.contains(&thumb.center()));
             (control.bounds(), thumb)
@@ -4622,7 +4660,7 @@ fn switch_has_a_named_track_and_moves_its_thumb_without_changing_its_hit_area(
     let (same, on) = bounds(&mut window);
     assert_eq!(hit, same);
     assert!(on.center().x > idle.center().x);
-    assert!(svc.config_snapshot().settings.reduce_transparency);
+    assert!(svc.config_snapshot().settings.launch_at_login);
 }
 
 #[gpui_kit::test]
@@ -5377,18 +5415,16 @@ fn appearance_can_preview_customise_and_reset_only_the_look(cx: &mut TestAppCont
     assert!(chosen.accent_rgb.is_some());
     assert_eq!(chosen.material, Material::Acrylic);
     assert_eq!(chosen.tint, BackgroundTint::Default);
-    click(&mut window, "settings-reduce-transparency");
-    render(&mut window);
-    assert!(svc.config_snapshot().settings.reduce_transparency);
-    assert_eq!(svc.config_snapshot().settings.look, chosen);
+    assert!(window.update(|w, _| w.try_find("settings-reduce-transparency").is_none()));
     match load_config(&path) {
         ConfigLoadOutcome::Loaded(saved) => assert_eq!(saved.settings.look, chosen),
         other => panic!("{other:?}"),
     }
     let changes = label(&mut window, "look-reset").unwrap();
-    for field in ["主题", "深色样式", "强调色", "背景材质", "降低透明度"] {
+    for field in ["主题", "深色样式", "强调色", "背景材质"] {
         assert!(changes.contains(field), "{field} / {changes}");
     }
+    assert!(!changes.contains("降低透明度"));
     assert!(!changes.contains("背景图片"));
     assert!(!changes.contains("背景色调"));
     click(&mut window, "look-reset");
@@ -5404,7 +5440,6 @@ fn appearance_can_preview_customise_and_reset_only_the_look(cx: &mut TestAppCont
     assert_eq!(reset.settings.look, Look::default());
     assert_eq!(reset.theme, DesktopConfig::default().theme);
     assert_eq!(reset.settings.accent, AccentMode::Unified);
-    assert!(!reset.settings.reduce_transparency);
     assert!(reset.settings.compact);
     assert_eq!(reset.settings.sidebar, SidebarMode::IconsOnly);
     assert_eq!(reset.settings.auto_refresh, AutoRefresh::Fifteen);

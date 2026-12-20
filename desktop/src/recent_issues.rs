@@ -185,7 +185,7 @@ pub(crate) fn read_issue_sources(
 ) -> IssueSources {
     let payload = match desktop_requests(ledger, "today", None, "all", "", None, 1, now_ms as f64) {
         Ok(payload) => payload,
-        Err(error) => return issue_sources_from_error(&error.to_string(), login, service),
+        Err(error) => return issue_sources_from_error(now_ms, &error.to_string(), login, service),
     };
     let status = payload
         .pointer("/page/coverage/status")
@@ -198,10 +198,11 @@ pub(crate) fn read_issue_sources(
     let counts = payload
         .pointer("/summary/requests/counts")
         .unwrap_or(&Value::Null);
-    issue_sources_from_today(status, note, counts, login, service)
+    issue_sources_from_today(now_ms, status, note, counts, login, service)
 }
 
 pub(crate) fn issue_sources_from_today(
+    now_ms: i64,
     status: &str,
     note: &str,
     counts: &Value,
@@ -210,17 +211,18 @@ pub(crate) fn issue_sources_from_today(
 ) -> IssueSources {
     let mut issues = IssueSources::default();
     issues.failure_count = request_issues_from_today(status, note, counts, &mut issues);
-    issues.with_local_status(login, service)
+    issues.with_local_status(now_ms, login, service)
 }
 
 pub(crate) fn issue_sources_from_error(
+    now_ms: i64,
     error: &str,
     login: &LoginRounds,
     service: Option<&ServiceView>,
 ) -> IssueSources {
     let mut issues = IssueSources::default();
     request_issue_failure(error, &mut issues.rows, &mut issues.failures);
-    issues.with_local_status(login, service)
+    issues.with_local_status(now_ms, login, service)
 }
 
 #[derive(PartialEq, Eq)]
@@ -239,8 +241,19 @@ impl ModelIssues {
 }
 
 impl IssueSources {
-    fn with_local_status(mut self, login: &LoginRounds, service: Option<&ServiceView>) -> Self {
-        login_issue(login, &mut self.rows, &mut self.failures, &mut self.unread);
+    fn with_local_status(
+        mut self,
+        now_ms: i64,
+        login: &LoginRounds,
+        service: Option<&ServiceView>,
+    ) -> Self {
+        login_issue(
+            now_ms,
+            login,
+            &mut self.rows,
+            &mut self.failures,
+            &mut self.unread,
+        );
         service_issue(service, &mut self.rows, &mut self.failures);
         self
     }
@@ -256,17 +269,23 @@ impl IssueSources {
         rows.extend_from_slice(&models.rows);
         failures.extend_from_slice(&models.failures);
         let total = rows.iter().map(IssueRow::count_number).sum();
+        let breakdown = rows
+            .iter()
+            .filter(|row| row.count != "不可用")
+            .map(|row| format!("{} {}", row.title, row.count))
+            .collect::<Vec<_>>()
+            .join(" · ");
         let unread_suffix = if unread.is_empty() {
             String::new()
         } else {
             format!(" · 未读取：{}", unread.join("；"))
         };
         let status = if !failures.is_empty() {
-            if total == 0 {
+            if breakdown.is_empty() {
                 format!("近期问题读取不完整：{}{unread_suffix}", failures.join("；"))
             } else {
                 format!(
-                    "近期问题 {total} 项 · 读取不完整：{}{unread_suffix}",
+                    "今天：{breakdown} · 读取不完整：{}{unread_suffix}",
                     failures.join("；")
                 )
             }
@@ -275,11 +294,11 @@ impl IssueSources {
         } else if rows.is_empty() && request_note.is_some() {
             "近期问题".to_string()
         } else if rows.is_empty() {
-            "近期无问题".to_string()
+            "今天暂无问题".to_string()
         } else if !unread.is_empty() {
-            format!("近期问题 {total} 项{unread_suffix}")
+            format!("今天：{breakdown}{unread_suffix}")
         } else {
-            format!("近期问题 {total} 项")
+            format!("今天：{breakdown}")
         };
         let status = match &request_note {
             Some(note) => format!("{status} · {note}"),
@@ -446,7 +465,21 @@ fn request_issue_failure(reason: &str, rows: &mut Vec<IssueRow>, failures: &mut 
     ));
 }
 
+fn today_bounds_ms(now_ms: i64) -> Option<(i64, i64)> {
+    use chrono::TimeZone;
+    let offset = chrono::FixedOffset::east_opt(8 * 3600)?;
+    let local = offset.timestamp_millis_opt(now_ms).single()?;
+    let start = local
+        .date_naive()
+        .and_hms_opt(0, 0, 0)?
+        .and_local_timezone(offset)
+        .single()?
+        .timestamp_millis();
+    Some((start, start + 86_400_000))
+}
+
 fn login_issue(
+    now_ms: i64,
     login: &LoginRounds,
     rows: &mut Vec<IssueRow>,
     failures: &mut Vec<String>,
@@ -477,11 +510,30 @@ fn login_issue(
         ));
         return;
     };
+    let bounds = today_bounds_ms(now_ms);
     let mut failed = 0i64;
     let mut manual = 0i64;
     let mut latest: Option<(i64, String, &Value)> = None;
+    let mut latest_restored: Option<i64> = None;
     for round in rounds {
+        let started = round.get("startedAt").and_then(Value::as_i64);
         let outcome = round.get("outcome").and_then(Value::as_str);
+        if outcome == Some("restored") {
+            let restored_at = round
+                .get("endedAt")
+                .and_then(Value::as_i64)
+                .or(started)
+                .unwrap_or(0);
+            if latest_restored.is_none_or(|known| restored_at > known) {
+                latest_restored = Some(restored_at);
+            }
+            continue;
+        }
+        if let (Some((day_start, day_end)), Some(ts)) = (bounds, started) {
+            if ts < day_start || ts >= day_end {
+                continue;
+            }
+        }
         let state = round.get("state").and_then(Value::as_str).unwrap_or("");
         let counted = match outcome {
             Some("manual_takeover") => {
@@ -506,15 +558,19 @@ fn login_issue(
             _ => false,
         };
         if counted {
-            let started = round.get("startedAt").and_then(Value::as_i64).unwrap_or(0);
-            if latest.as_ref().is_none_or(|(known, _, _)| started > *known) {
-                latest = Some((started, login_round_label(outcome, state, round), round));
+            let ts = started.unwrap_or(0);
+            if latest.as_ref().is_none_or(|(known, _, _)| ts > *known) {
+                latest = Some((ts, login_round_label(outcome, state, round), round));
             }
         }
     }
     if failed + manual == 0 {
         return;
     }
+    let recovered = latest
+        .as_ref()
+        .zip(latest_restored)
+        .is_some_and(|((issue_at, _, _), restored_at)| restored_at > *issue_at);
     let mut parts = Vec::new();
     if failed > 0 {
         parts.push(format!("失败 {failed} 轮"));
@@ -532,14 +588,21 @@ fn login_issue(
         }
         Some(LoginEvidence { round, key })
     });
+    if recovered {
+        parts.push("当前已恢复".to_string());
+    }
     rows.push(IssueRow {
-        title: "登录失败或人工接管".to_string(),
+        title: if recovered {
+            "登录异常（已恢复）".to_string()
+        } else {
+            "登录失败或人工接管".to_string()
+        },
         count: format!("{} 轮", failed + manual),
         detail: parts.join(" · "),
-        tone: Tone::Warn,
+        tone: if recovered { Tone::Neutral } else { Tone::Warn },
         evidence: None,
         login,
-        evidence_note: "在「运行日志」的「UM 登录轮次」中查看".to_string(),
+        evidence_note: "在「运行日志」的「UM 登录记录」中查看".to_string(),
     });
 }
 
@@ -800,7 +863,9 @@ mod tests {
             ],
         }));
         let service = stopped_service();
-        let sources = issue_sources_from_today("ok", "", &today_counts, &login, Some(&service));
+        let now_ms = 1_700_000_200_000i64;
+        let sources =
+            issue_sources_from_today(now_ms, "ok", "", &today_counts, &login, Some(&service));
 
         assert_eq!(sources.failure_count, Some(2));
         assert!(sources.failures.is_empty(), "{:?}", sources.failures);
@@ -840,11 +905,17 @@ mod tests {
         };
         for (coverage, unknown) in [("ok", 2), ("partial", 0), ("partial", 2)] {
             let counts = json!({"failed":0, "unknown":unknown, "success":1});
-            let issues =
-                issue_sources_from_today(coverage, "有坏行", &counts, &login_ok(), Some(&service))
-                    .summarize(&models);
+            let issues = issue_sources_from_today(
+                1_700_000_200_000,
+                coverage,
+                "有坏行",
+                &counts,
+                &login_ok(),
+                Some(&service),
+            )
+            .summarize(&models);
             assert!(
-                !issues.status.contains("近期无问题"),
+                !issues.status.contains("今天暂无问题") && !issues.status.contains("近期无问题"),
                 "{coverage}/{unknown}: {}",
                 issues.status
             );
@@ -865,7 +936,9 @@ mod tests {
         let login = login_ok();
         let service = running_service();
 
+        let now_ms = 1_700_000_200_000i64;
         let missing = issue_sources_from_today(
+            now_ms,
             "missing",
             "账本文件缺席：本来源不出行，不以 0 冒充无用量",
             &json!({}),
@@ -878,6 +951,7 @@ mod tests {
         assert!(missing.unread.is_empty(), "{:?}", missing.unread);
 
         let empty = issue_sources_from_today(
+            now_ms,
             "ok",
             "",
             &json!({
@@ -896,6 +970,7 @@ mod tests {
         assert!(empty.failures.is_empty(), "{:?}", empty.failures);
 
         let partial = issue_sources_from_today(
+            now_ms,
             "partial",
             "账本有坏行/坏记录，可解析部分照常保留",
             &json!({
@@ -929,6 +1004,7 @@ mod tests {
         assert_eq!(partial.rows[1].count, "1 次");
 
         let unavailable = issue_sources_from_today(
+            now_ms,
             "unavailable",
             "账本读取失败或结构损坏：旧缓存不是本次读数",
             &json!({}),
@@ -952,8 +1028,14 @@ mod tests {
         );
         assert_eq!(unavailable.failures, ["请求结果读取失败"]);
 
-        let fallback =
-            issue_sources_from_today("unavailable", "", &json!({}), &login, Some(&service));
+        let fallback = issue_sources_from_today(
+            now_ms,
+            "unavailable",
+            "",
+            &json!({}),
+            &login,
+            Some(&service),
+        );
         assert_eq!(fallback.failure_count, None);
         assert!(
             fallback.rows[0].detail.contains("账本读取失败或结构损坏"),
@@ -966,8 +1048,12 @@ mod tests {
     fn issue_sources_from_error_keeps_request_login_and_service_failures_separate() {
         let login = LoginRounds::Unavailable("synthetic login failure".to_string());
         let service = failed_service();
-        let sources =
-            issue_sources_from_error("synthetic overview failure", &login, Some(&service));
+        let sources = issue_sources_from_error(
+            1_700_000_200_000,
+            "synthetic overview failure",
+            &login,
+            Some(&service),
+        );
 
         assert_eq!(sources.failure_count, None);
         let titles: Vec<&str> = sources.rows.iter().map(|row| row.title.as_str()).collect();

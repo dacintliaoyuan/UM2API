@@ -399,3 +399,93 @@ fn real_edge_hides_login_form_until_confirmation() {
     assert!(page.any_visible(&["#prompt"]));
     browser.close().unwrap();
 }
+
+#[test]
+#[ignore = "requires installed Edge; reproduces minimized protected-autofill fill"]
+fn real_edge_minimized_replaces_protected_autofill() {
+    let temp = support::TempDir::new("um-minimized-autofill-");
+    let factory = SystemBrowserFactory;
+    let mut browser = factory
+        .launch(&LaunchRequest {
+            executable: factory.resolve_browser().expect("installed Edge"),
+            profile_dir: temp.path().join("profile"),
+            headful: true,
+            start_minimized: true,
+            display: None,
+            initial_url: "about:blank".into(),
+        })
+        .expect("minimized browser");
+    let page = browser.page();
+    let html = r#"<!doctype html><meta charset="utf-8">
+        <form>
+          <input id="protected-account" type="email" value="saved-fixture@example.test">
+          <input id="committing" type="text" value="saved">
+          <input id="late-commit" type="text" value="saved-late">
+          <input id="async-commit" type="text" value="saved-async">
+          <input id="ctrl-a-test" type="text" value="existing-text">
+          <input id="password" type="password" value="old-pass">
+        </form>
+        <p id="log"></p>
+        <script>
+          const nativeValue = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value');
+          function makeProtected(el, commitOn) {
+            const match = el.matches.bind(el);
+            const nativeSelect = el.select.bind(el);
+            let visible = false;
+            Object.defineProperty(el, 'value', {
+              get: () => visible ? nativeValue.get.call(el) : '',
+              set: (v) => nativeValue.set.call(el, v),
+            });
+            el.matches = s => s === ':-webkit-autofill' ? !visible : match(s);
+            el.select = () => { if (visible) nativeSelect(); };
+            if (commitOn === 'keydown') {
+              el.addEventListener('keydown', e => { if (e.isTrusted) visible = true; });
+            } else if (commitOn === 'keyup') {
+              el.addEventListener('keyup', e => {
+                if (!e.isTrusted) return;
+                visible = true;
+                el.setSelectionRange(el.value.length, el.value.length);
+              });
+            } else if (commitOn === 'async') {
+              el.addEventListener('keydown', e => {
+                if (!e.isTrusted) return;
+                setTimeout(() => {
+                  visible = true;
+                  el.setSelectionRange(el.value.length, el.value.length);
+                }, 40);
+              });
+            } else if (commitOn === 'beforeinput') {
+              // Chromium/Edge does not always reveal protected autofill on modifier Ctrl+A;
+              // first text insertion can commit the saved value right before inserting.
+              el.addEventListener('beforeinput', e => {
+                if (!visible) {
+                  visible = true;
+                  el.setSelectionRange(el.value.length, el.value.length);
+                }
+              });
+            }
+          }
+          makeProtected(document.querySelector('#protected-account'), 'keydown');
+          makeProtected(document.querySelector('#committing'), 'keyup');
+          makeProtected(document.querySelector('#late-commit'), 'beforeinput');
+          makeProtected(document.querySelector('#async-commit'), 'async');
+        </script>"#;
+    let encoded = html
+        .bytes()
+        .map(|byte| format!("%{byte:02X}"))
+        .collect::<String>();
+    page.goto(&format!("data:text/html,{encoded}")).unwrap();
+    for (sel, expected) in [
+        ("#protected-account", "configured-fixture@example.test"),
+        ("#committing", "chosen"),
+        ("#async-commit", "chosen-async"),
+        ("#late-commit", "chosen-late"),
+        ("#password", "new-pass"),
+    ] {
+        let res = page.fill(&[sel], expected);
+        let after = page.credential_value(&[sel]).unwrap();
+        assert!(res.is_ok(), "minimized fill failed on {sel}: {res:?}, value={after:?}");
+        assert_eq!(after.as_deref(), Some(expected), "value mismatch on {sel}");
+    }
+    browser.close().unwrap();
+}

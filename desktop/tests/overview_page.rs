@@ -27,6 +27,7 @@ use gpui_kit::{
 use serde_json::{json, Value};
 
 use um_desktop::account::{AuthAdmin, AuthStatus, Credentials, LoadOutcome, VerifyReport};
+use um_desktop::app::components::access_modal::{ConnectivityProbe, ProbeReport};
 use um_desktop::app::pages::overview::{MaintenanceRecordsReader, OverviewPage, OverviewSources};
 use um_desktop::app::pages::Page;
 use um_desktop::app::services::Services;
@@ -40,6 +41,19 @@ use um_desktop::gateway::{
 use um_desktop::maintenance::{self, RecordsView};
 use um_desktop::overview::Probe;
 use um_desktop::recent_issues::LoginRoundsReader;
+
+struct FakeConnectivity;
+
+impl ConnectivityProbe for FakeConnectivity {
+    fn check(&self, _base_url: &str) -> Result<ProbeReport, String> {
+        Ok(ProbeReport {
+            ok: true,
+            status: Some(200),
+            elapsed_ms: 8,
+            detail: "连接成功（HTTP 200）".to_string(),
+        })
+    }
+}
 
 struct FakeProbe {
     health: Result<Value, String>,
@@ -661,7 +675,9 @@ fn open_page_with(
     let mut build_page = Some(build_page);
     let build = move |window: &mut Window, cx: &mut Context<Root>| {
         let build_page = build_page.take().expect("page builder runs once");
-        let entity = cx.new(|cx| build_page(cx, services.clone(), sources));
+        let entity = cx.new(|cx| {
+            build_page(cx, services.clone(), sources).with_connectivity(Arc::new(FakeConnectivity))
+        });
         *page_slot
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(entity.clone());
@@ -702,6 +718,16 @@ fn noon_ms() -> i64 {
         .with_ymd_and_hms(2026, 12, 10, 12, 0, 0)
         .single()
         .expect("fixed Beijing noon")
+        .timestamp_millis()
+}
+
+fn end_of_day_ms() -> i64 {
+    use chrono::TimeZone;
+    chrono::FixedOffset::east_opt(8 * 3600)
+        .expect("valid Beijing offset")
+        .with_ymd_and_hms(2026, 12, 10, 23, 30, 0)
+        .single()
+        .expect("fixed Beijing end of day")
         .timestamp_millis()
 }
 
@@ -968,10 +994,7 @@ fn three_status_cards_show_success_failure_and_not_logged_in(cx: &mut TestAppCon
         label(&mut window, "overview-address-base").as_deref(),
         Some("http://127.0.0.1:7999")
     );
-    assert_eq!(
-        label(&mut window, "overview-address-v1").as_deref(),
-        Some("http://127.0.0.1:7999/v1")
-    );
+    assert!(window.update(|window, _| window.try_find("overview-address-v1").is_none()));
 
     let (mut window, page) = open_page(cx, services.clone(), sources(Err("连接被拒绝".into())));
     read(cx, &page);
@@ -1028,7 +1051,7 @@ fn toolbar_uses_space_available_to_the_page_without_subtracting_an_absent_sideba
         sources(Ok(health(json!({"state":"valid"}), json!({}), json!({})))),
     );
     let handle = w.update(|window, _| window.window_handle());
-    for (width, compact) in [(704., false), (650., true), (704., false)] {
+    for (width, compact) in [(640., false), (600., true), (640., false)] {
         w.cx.simulate_window_resize(handle, size(px(width), px(700.)));
         render(&mut w);
         w.update(|window, _| {
@@ -1037,13 +1060,10 @@ fn toolbar_uses_space_available_to_the_page_without_subtracting_an_absent_sideba
                 compact,
                 "{width}"
             );
-            for id in [
-                "overview-address-base-copy-button",
-                "overview-address-v1-copy-button",
-            ] {
-                assert!(window.find(id).visible());
-                assert!(window.find(id).bounds().right() <= px(width));
-            }
+            let id = "overview-address-base-copy-button";
+            assert!(window.find(id).visible());
+            assert!(window.find(id).bounds().right() <= px(width));
+            assert!(window.try_find("overview-address-v1").is_none());
         });
     }
 }
@@ -1818,7 +1838,7 @@ fn overview_toolbar_keeps_direct_actions_and_moves_secondary_ones_in_and_out(
     let handle = w.update(|win, _| {
         assert!(win.try_find("overview-more").is_none());
         assert!(win.find("overview-maintenance-toggle-button").visible());
-        assert!(win.find("overview-access-config-button").visible());
+        assert!(win.find("overview-connectivity-probe-button").visible());
         assert!(win.try_find("copy-service-diagnostic-button").is_none());
         win.window_handle()
     });
@@ -1829,7 +1849,6 @@ fn overview_toolbar_keeps_direct_actions_and_moves_secondary_ones_in_and_out(
     w.update(|win, _| {
         for id in [
             "overview-address-base-copy-button",
-            "overview-address-v1-copy-button",
             "overview-refresh-button",
             "overview-more",
         ] {
@@ -1846,11 +1865,11 @@ fn overview_toolbar_keeps_direct_actions_and_moves_secondary_ones_in_and_out(
             Some("刷新总览")
         );
         assert!(win.try_find("overview-maintenance-toggle-button").is_none());
-        assert!(win.try_find("overview-access-config-button").is_none());
+        assert!(win.try_find("overview-connectivity-probe-button").is_none());
     });
     click(&mut w, "overview-more");
     render(&mut w);
-    assert!(visible(&mut w, "overview-access-config-button"));
+    assert!(visible(&mut w, "overview-connectivity-probe-button"));
     click(&mut w, "overview-maintenance-toggle-button");
     w.cx.run_until_parked();
     render(&mut w);
@@ -1860,17 +1879,17 @@ fn overview_toolbar_keeps_direct_actions_and_moves_secondary_ones_in_and_out(
     render(&mut w);
     click(&mut w, "overview-more");
     render(&mut w);
-    click(&mut w, "overview-access-config-button");
+    click(&mut w, "overview-connectivity-probe-button");
     w.cx.run_until_parked();
     render(&mut w);
-    assert!(visible(&mut w, "access-modal"));
-    click(&mut w, "access-modal-close-button");
+    assert!(visible(&mut w, "overview-connectivity-banner"));
+    click(&mut w, "overview-connectivity-close");
     w.cx.run_until_parked();
     w.cx.simulate_window_resize(handle, size(px(1200.), px(900.)));
     render(&mut w);
     w.update(|win, _| {
         assert!(win.try_find("overview-more").is_none());
-        assert!(win.find("overview-access-config-button").visible());
+        assert!(win.find("overview-connectivity-probe-button").visible());
         assert!(win.find("overview-maintenance-toggle-button").visible());
     });
 }
@@ -1894,7 +1913,6 @@ fn keyboard_hints_reach_the_more_menu_and_enter_opens_it(cx: &mut TestAppContext
     });
     for id in [
         "overview-address-base-copy-button-hint",
-        "overview-address-v1-copy-button-hint",
         "overview-refresh-button-hint",
         "overview-more-hint",
     ] {
@@ -1909,11 +1927,11 @@ fn keyboard_hints_reach_the_more_menu_and_enter_opens_it(cx: &mut TestAppContext
     press(&mut w, "enter");
     w.cx.run_until_parked();
     render(&mut w);
-    assert!(visible(&mut w, "overview-access-config-button"));
+    assert!(visible(&mut w, "overview-connectivity-probe-button"));
     press(&mut w, "escape");
     w.cx.run_until_parked();
     render(&mut w);
-    assert!(w.update(|win, _| win.try_find("overview-access-config-button").is_none()));
+    assert!(w.update(|win, _| win.try_find("overview-connectivity-probe-button").is_none()));
 }
 
 #[gpui_kit::test]
@@ -1928,22 +1946,9 @@ fn overview_copies_both_complete_addresses_without_service_diagnostics(cx: &mut 
     read(cx, &page);
     render(&mut w);
     w.update(|win, cx| {
-        let v1 = win.find("overview-address-v1");
-        assert_eq!(v1.label(), Some("http://127.0.0.1:7999/v1"));
-        assert!(v1.bounds().size.width < win.find("overview-address-base").bounds().size.width);
+        assert!(win.try_find("overview-address-v1").is_none());
         assert!(cx.is_test());
-        win.click("overview-address-v1-copy-button", cx);
     });
-    render(&mut w);
-    assert_eq!(
-        w.update(|_, cx| cx.read_from_clipboard().and_then(|v| v.text()))
-            .as_deref(),
-        Some("http://127.0.0.1:7999/v1")
-    );
-    assert_eq!(
-        label(&mut w, "overview-address-v1-copy").as_deref(),
-        Some("已复制")
-    );
     click(&mut w, "overview-address-base-copy-button");
     render(&mut w);
     assert_eq!(
@@ -2773,10 +2778,7 @@ fn address_chips_follow_the_current_gateway_port(cx: &mut TestAppContext) {
         label(&mut window, "overview-address-base").as_deref(),
         Some("http://127.0.0.1:8123")
     );
-    assert_eq!(
-        label(&mut window, "overview-address-v1").as_deref(),
-        Some("http://127.0.0.1:8123/v1")
-    );
+    assert!(window.update(|window, _| window.try_find("overview-address-v1").is_none()));
 }
 
 #[gpui_kit::test]
@@ -2942,26 +2944,32 @@ fn pinned_usage_keeps_the_exact_count_and_compares_a_different_hour(cx: &mut Tes
             "固定值只显示一次"
         );
     });
-    window.update(|w, cx| w.hover("overview-chart-line-point-13", cx));
+    window.update(|w, cx| w.hover("overview-chart-interval-10", cx));
     render(&mut window);
     assert_eq!(position(&mut window), fixed, "悬停其他时段不能挪动固定读数");
     let compare = label(&mut window, "overview-chart-readout").unwrap();
     assert!(
-        compare.contains("13:00") && compare.contains("Token 0"),
+        compare.contains("10:00") && compare.contains("Token 0"),
         "{compare}"
     );
     assert_eq!(
         label(&mut window, "overview-chart-pinned"),
         Some(pinned.clone())
     );
-    window.update(|w, cx| w.hover("overview-chart-line-point-11", cx));
+    window.update(|w, cx| w.hover("overview-chart-interval-11", cx));
     render(&mut window);
     assert!(label(&mut window, "overview-chart-readout")
         .unwrap()
         .contains("11:00"));
+    window.update(|w, cx| w.hover("overview-chart-interval-13", cx));
+    render(&mut window);
+    assert_eq!(
+        label(&mut window, "overview-chart-readout").as_deref(),
+        Some("13:00 · 暂无数据")
+    );
     click(&mut window, "overview-chart-mode-bar-button");
     render(&mut window);
-    window.update(|w, cx| w.hover("overview-chart-bucket-13", cx));
+    window.update(|w, cx| w.hover("overview-chart-bucket-10", cx));
     render(&mut window);
     assert_eq!(label(&mut window, "overview-chart-readout"), Some(compare));
     assert_eq!(label(&mut window, "overview-chart-pinned"), Some(pinned));
@@ -3044,6 +3052,13 @@ fn the_usage_chart_switches_metric_and_mode_and_pins_a_bucket(cx: &mut TestAppCo
     render(&mut window);
     let before = label(&mut window, "overview-chart-pinned").unwrap_or_default();
     press(&mut window, "right");
+    render(&mut window);
+    assert_eq!(
+        label(&mut window, "overview-chart-pinned").unwrap_or_default(),
+        before,
+        "今天当前小时右侧尚未到来，向右方向键不得越界固定未来时段"
+    );
+    press(&mut window, "left");
     render(&mut window);
     let after = label(&mut window, "overview-chart-pinned").unwrap_or_default();
     assert_ne!(before, after, "左右方向键必须切换固定时段");
@@ -3144,6 +3159,12 @@ fn the_upstream_fault_rows_open_requests_with_the_failed_preset(cx: &mut TestApp
     render(&mut window);
 
     assert!(visible(&mut window, "overview-fault-active-diagnose"));
+    assert!(
+        window.update(|w, _| w.try_find("overview-fault-diagnose-0").is_none()),
+        "已恢复历史默认折叠"
+    );
+    click(&mut window, "overview-faults-toggle");
+    render(&mut window);
     assert!(visible(&mut window, "overview-fault-diagnose-0"));
     let original = window.update(|w, _| w.find("overview-fault-diagnose-0").bounds().top());
     click(&mut window, "overview-fault-diagnose-0");
@@ -3490,8 +3511,11 @@ fn overview_issues_stay_on_today_all_sources_across_range_and_source_filters(
             Some(expected_requests)
         );
         let status = label(&mut window, "overview-issues-status").unwrap();
-        assert!(status.starts_with("近期问题 3 项"), "{filter:?}: {status}");
-        assert!(!status.contains("4 项"), "{filter:?}: {status}");
+        assert!(
+            status.starts_with("今天：请求失败 2 次 · 截断 1 次"),
+            "{filter:?}: {status}"
+        );
+        assert!(!status.contains("3 次"), "{filter:?}: {status}");
     }
 }
 
@@ -3707,8 +3731,17 @@ fn chart_with_token_samples(
     dir: &TempDir,
     samples: &[(i64, Option<i64>)],
 ) -> VisualTestContext {
+    chart_with_token_samples_at(cx, dir, samples, end_of_day_ms())
+}
+
+fn chart_with_token_samples_at(
+    cx: &mut TestAppContext,
+    dir: &TempDir,
+    samples: &[(i64, Option<i64>)],
+    now_ms: i64,
+) -> VisualTestContext {
     cx.update(gpui_kit::init);
-    // 指定时段分别有真实 Token 或缺失读数。其余时段没有请求，用量为有效的 0。
+    // 指定时段分别有真实 Token 或缺失读数。其余已观测时段没有请求，用量为有效的 0。
     let rows = samples
         .iter()
         .map(|&(hour, token_count)| {
@@ -3743,7 +3776,8 @@ fn chart_with_token_samples(
             json!({"rounds":1}),
         ))),
     );
-    read(cx, &page);
+    page.update(cx, |page, cx| page.refresh_at(now_ms, cx));
+    cx.run_until_parked();
     render(&mut window);
     window
 }
@@ -3864,6 +3898,45 @@ fn chart_arrows_never_pin_a_day_without_samples(cx: &mut TestAppContext) {
     window.update(|w, _| {
         assert!(w.try_find("overview-chart-pinned").is_none());
         assert!(w.try_find("usage-unpin").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn today_future_hours_stay_blank_and_unpinnable(cx: &mut TestAppContext) {
+    let dir = TempDir::new("overview-future-hours");
+    let mut window =
+        chart_with_token_samples_at(cx, &dir, &[(0, Some(100)), (3, Some(80))], noon_ms());
+
+    // 已过去的 0 消耗小时（如 01:00）是真实 0 且可固定。
+    window.update(|w, cx| w.hover("overview-chart-interval-1", cx));
+    render(&mut window);
+    assert_eq!(
+        label(&mut window, "overview-chart-readout").as_deref(),
+        Some("01:00 · Token 0")
+    );
+    click(&mut window, "overview-chart-interval-1");
+    render(&mut window);
+    assert_eq!(
+        label(&mut window, "overview-chart-pinned").as_deref(),
+        Some("已固定 · 01:00 · Token 0")
+    );
+
+    // 未来小时（noon_ms() 之后的 13:00）必须留空为「暂无数据」且不能被固定。
+    press(&mut window, "escape");
+    render(&mut window);
+    window.update(|w, cx| w.hover("overview-chart-interval-13", cx));
+    render(&mut window);
+    assert_eq!(
+        label(&mut window, "overview-chart-readout").as_deref(),
+        Some("13:00 · 暂无数据")
+    );
+    click(&mut window, "overview-chart-interval-13");
+    render(&mut window);
+    window.update(|w, _| {
+        assert!(
+            w.try_find("overview-chart-pinned").is_none(),
+            "今天尚未到来的未来小时不能被固定"
+        );
     });
 }
 

@@ -2,7 +2,7 @@
 //! theme, Mica or opaque fallback, and the saved sidebar/auto-refresh defaults.
 
 mod appearance;
-pub(crate) use appearance::{material_description, panel_surface};
+pub(crate) use appearance::{is_acrylic, material_description, panel_border, panel_surface};
 
 use gpui_kit::component::{Theme, ThemeMode as ComponentThemeMode};
 use gpui_kit::{App, Hsla, Rgba, Window, WindowBackgroundAppearance};
@@ -154,7 +154,6 @@ pub struct AppearanceSettings {
     pub theme: ThemeMode,
     pub sidebar: SidebarMode,
     pub reduced_motion: MotionPreference,
-    pub reduce_transparency: bool,
     pub auto_refresh: AutoRefresh,
     pub accent: AccentMode,
 }
@@ -165,37 +164,30 @@ impl AppearanceSettings {
             theme: config.theme,
             sidebar: config.settings.sidebar,
             reduced_motion: config.settings.reduced_motion,
-            reduce_transparency: config.settings.reduce_transparency,
             auto_refresh: config.settings.auto_refresh,
             accent: config.settings.accent,
         }
     }
 }
 
-/// The window backdrop for the current transparency choice.
-///
-/// Mica is the Windows 11 material; 「降低透明」 always asks for an opaque
-/// surface so unsupported or deliberately reduced environments never show a
-/// half-transparent or black window.
-pub fn window_background(reduced: bool) -> WindowBackgroundAppearance {
-    if reduced {
-        WindowBackgroundAppearance::Opaque
-    } else {
-        WindowBackgroundAppearance::MicaBackdrop
+/// The window backdrop for the saved material choice.
+pub fn window_background(material: crate::config::Material) -> WindowBackgroundAppearance {
+    match material {
+        crate::config::Material::Solid => WindowBackgroundAppearance::Opaque,
+        crate::config::Material::Mica => WindowBackgroundAppearance::MicaBackdrop,
+        crate::config::Material::MicaAlt => WindowBackgroundAppearance::MicaAltBackdrop,
+        crate::config::Material::Acrylic => WindowBackgroundAppearance::Blurred,
     }
 }
 
-/// The shell surface color: opaque when transparency is reduced, otherwise a
-/// translucent theme background that lets the Mica backdrop show through.
-///
-/// The test asserts the alpha only; [`shell_surface`] keeps the actual color in
-/// step with the current light/dark theme while reusing the same alpha policy.
+/// The shell surface color: opaque when `Material::Solid` is selected,
+/// otherwise a translucent theme background that lets the backdrop show through.
 pub fn shell_background(config: &DesktopConfig) -> Hsla {
     let base = match config.theme {
         ThemeMode::Dark => hex(0x1c1d20),
         ThemeMode::Light | ThemeMode::System => hex(0xf3f5f8),
     };
-    if config.settings.reduce_transparency {
+    if config.settings.look.material == crate::config::Material::Solid {
         base
     } else {
         base.opacity(0.62)
@@ -214,7 +206,7 @@ pub fn shell_surface(config: &DesktopConfig, cx: &App) -> Hsla {
         Material::MicaAlt => {
             blend(base, theme.foreground, 0.055).opacity(if dark { 0.66 } else { 0.62 })
         }
-        Material::Acrylic => base.opacity(if dark { 0.58 } else { 0.54 }),
+        Material::Acrylic => base.opacity(if dark { 0.62 } else { 0.58 }),
     }
 }
 
@@ -644,7 +636,11 @@ fn palette(theme: &mut Theme, config: &DesktopConfig, custom: Option<Hsla>) {
 /// Accent preferences store RGB only. Flatten the picker's optional alpha
 /// once against the card it is previewed on, before checking text contrast.
 pub(crate) fn picker_rgb(value: Hsla, cx: &App) -> u32 {
-    rgb(blend(panel_surface(cx), value, value.a.clamp(0., 1.)))
+    rgb(blend(
+        Theme::global(cx).secondary,
+        value,
+        value.a.clamp(0., 1.),
+    ))
 }
 
 pub(crate) fn rgb(value: Hsla) -> u32 {

@@ -54,6 +54,22 @@ impl ConsoleApp {
             label.clone()
         };
         let mono = cx.theme().mono_font_family.clone();
+        let acrylic = theme::is_acrylic(cx);
+        let bar_bg = if acrylic {
+            cx.theme().status_bar.opacity(0.84)
+        } else {
+            cx.theme().status_bar
+        };
+        let bar_border = if acrylic {
+            theme::panel_border(cx)
+        } else {
+            cx.theme().status_bar_border
+        };
+        let bar_muted = if acrylic {
+            cx.theme().foreground.opacity(0.82)
+        } else {
+            cx.theme().muted_foreground
+        };
         h_flex()
             .id("console-status-bar")
             .test_support()
@@ -65,11 +81,11 @@ impl ConsoleApp {
             .items_center()
             .justify_between()
             .gap_1()
-            .bg(cx.theme().status_bar)
+            .bg(bar_bg)
             .border_t_1()
-            .border_color(cx.theme().status_bar_border)
+            .border_color(bar_border)
             .text_xs()
-            .text_color(cx.theme().muted_foreground)
+            .text_color(bar_muted)
             .child(
                 h_flex()
                     .items_center()

@@ -314,7 +314,6 @@ fn exported_settings(config: &DesktopConfig) -> Value {
         "log_level": settings.log_level.keys(),
         "sidebar": settings.sidebar.key(),
         "reduced_motion": settings.reduced_motion.key(),
-        "reduce_transparency": settings.reduce_transparency,
         "accent": settings.accent.key(),
         "look": {
             "dark": look.dark.key(),
@@ -400,15 +399,24 @@ fn parse_settings(
             config::MotionPreference::parse(string(value, "settings.reduced_motion")?)
                 .ok_or_else(|| "settings.reduced_motion 取值无效".to_string())?;
     }
-    if let Some(value) = body.get("reduce_transparency") {
-        settings.reduce_transparency = boolean(value, "settings.reduce_transparency")?;
-    }
+    let legacy_reduce_transparency = if let Some(value) = body.get("reduce_transparency") {
+        boolean(value, "settings.reduce_transparency")?
+    } else {
+        false
+    };
     if let Some(value) = body.get("accent") {
         settings.accent = config::AccentMode::parse(string(value, "settings.accent")?)
             .ok_or_else(|| "settings.accent 取值无效".to_string())?;
     }
+    let has_explicit_material = body
+        .get("look")
+        .and_then(|look| look.get("material"))
+        .is_some();
     if let Some(value) = body.get("look") {
         parse_look(value, settings)?;
+    }
+    if legacy_reduce_transparency && !has_explicit_material {
+        settings.look.material = config::Material::Solid;
     }
     if let Some(value) = body.get("notifications") {
         parse_notifications(value, settings)?;
@@ -621,11 +629,6 @@ fn differences(current: &DesktopConfig, candidate: &DesktopConfig) -> Vec<Change
         "减少动画",
         format_motion(current.settings.reduced_motion),
         format_motion(candidate.settings.reduced_motion),
-    );
-    push(
-        "降低透明",
-        format_switch(current.settings.reduce_transparency),
-        format_switch(candidate.settings.reduce_transparency),
     );
     push(
         "强调色",

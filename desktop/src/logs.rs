@@ -98,8 +98,21 @@ pub(crate) fn parse_log_record(line: &str) -> ParsedLogRecord {
         None if event == Some("request_summary") => "error".to_string(),
         None => "info".to_string(),
     };
-    let text = if event == Some("request_summary") {
-        sanitize_text(&format!(
+    let text = format_json_event_summary(&body)
+        .map(|summary| sanitize_text(&summary))
+        .unwrap_or_else(|| sanitize_text(line));
+    ParsedLogRecord {
+        entry: LogEntry { at, level, text },
+        source,
+    }
+}
+
+/// Formats known structured gateway events into concise single-line summaries
+/// for the log list while preserving the full sanitized JSON in row details.
+pub(crate) fn format_json_event_summary(body: &Value) -> Option<String> {
+    let event = body.get("event").and_then(Value::as_str)?;
+    match event {
+        "request_summary" => Some(format!(
             "request_summary {} {} final={} tries={}",
             body.get("request_id")
                 .and_then(Value::as_str)
@@ -107,13 +120,49 @@ pub(crate) fn parse_log_record(line: &str) -> ParsedLogRecord {
             body.get("protocol").and_then(Value::as_str).unwrap_or("?"),
             body.get("final").and_then(Value::as_str).unwrap_or("?"),
             body.get("tries").and_then(Value::as_u64).unwrap_or(0),
-        ))
-    } else {
-        sanitize_text(line)
-    };
-    ParsedLogRecord {
-        entry: LogEntry { at, level, text },
-        source,
+        )),
+        "um_credential_first_rejected" => {
+            let mut parts = vec!["UM 凭据首次被拒".to_string()];
+            if let Some(round) = body.get("round").and_then(Value::as_u64) {
+                parts.push(format!("第 {round} 轮"));
+            }
+            if let Some(status) = body.get("upstream_status").and_then(Value::as_u64) {
+                parts.push(format!("HTTP {status}"));
+            }
+            Some(parts.join(" · "))
+        }
+        "um_credential_verified" => {
+            let mut parts = vec!["UM 凭据核验通过".to_string()];
+            if let Some(round) = body.get("round").and_then(Value::as_u64) {
+                parts.push(format!("第 {round} 轮"));
+            }
+            if let Some(status) = body.get("upstream_status").and_then(Value::as_u64) {
+                parts.push(format!("HTTP {status}"));
+            }
+            Some(parts.join(" · "))
+        }
+        "upstream_chat_attempt" => {
+            let mut parts = Vec::new();
+            match body.get("attempt").and_then(Value::as_u64) {
+                Some(attempt) => parts.push(format!("上游尝试 #{attempt}")),
+                None => parts.push("上游尝试".to_string()),
+            }
+            if let Some(protocol) = body.get("protocol").and_then(Value::as_str) {
+                parts.push(protocol.to_string());
+            }
+            if let Some(id) = body.get("request_id").and_then(Value::as_str) {
+                parts.push(id.to_string());
+            }
+            if let Some(reason) = body
+                .get("reason")
+                .and_then(Value::as_str)
+                .filter(|r| !r.is_empty() && *r != "unknown")
+            {
+                parts.push(reason.to_string());
+            }
+            Some(parts.join(" · "))
+        }
+        _ => None,
     }
 }
 

@@ -37,7 +37,6 @@ fn ordinary_config() -> DesktopConfig {
             log_keyword: String::new(),
             sidebar: SidebarMode::IconsOnly,
             reduced_motion: MotionPreference::Reduced,
-            reduce_transparency: true,
             accent: AccentMode::System,
             export_dir: None,
             request_chart_collapsed: Some(true),

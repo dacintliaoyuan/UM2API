@@ -540,7 +540,6 @@ pub struct Settings {
     pub log_keyword: String,
     pub sidebar: SidebarMode,
     pub reduced_motion: MotionPreference,
-    pub reduce_transparency: bool,
     /// The primary accent color: the theme's restrained default, or the Windows
     /// accent color when the platform provides one.
     pub accent: AccentMode,
@@ -1025,12 +1024,10 @@ fn parse_settings(body: &Value) -> (Settings, Vec<String>) {
             )),
         }
     }
-    if let Some(value) = body.get("reduce_transparency") {
-        match value.as_bool() {
-            Some(parsed) => settings.reduce_transparency = parsed,
-            None => warnings.push(invalid_setting("reduce_transparency", "布尔值", "false")),
-        }
-    }
+    let legacy_reduce_transparency = body
+        .get("reduce_transparency")
+        .and_then(Value::as_bool)
+        .unwrap_or(false);
     if let Some(value) = body.get("accent") {
         match value.as_str().and_then(AccentMode::parse) {
             Some(parsed) => settings.accent = parsed,
@@ -1038,6 +1035,15 @@ fn parse_settings(body: &Value) -> (Settings, Vec<String>) {
         }
     }
     parse_look(body, &mut settings.look, &mut warnings);
+    let has_explicit_material = body
+        .get("look")
+        .and_then(|look| look.get("material"))
+        .and_then(Value::as_str)
+        .and_then(Material::parse)
+        .is_some();
+    if legacy_reduce_transparency && !has_explicit_material {
+        settings.look.material = Material::Solid;
+    }
     if let Some(raw) = body.get("gateway_limits") {
         match serde_json::from_value::<um_gateway::config::DesktopLimits>(raw.clone()) {
             Ok(limits) if limits.validate().is_ok() => settings.gateway_limits = limits,
@@ -1242,7 +1248,6 @@ pub fn save_to(path: &Path, config: &DesktopConfig) -> Result<(), String> {
         "log_keyword": settings.log_keyword,
         "sidebar": settings.sidebar.key(),
         "reduced_motion": settings.reduced_motion.key(),
-        "reduce_transparency": settings.reduce_transparency,
         "accent": settings.accent.key(),
         "look": {
             "dark": settings.look.dark.key(),
@@ -1318,17 +1323,6 @@ pub fn apply_motion(
     preference: MotionPreference,
 ) -> Result<(), String> {
     config.settings.reduced_motion = preference;
-    persist(path, config, "外观设置已更新")
-}
-
-/// Applies the reduced-transparency choice to the in-memory config first, then
-/// persists it.
-pub fn apply_reduce_transparency(
-    path: Option<&Path>,
-    config: &mut DesktopConfig,
-    reduce: bool,
-) -> Result<(), String> {
-    config.settings.reduce_transparency = reduce;
     persist(path, config, "外观设置已更新")
 }
 
