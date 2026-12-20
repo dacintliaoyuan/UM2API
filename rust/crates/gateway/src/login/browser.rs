@@ -313,7 +313,11 @@ fn launch_real_browser(request: &LaunchRequest) -> Result<Box<dyn LoginBrowser>,
     #[cfg(target_os = "linux")]
     command.arg("--no-sandbox");
     if request.headful {
-        command.arg(if request.start_minimized { "--start-minimized" } else { "--start-maximized" });
+        command.arg(if request.start_minimized {
+            "--start-minimized"
+        } else {
+            "--start-maximized"
+        });
     } else {
         command.arg("--headless=new");
         command.arg("--disable-gpu");
@@ -335,7 +339,11 @@ fn launch_real_browser(request: &LaunchRequest) -> Result<Box<dyn LoginBrowser>,
         .unwrap_or(&request.profile_dir);
     command.env("HOME", home);
     // 先在空白页确认窗口已收起，避免启动时直接显示 UMPASS。
-    let initial = if request.start_minimized { "about:blank" } else { &request.initial_url };
+    let initial = if request.start_minimized {
+        "about:blank"
+    } else {
+        &request.initial_url
+    };
     if request.start_minimized {
         command.arg("--no-startup-window");
     } else {
@@ -439,7 +447,10 @@ fn wait_devtools_port(child: &mut Child, profile_dir: &Path) -> Result<u16, Logi
 
 fn create_minimized_target(port: u16) -> Result<String, LoginFailure> {
     let failure = || {
-        LoginFailure::unavailable("browser_launch_failed", "cannot create minimized login page")
+        LoginFailure::unavailable(
+            "browser_launch_failed",
+            "cannot create minimized login page",
+        )
     };
     let info = http_get_json(port, "/json/version").map_err(|_| failure())?;
     let endpoint = info["webSocketDebuggerUrl"].as_str().ok_or_else(failure)?;
@@ -749,7 +760,9 @@ impl LoginPage for RealPage {
                 Ok(Value::String(state)) if state == "filled" => return CredentialField::Filled,
                 Ok(Value::String(state)) if state == "missing" => return CredentialField::Missing,
                 Ok(Value::String(state)) if state == "empty" => return CredentialField::Empty,
-                Ok(Value::String(state)) if state == "ambiguous" => return CredentialField::Ambiguous,
+                Ok(Value::String(state)) if state == "ambiguous" => {
+                    return CredentialField::Ambiguous
+                }
                 Ok(Value::String(state)) if state == "protected" => {
                     if attempt == 4 {
                         return CredentialField::ProtectedAutofill;
@@ -772,14 +785,19 @@ impl LoginPage for RealPage {
     }
 
     fn observe_controls(&self, selectors: &[&str]) -> Option<ControlObservation> {
-        let value = self.evaluate(&inspect_controls_expression(selectors)).ok()?;
+        let value = self
+            .evaluate(&inspect_controls_expression(selectors))
+            .ok()?;
         Some(ControlObservation {
             matched: value.get("matched")?.as_u64()?,
             visible: value.get("visible")?.as_u64()?,
-            target: value.get("selector").and_then(Value::as_str).map(|selector| VisibleTarget {
-                selector: selector.to_string(),
-                index: 0,
-            }),
+            target: value
+                .get("selector")
+                .and_then(Value::as_str)
+                .map(|selector| VisibleTarget {
+                    selector: selector.to_string(),
+                    index: 0,
+                }),
         })
     }
 
@@ -818,8 +836,9 @@ impl LoginPage for RealPage {
         let target = prepared["target"]
             .as_str()
             .ok_or_else(|| "login field is missing, ambiguous or not editable".to_string())?;
+        #[cfg(windows)]
         let is_protected = prepared["protected"] == Value::Bool(true);
-        let inserted = (|| {
+        let inserted: Result<(), String> = (|| {
             #[cfg(windows)]
             if is_protected {
                 // Edge commits protected autofill on trusted input. DOM
@@ -836,8 +855,10 @@ impl LoginPage for RealPage {
                            "windowsVirtualKeyCode": 65, "modifiers": 2}),
                 )?;
                 // Edge can commit the suggestion asynchronously after key-up or
-                // move the caret to the end. Poll briefly while still protected
-                // so we select the committed text without emitting extra input.
+                // move the caret to the end. Under a minimized window, Chromium
+                // can throttle background timers up to ~1000ms, so wait up to
+                // 1250ms while polling every 25ms and exit immediately once
+                // unlocked.
                 let probe_protected = format!(
                     r#"(() => {{
                         const el = document.activeElement;
@@ -854,19 +875,27 @@ impl LoginPage for RealPage {
                     }})()"#,
                     json!(target)
                 );
-                for attempt in 0..16 {
+                let started = Instant::now();
+                let mut clicked = false;
+                loop {
                     let probe = self.evaluate(&probe_protected)?;
                     match probe["state"].as_str() {
                         Some("ready") => break,
-                        Some("lost") => return Err("login field lost focus before entry".to_string()),
+                        Some("lost") => {
+                            return Err("login field lost focus before entry".to_string())
+                        }
                         Some("protected") => {
+                            let elapsed = started.elapsed();
                             // Some Chromium autofill previews unlock on a pointer gesture
-                            // rather than Ctrl+A. Try one trusted click midway without typing.
-                            if attempt == 8 {
+                            // rather than Ctrl+A. Try one trusted click after ~200ms without typing.
+                            if !clicked && elapsed >= Duration::from_millis(200) {
+                                clicked = true;
                                 if let (Some(x), Some(y)) =
                                     (probe["x"].as_f64(), probe["y"].as_f64())
                                 {
-                                    if !sso_field || super::trusted_umpass_credential_origin(&self.url()) {
+                                    if !sso_field
+                                        || super::trusted_umpass_credential_origin(&self.url())
+                                    {
                                         let _ = self.call(
                                             "Input.dispatchMouseEvent",
                                             json!({"type": "mousePressed", "x": x, "y": y,
@@ -880,9 +909,10 @@ impl LoginPage for RealPage {
                                     }
                                 }
                             }
-                            if attempt + 1 < 16 {
-                                std::thread::sleep(Duration::from_millis(25));
+                            if elapsed >= Duration::from_millis(1250) {
+                                break;
                             }
+                            std::thread::sleep(Duration::from_millis(25));
                         }
                         _ => return Err("login field lost focus before entry".to_string()),
                     }
@@ -987,13 +1017,16 @@ impl RealPage {
         let selector = serde_json::to_string(&target.selector).map_err(|e| e.to_string())?;
         let expected = serde_json::to_string(url).map_err(|e| e.to_string())?;
         let predicate = match control {
-            BackgroundControl::SsoEntry => "el.tagName === 'BUTTON' && el.innerText.includes('UMPASS')",
+            BackgroundControl::SsoEntry => {
+                "el.tagName === 'BUTTON' && el.innerText.includes('UMPASS')"
+            }
             BackgroundControl::UmpassSubmit => r#"el.matches('span#submitButton[role="button"]')"#,
         };
         if self.evaluate(&click_scroll_expression(&selector))? != Value::Bool(true) {
             return Err("login control disappeared".into());
         }
-        self.wait_for_click_actionable(&selector).map_err(ClickFailure::message)?;
+        self.wait_for_click_actionable(&selector)
+            .map_err(ClickFailure::message)?;
         let actionable = click_actionability_expression(&selector);
         let activate = format!(
             r#"(() => {{
@@ -1008,19 +1041,26 @@ impl RealPage {
         match self.evaluate(&activate)?.as_str() {
             Some("activated") => Ok(()),
             // Keycloak 的原生提交按钮依赖真实输入，继续使用浏览器鼠标事件。
-            Some("native") if matches!(control, BackgroundControl::UmpassSubmit) => self.click(target),
+            Some("native") if matches!(control, BackgroundControl::UmpassSubmit) => {
+                self.click(target)
+            }
             _ => Err("login control changed".into()),
         }
     }
     fn set_window_state(&self, state: &str) -> Result<(), String> {
         let window = self.call("Browser.getWindowForTarget", json!({}))?;
-        let id = window["windowId"].as_i64().ok_or("missing browser window")?;
+        let id = window["windowId"]
+            .as_i64()
+            .ok_or("missing browser window")?;
         if window["bounds"]["windowState"] == state {
             return Ok(());
         }
-        self.call("Browser.setWindowBounds", json!({
-            "windowId": id, "bounds": {"windowState": state}
-        }))?;
+        self.call(
+            "Browser.setWindowBounds",
+            json!({
+                "windowId": id, "bounds": {"windowState": state}
+            }),
+        )?;
         // Windows 异步应用窗口状态，收到命令响应不代表已完成最小化。
         let deadline = Instant::now() + Duration::from_secs(2);
         loop {
@@ -1424,7 +1464,9 @@ fn kill_child_tree(child: &Arc<Mutex<Child>>) -> Result<(), String> {
             .stderr(Stdio::null())
             .status();
         if !matches!(tree, Ok(status) if status.success()) {
-            child.kill().map_err(|_| "cannot stop login browser".to_string())?;
+            child
+                .kill()
+                .map_err(|_| "cannot stop login browser".to_string())?;
         }
         let _ = child.wait();
     }
