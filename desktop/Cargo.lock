@@ -7395,7 +7395,7 @@ dependencies = [
 
 [[package]]
 name = "um-desktop"
-version = "1.0.0-rc.2"
+version = "1.0.0-rc.3"
 dependencies = [
  "async-channel",
  "chrono",
