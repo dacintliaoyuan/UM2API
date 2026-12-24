@@ -27,9 +27,10 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Size as ComponentSize};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
-    div, linear_color_stop, linear_gradient, px, AnyElement, App, Bounds, Context, Div, Entity,
-    HitboxBehavior, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollHandle,
-    SharedString, Stateful, Styled, Subscription, Task, TextAlign, Window,
+    div, linear_color_stop, linear_gradient, point, px, AnyElement, App, Bounds, Context, Div,
+    Entity, HitboxBehavior, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent,
+    ScrollHandle, SharedString, Stateful, Styled, Subscription, Task, TextAlign, WeakEntity,
+    Window,
 };
 
 use crate::app::components::{
@@ -63,7 +64,7 @@ pub struct RequestSources {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum QueryState {
     Idle,
-    Loading,
+    Loading { silent: bool },
     Failed,
 }
 
@@ -81,6 +82,8 @@ struct DetailState {
 struct RequestsTableDelegate {
     order: Option<(usize, bool)>,
     rows: Vec<RequestRow>,
+    page: Option<WeakEntity<RequestsPage>>,
+    load_more_revision: std::cell::Cell<Option<u64>>,
 }
 
 impl RequestsTableDelegate {
@@ -119,6 +122,39 @@ impl TableDelegate for RequestsTableDelegate {
 
     fn rows_count(&self, _: &App) -> usize {
         self.rows.len()
+    }
+
+    fn has_more(&self, cx: &App) -> bool {
+        let Some(page) = self.page.as_ref().and_then(|weak| weak.upgrade()) else {
+            return false;
+        };
+        let page = page.read(cx);
+        if !page.can_load_earlier() {
+            return false;
+        }
+        let Some(revision) = page.displayed_revision() else {
+            return false;
+        };
+        self.load_more_revision.set(Some(revision));
+        true
+    }
+
+    fn load_more_threshold(&self) -> usize {
+        2
+    }
+
+    fn load_more(&mut self, _window: &mut Window, cx: &mut Context<TableState<Self>>) {
+        let Some(revision) = self.load_more_revision.take() else {
+            return;
+        };
+        let Some(page) = self.page.as_ref().and_then(|weak| weak.upgrade()) else {
+            return;
+        };
+        page.update(cx, |page, cx| {
+            if page.displayed_revision() == Some(revision) {
+                page.load_earlier_from_scroll(cx);
+            }
+        });
     }
 
     fn column(&self, col_ix: usize, _: &App) -> Column {
@@ -342,6 +378,37 @@ const RESULTS: [(RequestResult, &str, &str); 8] = [
     (RequestResult::Unknown, "未知", "unknown"),
 ];
 
+fn state_label(loading_earlier: bool, query: &QueryState) -> &'static str {
+    if loading_earlier {
+        return "";
+    }
+    match query {
+        QueryState::Idle => "空闲",
+        QueryState::Loading { silent: true } => "",
+        QueryState::Loading { silent: false } => "查询中…",
+        QueryState::Failed => "仍显示上次结果",
+    }
+}
+
+fn footer_state(
+    rows: usize,
+    loading_earlier: bool,
+    query: &QueryState,
+    can_append: bool,
+) -> &'static str {
+    if rows == 0 {
+        ""
+    } else if loading_earlier {
+        "正在加载更早…"
+    } else if matches!(query, QueryState::Loading { .. }) || *query == QueryState::Failed {
+        ""
+    } else if can_append {
+        "滚动到底部自动加载更早记录"
+    } else {
+        "已到最早记录"
+    }
+}
+
 fn table_wheel_handoff(
     inner_bounds: Bounds<Pixels>,
     inner_offset: Point<Pixels>,
@@ -500,27 +567,17 @@ impl RequestsPage {
                 continue;
             }
             this.update(cx, |this, cx| {
-                if this.detail.is_none() {
-                    this.refresh_clock(cx);
-                }
+                this.auto_refresh(cx);
             });
         }));
     }
 
-    /// Reads the displayed page again. The overview failure signal calls this
-    /// before navigating; tests use it to drive one read at a time.
+    /// Reads the current filter's first page again. The overview failure signal
+    /// calls this before navigating; tests use it to drive one read at a time.
     pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
         self.fixed_clock = false;
-        self.refresh_clock(cx);
-    }
-
-    fn refresh_clock(&mut self, cx: &mut Context<Self>) {
-        let now = if self.fixed_clock {
-            self.now
-        } else {
-            Utc::now().timestamp_millis()
-        };
-        self.refresh_snapshot(now, cx);
+        let now = Utc::now().timestamp_millis();
+        self.manual_query(now, cx);
     }
 
     /// Reads the displayed page at an explicit instant. The page clock is fixed
@@ -528,26 +585,50 @@ impl RequestsPage {
     /// Beijing noon and a filter change never crosses midnight on its own.
     pub fn refresh_at(&mut self, now: i64, cx: &mut Context<Self>) {
         self.fixed_clock = true;
-        self.refresh_snapshot(now, cx);
+        self.manual_query(now, cx);
     }
 
-    fn refresh_snapshot(&mut self, now: i64, cx: &mut Context<Self>) {
+    fn manual_query(&mut self, now: i64, cx: &mut Context<Self>) {
         self.now = now;
-        let read = match &self.query {
-            QueryState::Failed => self.sources.nav.retry(),
-            _ => self.sources.nav.refresh(now),
-        };
-        let read = read.or_else(|| {
-            self.sources
-                .nav
-                .current_page()
-                .is_none()
-                .then(|| self.sources.nav.query(self.filters.clone(), now))
-        });
-        match read {
-            Some(read) => self.start_read(read, cx),
-            None => cx.notify(),
+        let read = self.sources.nav.query(self.filters.clone(), now);
+        self.start_read(read, false, cx);
+    }
+
+    fn can_auto_refresh(&self, cx: &App) -> bool {
+        if self.detail.is_some() || self.leaving.is_some() || self.query != QueryState::Idle {
+            return false;
         }
+        if self.sources.nav.has_loaded_earlier() {
+            return false;
+        }
+        let Some(table) = &self.table else {
+            return false;
+        };
+        table
+            .read(cx)
+            .vertical_scroll_handle
+            .0
+            .borrow()
+            .base_handle
+            .offset()
+            .y
+            == px(0.)
+    }
+
+    fn auto_refresh(&mut self, cx: &mut Context<Self>) {
+        if !self.can_auto_refresh(cx) {
+            return;
+        }
+        let now = if self.fixed_clock {
+            self.now
+        } else {
+            Utc::now().timestamp_millis()
+        };
+        self.now = now;
+        let Some(read) = self.sources.nav.refresh(now) else {
+            return;
+        };
+        self.start_read(read, true, cx);
     }
 
     pub(crate) fn locate(
@@ -866,12 +947,12 @@ impl RequestsPage {
     fn query_now(&mut self, now: i64, cx: &mut Context<Self>) {
         self.now = now;
         let read = self.sources.nav.query(self.filters.clone(), now);
-        self.start_read(read, cx);
+        self.start_read(read, false, cx);
     }
 
-    fn start_read(&mut self, read: RequestRead, cx: &mut Context<Self>) {
+    fn start_read(&mut self, read: RequestRead, silent: bool, cx: &mut Context<Self>) {
         self.manual_refresh = false;
-        self.query = QueryState::Loading;
+        self.query = QueryState::Loading { silent };
         if self.exporting.is_none() {
             self.notice = None;
         }
@@ -896,9 +977,15 @@ impl RequestsPage {
         self.manual_refresh = false;
         self.query = QueryState::Idle;
         match outcome {
-            RequestReadOutcome::Replaced => {
+            RequestReadOutcome::Replaced { reset_scroll } => {
                 self.failure = None;
                 self.sync_page(cx);
+                if reset_scroll {
+                    self.scroll_handle.set_offset(point(px(0.), px(0.)));
+                    if let Some(table) = &self.table {
+                        table.update(cx, |table, cx| table.scroll_to_row(0, cx));
+                    }
+                }
                 if self.sources.nav.selected_request().is_none() {
                     self.detail = None;
                 }
@@ -929,7 +1016,6 @@ impl RequestsPage {
             RequestReadOutcome::HistoryEnd => {
                 self.failure = None;
                 self.sync_page(cx);
-                self.notice = Some("已到最早记录".into());
             }
             RequestReadOutcome::Failed(message) => {
                 self.query = QueryState::Failed;
@@ -987,6 +1073,7 @@ impl RequestsPage {
                     table.delegate_mut().rows = rows;
                     table.delegate_mut().sort();
                 }
+                table.delegate_mut().load_more_revision.set(None);
             });
         }
     }
@@ -1016,6 +1103,8 @@ impl RequestsPage {
             let delegate = RequestsTableDelegate {
                 order: None,
                 rows: self.sources.nav.rows().to_vec(),
+                page: Some(cx.entity().downgrade()),
+                load_more_revision: std::cell::Cell::new(None),
             };
             let table = cx.new(|cx| {
                 TableState::new(delegate, window, cx)
@@ -1049,16 +1138,17 @@ impl RequestsPage {
                     table.delegate_mut().rows = rows;
                     table.delegate_mut().sort();
                 }
+                table.delegate_mut().load_more_revision.set(None);
             });
         }
     }
 
     fn refresh_action(&self, id: &'static str, cx: &mut Context<Self>) -> impl IntoElement {
         refresh_button(id, "请求列表", self.manual_refresh, cx)
-            .disabled(self.query == QueryState::Loading && !self.manual_refresh)
+            .disabled(matches!(self.query, QueryState::Loading { .. }) && !self.manual_refresh)
             .on_click(cx.listener(|page, _, _, cx| {
-                page.refresh_clock(cx);
-                page.manual_refresh = page.query == QueryState::Loading;
+                page.refresh_now(cx);
+                page.manual_refresh = matches!(page.query, QueryState::Loading { .. });
             }))
     }
 
@@ -1319,7 +1409,8 @@ impl RequestsPage {
                                 .text_right()
                                 .font_family(mono.clone())
                                 .text_xs()
-                                .text_color(cx.theme().chart_3)
+                                // 速度只是读数，颜色留给状态语义（#240）。
+                                .text_color(cx.theme().foreground)
                                 .child(speed.speed),
                         )
                         .child(
@@ -1339,11 +1430,8 @@ impl RequestsPage {
     fn table_card(&self, covered: bool, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.sources.nav.rows();
         let status_text = format!("已加载 {} 条", rows.len());
-        let state_label = match self.query {
-            QueryState::Idle => "空闲",
-            QueryState::Loading => "查询中…",
-            QueryState::Failed => "仍显示上次结果",
-        };
+        let loading_earlier = self.sources.nav.loading_earlier();
+        let state_label = state_label(loading_earlier, &self.query);
         let state_color = if self.query == QueryState::Failed {
             cx.theme().danger
         } else {
@@ -1355,9 +1443,10 @@ impl RequestsPage {
             .label("重试")
             .on_click(move |_, _, cx| {
                 if let Some(this) = weak.upgrade() {
-                    this.update(cx, |this, cx| this.refresh_now(cx));
+                    this.update(cx, |this, cx| this.retry_now(cx));
                 }
-            });
+            })
+            .secondary();
         let table_header_right = h_flex()
             .gap_3()
             .items_center()
@@ -1377,7 +1466,7 @@ impl RequestsPage {
                     .aria_label(state_label)
                     .text_xs()
                     .text_color(state_color)
-                    .when(self.query != QueryState::Idle, |line| {
+                    .when(!state_label.is_empty() && state_label != "空闲", |line| {
                         line.child(state_label)
                     }),
             )
@@ -1491,7 +1580,8 @@ impl RequestsPage {
                 if let Some(this) = expand_weak.upgrade() {
                     this.update(cx, |this, cx| this.expand_range(cx));
                 }
-            });
+            })
+            .secondary();
         let refresh = self.refresh_action("requests-empty-refresh", cx);
         let message = if self.view.message.is_empty() {
             "所选范围没有请求记录。".to_string()
@@ -1525,23 +1615,40 @@ impl RequestsPage {
         self.query_now(self.now, cx);
     }
 
+    fn can_load_earlier(&self) -> bool {
+        self.query == QueryState::Idle && self.sources.nav.can_append()
+    }
+
+    fn displayed_revision(&self) -> Option<u64> {
+        self.sources.nav.displayed_revision()
+    }
+
+    fn retry_now(&mut self, cx: &mut Context<Self>) {
+        let Some(read) = self.sources.nav.retry() else {
+            return;
+        };
+        self.start_read(read, false, cx);
+    }
+
+    fn load_earlier_from_scroll(&mut self, cx: &mut Context<Self>) {
+        if !self.can_load_earlier() {
+            return;
+        }
+        if let Some(read) = self.sources.nav.append() {
+            self.start_read(read, false, cx);
+        }
+    }
+
     fn pagination(&self, cx: &mut Context<Self>) -> AnyElement {
-        let append = self.sources.nav.can_append();
-        let weak = cx.entity().downgrade();
-        let append_button = Button::new("requests-append")
-            .small()
-            .label("加载更早")
-            .disabled(!append)
-            .on_click(move |_, _, cx| {
-                if let Some(this) = weak.upgrade() {
-                    this.update(cx, |this, cx| {
-                        if let Some(read) = this.sources.nav.append() {
-                            this.start_read(read, cx);
-                        }
-                    });
-                }
-            });
-        let show = !self.sources.nav.rows().is_empty();
+        let rows = self.sources.nav.rows().len();
+        let loading_earlier = self.sources.nav.loading_earlier();
+        let footer_state = footer_state(
+            rows,
+            loading_earlier,
+            &self.query,
+            self.sources.nav.can_append(),
+        );
+        let show = rows > 0;
         // The empty state keeps only 「扩大时间范围 / 刷新」. The footer element
         // stays addressable for tests but renders no children, so it is invisible
         // and takes zero height instead of reserving a row with `.invisible()`.
@@ -1551,11 +1658,15 @@ impl RequestsPage {
             .w_full()
             .when(show, |this| {
                 this.child(
-                    h_flex()
-                        .justify_end()
-                        .items_center()
-                        .gap_2()
-                        .child(append_button),
+                    h_flex().h(px(20.)).items_center().justify_start().child(
+                        div()
+                            .id("requests-footer-state")
+                            .test_support()
+                            .aria_label(footer_state)
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(footer_state),
+                    ),
                 )
             })
             .into_any_element()
@@ -1597,7 +1708,8 @@ impl RequestsPage {
                     .disabled(detail.logs_read.is_some())
                     .on_click(cx.listener(|page, _, _, cx| {
                         page.reread_detail_logs(cx);
-                    })),
+                    }))
+                    .secondary(),
             );
         }
         header
@@ -1660,6 +1772,7 @@ impl RequestsPage {
                     .on_click(cx.listener(move |_, _, _, cx| {
                         cx.emit(crate::app::evidence::Target::History(id.clone()))
                     }))
+                    .secondary()
                     .into_any_element(),
             );
         }
@@ -1784,6 +1897,46 @@ mod tests {
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(100.), px(200.)), size(px(400.), px(300.)))
+    }
+
+    #[test]
+    fn top_state_hides_auto_refresh_and_loading_earlier() {
+        assert_eq!(state_label(false, &QueryState::Idle), "空闲");
+        assert_eq!(
+            state_label(false, &QueryState::Loading { silent: false }),
+            "查询中…"
+        );
+        assert_eq!(
+            state_label(false, &QueryState::Loading { silent: true }),
+            ""
+        );
+        assert_eq!(state_label(false, &QueryState::Failed), "仍显示上次结果");
+        assert_eq!(
+            state_label(true, &QueryState::Loading { silent: false }),
+            ""
+        );
+    }
+
+    #[test]
+    fn footer_state_derives_from_the_loaded_page_and_loading_state() {
+        assert_eq!(footer_state(0, false, &QueryState::Idle, false), "");
+        assert_eq!(
+            footer_state(60, true, &QueryState::Loading { silent: false }, false),
+            "正在加载更早…"
+        );
+        assert_eq!(
+            footer_state(60, false, &QueryState::Loading { silent: false }, true),
+            ""
+        );
+        assert_eq!(footer_state(60, false, &QueryState::Failed, false), "");
+        assert_eq!(
+            footer_state(60, false, &QueryState::Idle, true),
+            "滚动到底部自动加载更早记录"
+        );
+        assert_eq!(
+            footer_state(60, false, &QueryState::Idle, false),
+            "已到最早记录"
+        );
     }
 
     #[test]

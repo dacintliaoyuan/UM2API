@@ -1,5 +1,4 @@
 use super::*;
-use crate::app::shell::indicator::Indicator;
 use gpui_kit::component::button::ButtonCustomVariant;
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -56,10 +55,9 @@ impl SettingsPage {
     fn categories(
         &self,
         narrow: bool,
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
-        let marker = Indicator::default();
         let active = self.navigation.active.unwrap_or(General);
         let mut list = v_flex()
             .id("settings-categories")
@@ -85,6 +83,8 @@ impl SettingsPage {
             let selected = !narrow && active == category;
             let (hover, pressed) = theme::nav_interaction_surfaces(cx.theme(), selected);
             let foreground = cx.theme().foreground;
+            // 分类列表不画竖条也不铺底色，选中只靠加粗与强调色文字（#240）。
+            let accent = cx.theme().primary;
             let variant = ButtonCustomVariant::new(cx)
                 .foreground(if selected { foreground } else { muted })
                 .hover_foreground(foreground)
@@ -99,13 +99,18 @@ impl SettingsPage {
                         .min_w_0()
                         .items_center()
                         .gap_2()
-                        .child(glyph.size(px(16.)).flex_shrink_0())
+                        .child(
+                            glyph
+                                .size(px(16.))
+                                .flex_shrink_0()
+                                .when(selected, |icon| icon.text_color(accent)),
+                        )
                         .child(
                             div()
                                 .flex_1()
                                 .min_w_0()
                                 .truncate()
-                                .when(selected, |label| label.font_semibold())
+                                .when(selected, |label| label.font_semibold().text_color(accent))
                                 .child(title),
                         )
                         .when(narrow, |row| {
@@ -133,22 +138,6 @@ impl SettingsPage {
                         .min_w_0()
                         .gap(px(9.))
                         .items_center()
-                        .when(!narrow, |line| {
-                            line.child(div().w(px(3.)).h(px(16.)).flex_shrink_0().when(
-                                selected,
-                                |slot| {
-                                    slot.child(
-                                        div()
-                                            .id("settings-nav-indicator")
-                                            .test_support()
-                                            .size_full()
-                                            .child(
-                                                marker.slot(theme::nav_indicator_color(cx.theme())),
-                                            ),
-                                    )
-                                },
-                            ))
-                        })
                         .child(content),
                 )
                 .accessibility_label(title)
@@ -169,17 +158,9 @@ impl SettingsPage {
                         this.navigation.back.focus(window, cx);
                     }
                     cx.notify();
-                }));
-            list = list.child(
-                div()
-                    .w_full()
-                    .flex_shrink_0()
-                    .rounded(px(4.))
-                    .when(selected, |row| {
-                        row.bg(theme::nav_selected_surface(cx.theme()))
-                    })
-                    .child(row),
-            );
+                }))
+                .secondary();
+            list = list.child(div().w_full().flex_shrink_0().rounded(px(4.)).child(row));
         }
         v_flex()
             .relative()
@@ -190,9 +171,6 @@ impl SettingsPage {
             })
             .min_h_0()
             .child(list)
-            .when(!narrow, |rail| {
-                rail.child(marker.overlay("settings-category-marker", active, window, cx))
-            })
             .child(crate::app::components::scroll_rail(
                 "settings-categories-rail",
                 &self.navigation.categories_scroll,

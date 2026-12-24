@@ -13,6 +13,17 @@ pub(super) struct Appearance {
     pub(super) stack_colors: bool,
 }
 
+/// The active accent when it is a custom color outside the nine presets.
+fn custom_accent(cfg: &DesktopConfig) -> Option<u32> {
+    let s = &cfg.settings;
+    if s.accent != AccentMode::Unified {
+        return None;
+    }
+    s.look
+        .accent_rgb
+        .filter(|rgb| !theme::SWATCHES.iter().any(|v| v.2 == *rgb))
+}
+
 fn changed_fields(cfg: &DesktopConfig) -> Vec<&'static str> {
     let defaults = DesktopConfig::default();
     let a = &cfg.settings;
@@ -326,16 +337,42 @@ impl SettingsPage {
                     })),
             );
         }
+        // 自定义色不在九个预设里，色板行单独标出当前激活的那个（#240）。
+        if let Some(rgb) = custom_accent(cfg) {
+            row = row.child(
+                h_flex()
+                    .id("look-swatch-custom")
+                    .test_support()
+                    .aria_label(format!("自定义 · #{rgb:06X}"))
+                    .h(px(30.))
+                    .px_2()
+                    .gap_1()
+                    .items_center()
+                    .rounded_full()
+                    .border_1()
+                    .border_color(cx.theme().foreground)
+                    .child(
+                        div()
+                            .size(px(18.))
+                            .rounded_full()
+                            .bg(theme::accent_color_from_argb(rgb)),
+                    )
+                    .child(
+                        div()
+                            .text_xs()
+                            .font_family(cx.theme().mono_font_family.clone())
+                            .text_color(cx.theme().foreground)
+                            .child(format!("自定义 #{rgb:06X}")),
+                    ),
+            );
+        }
         row
     }
 
     fn accent_row(&self, cfg: &DesktopConfig, cx: &mut Context<Self>) -> impl IntoElement {
         let s = &cfg.settings;
         let defaults = s.accent == AccentMode::Unified && s.look.accent_rgb.is_none();
-        let custom = s.accent == AccentMode::Unified
-            && s.look
-                .accent_rgb
-                .is_some_and(|rgb| !theme::SWATCHES.iter().any(|v| v.2 == rgb));
+        let custom = custom_accent(cfg).is_some();
         let controls = h_flex()
             .max_w_full()
             .min_w_0()
