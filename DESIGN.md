@@ -45,27 +45,25 @@ typography:
     fontFamily: ".SystemUIFont"
     fontSize: "1.25rem"
     fontWeight: 600
-    lineHeight: "1.75rem"
   title:
     fontFamily: ".SystemUIFont"
     fontSize: "0.875rem"
     fontWeight: 600
-    lineHeight: "1.25rem"
   body:
     fontFamily: ".SystemUIFont"
     fontSize: "0.875rem"
     fontWeight: 400
-    lineHeight: "1.25rem"
   label:
     fontFamily: ".SystemUIFont"
     fontSize: "0.75rem"
     fontWeight: 400
-    lineHeight: "1rem"
   mono:
     fontFamily: "Consolas"
     fontSize: "0.75rem"
     fontWeight: 400
-    lineHeight: "1.125rem"
+  # lineHeight 不在此声明：本仓库没有任何 .line_height()
+  # 样式赋值，实际行高由 GPUI 默认 phi()
+  # （字号 × 1.618）决定；按钮与输入框组件用 1.25 倍覆盖。
 rounded:
   sm: "4px"
   md: "6px"
@@ -90,12 +88,12 @@ components:
     backgroundColor: "{colors.primary}"
     textColor: "{colors.primary-foreground}"
     rounded: "{rounded.md}"
-    padding: "4px 10px"
+    padding: "组件档位：Medium 0px 10px（compact 0px 8px）；Small 0px 8px（compact 0px 6px）"
   button-ghost:
     backgroundColor: "transparent"
     textColor: "{colors.foreground}"
     rounded: "{rounded.md}"
-    padding: "4px 10px"
+    padding: "组件档位：Medium 0px 10px（compact 0px 8px）；Small 0px 8px（compact 0px 6px）；纯图标按钮无内边距，Medium 为 32px 方形"
   address-chip:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.foreground}"
@@ -105,7 +103,7 @@ components:
     backgroundColor: "{colors.surface}"
     textColor: "{colors.foreground}"
     rounded: "{rounded.md}"
-    height: "28px"
+    height: "组件档位：Medium 32px（h_8）；Small 24px（h_6）"
 ---
 
 # Design System: AI 网关控制台
@@ -121,8 +119,8 @@ components:
 ## Colors
 
 ### Surface Hierarchy
-- **浅色层级**：画布/侧栏/顶栏 `#f3f5f8`（Mica / MicaAlt / Acrylic 按材质分别调透） → 云母与纯色下卡片与行卡为不透明 `#fcfdfe`，亚克力下卡片、日志列表与模型表采用约 84–88% 半透明磨砂白面与更清晰的 1px 玻璃边框 → 底栏 `#edf0f5`。
-- **深色层级**：画布/侧栏/顶栏 `#1c1d20` → 云母与纯色下卡片与行卡为不透明 `#25262b`，亚克力下采用约 82–86% 半透明磨砂深面与 1px 淡亮玻璃边框 → 底栏 `#18191c`。
+- **浅色层级**：画布/侧栏/顶栏 `#f3f5f8`（Mica / MicaAlt / Acrylic 按材质分别调透） → 云母与纯色下卡片与行卡为不透明 `#fcfdfe`，亚克力下卡片、日志列表与模型表采用约 84–88% 半透明磨砂白面 → 底栏 `#edf0f5`。
+- **深色层级**：画布/侧栏/顶栏 `#1c1d20` → 云母与纯色下卡片与行卡为不透明 `#25262b`，亚克力下采用约 82–86% 半透明磨砂深面 → 底栏 `#18191c`。
 - **DWM 明暗同步**：窗口向 Windows DWM 同步 `DWMWA_USE_IMMERSIVE_DARK_MODE`，避免浅深色主题与系统材质底色冲突；亚克力下侧栏未选中文字使用更高对比墨色保证清晰可读。不再提供独立的「降低透明」开关，需要完全不透明时直接在背景材质中选择「纯色」。
 
 ### Primary Accent & Status Semantics
@@ -176,7 +174,7 @@ components:
 
 ## Elevation & Depth
 
-- 静止卡片与行卡依靠清晰表面反差与 1px 细腻描边建立层次，不堆砌装饰阴影；仅右侧请求详情抽屉使用柔和投影浮于内容之上。
+- 静止卡片与行卡依靠清晰表面反差与间距建立层次，不堆砌装饰阴影；仅右侧请求详情抽屉使用柔和投影浮于内容之上。
 - 背景材质选择「纯色」或环境不支持透明材质时自动使用完全不透明纯色画布。
 
 ## Shapes

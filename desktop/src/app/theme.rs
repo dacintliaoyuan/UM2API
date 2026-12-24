@@ -296,7 +296,7 @@ pub fn apply_palette(cx: &mut App) {
 
             // Multi-metric Argus chart series (cobalt, violet, emerald, amber, crimson)
             theme.chart_1 = hex(0x4da3ff);
-            theme.chart_2 = hex(0x8e75c5);
+            theme.chart_2 = hex(0x9c7cff);
             theme.chart_3 = hex(0x34d399);
             theme.chart_4 = hex(0xf59e0b);
             theme.chart_5 = hex(0xf87171);
