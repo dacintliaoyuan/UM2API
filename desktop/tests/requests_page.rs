@@ -255,6 +255,33 @@ fn cell_left_in_table(window: &mut VisualTestContext, row: usize, col: usize) ->
     }) - window.update(|window, _| window.find("requests-table").bounds().left())
 }
 
+fn cell_right_in_table(window: &mut VisualTestContext, row: usize, col: usize) -> Pixels {
+    window.update(|window, _| {
+        window
+            .find(format!("requests-cell-{row}-{col}"))
+            .bounds()
+            .right()
+    }) - window.update(|window, _| window.find("requests-table").bounds().left())
+}
+
+fn header_left_in_table(window: &mut VisualTestContext, col: usize) -> Pixels {
+    window.update(|window, _| {
+        window
+            .find(format!("requests-head-label-{col}"))
+            .bounds()
+            .left()
+    }) - window.update(|window, _| window.find("requests-table").bounds().left())
+}
+
+fn header_right_in_table(window: &mut VisualTestContext, col: usize) -> Pixels {
+    window.update(|window, _| {
+        window
+            .find(format!("requests-head-label-{col}"))
+            .bounds()
+            .right()
+    }) - window.update(|window, _| window.find("requests-table").bounds().left())
+}
+
 fn open_table_page(
     cx: &mut TestAppContext,
     dir: &TempDir,
@@ -423,6 +450,67 @@ fn request_table_keeps_a_large_wheel_step_inside_until_it_reaches_the_edge(
         "大步回到内层顶部时只让内层滚"
     );
     assert!(window.update(|window, _| window.find("requests-row-0").visible()));
+}
+
+#[gpui_kit::test]
+fn request_table_header_tracks_body_alignment_and_horizontal_scroll(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("requests-table-header-sync");
+    let (mut window, _page) = open_table_page(cx, &dir, 900., 60);
+
+    assert_eq!(
+        header_left_in_table(&mut window, 0),
+        cell_left_in_table(&mut window, 0, 0),
+        "时间表头应与数据左缘对齐"
+    );
+    assert_eq!(
+        header_left_in_table(&mut window, 1),
+        cell_left_in_table(&mut window, 0, 1),
+        "模型表头应与数据左缘对齐"
+    );
+    assert_eq!(
+        header_left_in_table(&mut window, 2),
+        cell_left_in_table(&mut window, 0, 2),
+        "结果表头应与徽章外缘对齐"
+    );
+    assert_eq!(
+        header_left_in_table(&mut window, 3),
+        cell_left_in_table(&mut window, 0, 3),
+        "首字耗时表头应与热力底色左缘对齐"
+    );
+    for col in 4..=6 {
+        assert_eq!(
+            header_right_in_table(&mut window, col),
+            cell_right_in_table(&mut window, 0, col),
+            "数值列表头应与数据右缘对齐"
+        );
+    }
+
+    let header_before = header_left_in_table(&mut window, 7);
+    let cell_before = cell_left_in_table(&mut window, 0, 7);
+    assert_eq!(header_before, cell_before);
+
+    let center = table_body_center(&mut window);
+    scroll_at(
+        &mut window,
+        center,
+        ScrollDelta::Pixels(point(px(-60.), px(0.))),
+    );
+    assert_eq!(
+        header_left_in_table(&mut window, 7),
+        header_before - px(60.),
+        "表头应随表体一起横向滚动"
+    );
+    assert_eq!(
+        cell_left_in_table(&mut window, 0, 7),
+        cell_before - px(60.),
+        "表体应保持横向滚动偏移"
+    );
+    assert_eq!(
+        header_left_in_table(&mut window, 7),
+        cell_left_in_table(&mut window, 0, 7),
+        "滚动后表头应与同一列数据对齐"
+    );
 }
 
 #[gpui_kit::test]
@@ -850,7 +938,7 @@ fn request_table_without_inner_overflow_still_scrolls_the_page(cx: &mut TestAppC
 }
 
 #[gpui_kit::test]
-fn an_interleaved_filter_keeps_the_old_list_and_pauses_paging(cx: &mut TestAppContext) {
+fn an_interleaved_filter_keeps_the_old_list_and_pauses_loading_earlier(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-page-interleave");
     let services = services(&dir);
@@ -876,7 +964,7 @@ fn an_interleaved_filter_keeps_the_old_list_and_pauses_paging(cx: &mut TestAppCo
 
     refresh(&mut window, &page);
     window.update(|window, _cx| {
-        assert_eq!(window.find("requests-status").label(), Some("本页 60 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 60 条"));
         assert!(window.find("requests-pagination").visible());
     });
 
@@ -890,18 +978,17 @@ fn an_interleaved_filter_keeps_the_old_list_and_pauses_paging(cx: &mut TestAppCo
         assert_eq!(window.find("requests-state").label(), Some("查询中…"));
         assert_eq!(
             window.find("requests-status").label(),
-            Some("本页 60 条"),
+            Some("已加载 60 条"),
             "the old page stays visible while the new filter is pending"
         );
         assert_eq!(window.find("requests-append").disabled(), Some(true));
         assert_eq!(window.find("requests-export").disabled(), Some(true));
-        assert_eq!(window.find("requests-page-older").disabled(), Some(true));
     });
 
     window.cx.run_until_parked();
     window.update(|window, cx| {
         assert_eq!(window.find("requests-state").label(), Some("空闲"));
-        assert_eq!(window.find("requests-status").label(), Some("本页 7 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 7 条"));
         assert_eq!(page.read(cx).filters().result, 2);
         assert!(window.find("requests-pagination").visible());
     });
@@ -928,7 +1015,7 @@ fn a_failed_read_keeps_the_last_result_and_retry_recovers(cx: &mut TestAppContex
 
     refresh(&mut window, &page);
     window.update(|window, cx| {
-        assert_eq!(window.find("requests-status").label(), Some("本页 1 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 1 条"));
         assert!(page.read(cx).filters().range == Range::Today);
     });
 
@@ -948,7 +1035,7 @@ fn a_failed_read_keeps_the_last_result_and_retry_recovers(cx: &mut TestAppContex
         assert_eq!(window.find("requests-export").disabled(), Some(true));
         assert_eq!(
             window.find("requests-status").label(),
-            Some("本页 1 条"),
+            Some("已加载 1 条"),
             "the last accepted page stays visible after a failure"
         );
     });
@@ -967,7 +1054,7 @@ fn a_failed_read_keeps_the_last_result_and_retry_recovers(cx: &mut TestAppContex
     window.update(|window, cx| window.render_frame(cx));
     window.update(|window, _cx| {
         assert_eq!(window.find("requests-state").label(), Some("空闲"));
-        assert_eq!(window.find("requests-status").label(), Some("本页 2 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 2 条"));
         assert_ne!(window.find("requests-export").disabled(), Some(true));
     });
     click(&mut window, "requests-export");
@@ -1650,7 +1737,7 @@ fn rereading_empty_logs_keeps_the_empty_outcome_without_claiming_old_rows(cx: &m
 }
 
 #[gpui_kit::test]
-fn the_status_line_counts_only_this_page_and_empty_hides_paging(cx: &mut TestAppContext) {
+fn the_status_line_counts_loaded_rows_and_empty_hides_the_footer(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-page-empty");
     let services = services(&dir);
@@ -1661,7 +1748,7 @@ fn the_status_line_counts_only_this_page_and_empty_hides_paging(cx: &mut TestApp
 
     refresh(&mut window, &page);
     window.update(|window, _cx| {
-        assert_eq!(window.find("requests-status").label(), Some("本页 0 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 0 条"));
         assert!(!window.find("requests-pagination").visible());
         assert_eq!(
             window.find("requests-pagination").bounds().size.height,
@@ -1706,7 +1793,7 @@ fn the_status_line_counts_only_this_page_and_empty_hides_paging(cx: &mut TestApp
             .try_find("requests-empty")
             .map_or(true, |empty| !empty.visible()));
         assert!(window.find("requests-pagination").visible());
-        assert_eq!(window.find("requests-status").label(), Some("本页 1 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 1 条"));
         assert_eq!(page.read(cx).filters().range, Range::All);
     });
 
@@ -1743,7 +1830,7 @@ fn keyword_filters_the_same_page_snapshot(cx: &mut TestAppContext) {
     window.update(|window, cx| window.render_frame(cx));
     window.update(|window, cx| {
         assert_eq!(page.read(cx).filters().keyword, "alpha");
-        assert_eq!(window.find("requests-status").label(), Some("本页 1 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 1 条"));
         assert_eq!(page.read(cx).rows()[0].model, "alpha");
     });
 
@@ -1754,7 +1841,7 @@ fn keyword_filters_the_same_page_snapshot(cx: &mut TestAppContext) {
     window.update(|window, cx| window.render_frame(cx));
     window.update(|window, cx| {
         assert_eq!(page.read(cx).filters().model, "beta");
-        assert_eq!(window.find("requests-status").label(), Some("本页 0 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 0 条"));
         assert!(!window.find("requests-pagination").visible());
     });
 }
@@ -1957,7 +2044,7 @@ fn export_csv_writes_every_page_of_the_current_filter(cx: &mut TestAppContext) {
     let (mut window, page, _) = open_page(cx, services, sources);
     refresh(&mut window, &page);
     window.update(|window, _| {
-        assert_eq!(window.find("requests-status").label(), Some("本页 60 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 60 条"));
     });
 
     click(&mut window, "requests-export");
@@ -2167,7 +2254,7 @@ fn diagnostics_yesterday_is_the_previous_beijing_day(cx: &mut TestAppContext) {
     click(&mut window, "requests-range-yesterday");
     render(&mut window);
     window.update(|window, _| {
-        assert_eq!(window.find("requests-status").label(), Some("本页 4 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 4 条"));
         assert_eq!(
             window.find("requests-cell-0-0").label(),
             Some("12-09 23:59:00")
@@ -2223,7 +2310,7 @@ fn diagnostics_retry_filter_includes_successful_retries_across_pages(cx: &mut Te
     click(&mut window, "requests-result-retried");
     render(&mut window);
     window.update(|window, cx| {
-        assert_eq!(window.find("requests-status").label(), Some("本页 2 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 2 条"));
         assert_eq!(page.read(cx).rows()[0].model, "recovered");
         assert_eq!(page.read(cx).rows()[1].result, "截断");
     });
@@ -2231,7 +2318,7 @@ fn diagnostics_retry_filter_includes_successful_retries_across_pages(cx: &mut Te
     click(&mut window, "requests-result-truncated");
     render(&mut window);
     window.update(|window, cx| {
-        assert_eq!(window.find("requests-status").label(), Some("本页 1 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 1 条"));
         assert_eq!(
             page.read(cx).rows()[0].request_id.as_deref(),
             Some(REQUEST_B)
@@ -2385,7 +2472,7 @@ fn diagnostics_metrics_cover_the_whole_filter_and_ignore_missing_durations(
     let (mut window, page, _) = open_page(cx, services(&dir), data);
     refresh(&mut window, &page);
     window.update(|window, cx| {
-        assert_eq!(window.find("requests-status").label(), Some("本页 60 条"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 60 条"));
         let cards = page.read(cx).kpi_cards();
         assert_eq!(
             cards

@@ -27,9 +27,9 @@ use gpui_kit::component::{ActiveTheme as _, IconName, Size as ComponentSize};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
-    div, linear_color_stop, linear_gradient, point, px, AnyElement, App, Bounds, Context, Div,
-    Entity, HitboxBehavior, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent,
-    ScrollHandle, SharedString, Stateful, Styled, Subscription, Task, Window,
+    div, linear_color_stop, linear_gradient, px, AnyElement, App, Bounds, Context, Div, Entity,
+    HitboxBehavior, IntoElement, ParentElement, Pixels, Point, Render, ScrollEvent, ScrollHandle,
+    SharedString, Stateful, Styled, Subscription, Task, TextAlign, Window,
 };
 
 use crate::app::components::{
@@ -127,51 +127,48 @@ impl TableDelegate for RequestsTableDelegate {
             1 => Column::new("model", "模型").width(px(180.)),
             2 => Column::new("result", "结果").width(px(92.)),
             3 => Column::new("first_token", "首字耗时").width(px(112.)),
-            4 => Column::new("duration", "耗时").width(px(100.)),
-            5 => Column::new("rate", "速度").width(px(86.)),
-            6 => Column::new("tokens", "Token").width(px(106.)),
+            4 => Column::new("duration", "耗时").width(px(100.)).text_right(),
+            5 => Column::new("rate", "速度").width(px(86.)).text_right(),
+            6 => Column::new("tokens", "Token").width(px(106.)).text_right(),
             _ => Column::new("request_id", "请求 ID").width(px(300.)),
         };
         column.resizable(false).movable(false)
     }
 
-    fn render_header(
+    fn render_th(
         &mut self,
+        col_ix: usize,
         _window: &mut Window,
         cx: &mut Context<TableState<Self>>,
-    ) -> Stateful<Div> {
-        let mut header = div()
-            .id("requests-table-head")
-            .h_flex()
+    ) -> impl IntoElement {
+        let column = self.column(col_ix, cx);
+        let right = column.align == TextAlign::Right;
+        div()
+            .id(format!("requests-sort-{col_ix}"))
+            .test_support()
+            .aria_label(column.name.clone())
+            .cursor_pointer()
+            .on_click(cx.listener(move |table, _, _, cx| {
+                let d = table.delegate_mut();
+                d.order = Some((col_ix, d.order == Some((col_ix, false))));
+                d.sort();
+                table.clear_selection(cx);
+                cx.notify();
+            }))
             .w_full()
-            .h(px(32.))
+            .h_full()
+            .flex()
             .items_center()
-            .flex_shrink_0()
             .text_xs()
             .font_medium()
-            .text_color(cx.theme().table_head_foreground);
-        for col_ix in 0..self.columns_count(cx) {
-            let column = self.column(col_ix, cx);
-            header = header.child(
+            .text_color(cx.theme().table_head_foreground)
+            .when(right, |this| this.justify_end().text_right())
+            .child(
                 div()
-                    .id(format!("requests-sort-{col_ix}"))
+                    .id(format!("requests-head-label-{col_ix}"))
                     .test_support()
-                    .aria_label(column.name.clone())
-                    .cursor_pointer()
-                    .on_click(cx.listener(move |table, _, _, cx| {
-                        let d = table.delegate_mut();
-                        d.order = Some((col_ix, d.order == Some((col_ix, false))));
-                        d.sort();
-                        table.clear_selection(cx);
-                        cx.notify();
-                    }))
-                    .w(column.width)
-                    .flex_shrink_0()
-                    .px_2()
                     .child(column.name),
-            );
-        }
-        header
+            )
     }
 
     fn render_tr(
@@ -268,7 +265,6 @@ impl TableDelegate for RequestsTableDelegate {
                     .id(format!("requests-cell-{row_ix}-{col_ix}"))
                     .test_support()
                     .w_full()
-                    .px(px(6.))
                     .py(px(2.))
                     .rounded_sm()
                     .overflow_hidden()
@@ -900,15 +896,9 @@ impl RequestsPage {
         self.manual_refresh = false;
         self.query = QueryState::Idle;
         match outcome {
-            RequestReadOutcome::Replaced { reset_scroll } => {
+            RequestReadOutcome::Replaced => {
                 self.failure = None;
                 self.sync_page(cx);
-                if reset_scroll {
-                    self.scroll_handle.set_offset(point(px(0.), px(0.)));
-                    if let Some(table) = &self.table {
-                        table.update(cx, |table, cx| table.scroll_to_row(0, cx));
-                    }
-                }
                 if self.sources.nav.selected_request().is_none() {
                     self.detail = None;
                 }
@@ -1348,7 +1338,7 @@ impl RequestsPage {
 
     fn table_card(&self, covered: bool, cx: &mut Context<Self>) -> AnyElement {
         let rows = self.sources.nav.rows();
-        let status_text = format!("本页 {} 条", rows.len());
+        let status_text = format!("已加载 {} 条", rows.len());
         let state_label = match self.query {
             QueryState::Idle => "空闲",
             QueryState::Loading => "查询中…",
@@ -1536,40 +1526,21 @@ impl RequestsPage {
     }
 
     fn pagination(&self, cx: &mut Context<Self>) -> AnyElement {
-        let (previous, next, append) = self.sources.nav.navigation();
+        let append = self.sources.nav.can_append();
         let weak = cx.entity().downgrade();
-        let page_button = |id: &'static str, label: &'static str, direction: i32, enabled: bool| {
-            let weak = weak.clone();
-            Button::new(id)
-                .small()
-                .label(label)
-                .disabled(!enabled)
-                .on_click(move |_, _, cx| {
-                    if let Some(this) = weak.upgrade() {
-                        this.update(cx, |this, cx| {
-                            if let Some(read) = this.sources.nav.page(direction) {
-                                this.start_read(read, cx);
-                            }
-                        });
-                    }
-                })
-        };
-        let append_button = {
-            let weak = weak.clone();
-            Button::new("requests-append")
-                .small()
-                .label("加载更早")
-                .disabled(!append)
-                .on_click(move |_, _, cx| {
-                    if let Some(this) = weak.upgrade() {
-                        this.update(cx, |this, cx| {
-                            if let Some(read) = this.sources.nav.append() {
-                                this.start_read(read, cx);
-                            }
-                        });
-                    }
-                })
-        };
+        let append_button = Button::new("requests-append")
+            .small()
+            .label("加载更早")
+            .disabled(!append)
+            .on_click(move |_, _, cx| {
+                if let Some(this) = weak.upgrade() {
+                    this.update(cx, |this, cx| {
+                        if let Some(read) = this.sources.nav.append() {
+                            this.start_read(read, cx);
+                        }
+                    });
+                }
+            });
         let show = !self.sources.nav.rows().is_empty();
         // The empty state keeps only 「扩大时间范围 / 刷新」. The footer element
         // stays addressable for tests but renders no children, so it is invisible
@@ -1581,15 +1552,9 @@ impl RequestsPage {
             .when(show, |this| {
                 this.child(
                     h_flex()
-                        .justify_between()
+                        .justify_end()
                         .items_center()
                         .gap_2()
-                        .child(
-                            h_flex()
-                                .gap_2()
-                                .child(page_button("requests-page-older", "较早", 1, next))
-                                .child(page_button("requests-page-newer", "较新", -1, previous)),
-                        )
                         .child(append_button),
                 )
             })
@@ -1815,7 +1780,7 @@ fn empty_page() -> RequestPage {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use gpui_kit::size;
+    use gpui_kit::{point, size};
 
     fn bounds() -> Bounds<Pixels> {
         Bounds::new(point(px(100.), px(200.)), size(px(400.), px(300.)))

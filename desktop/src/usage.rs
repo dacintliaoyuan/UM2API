@@ -541,7 +541,7 @@ impl RequestRead {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RequestReadOutcome {
-    Replaced { reset_scroll: bool },
+    Replaced,
     Appended { added: usize },
     HistoryEnd,
     Failed(String),
@@ -549,11 +549,7 @@ pub enum RequestReadOutcome {
 
 #[derive(Clone)]
 enum RequestChange {
-    Replace {
-        /// The first page has an empty stack. Its successors have anchors.
-        anchors: Vec<String>,
-        reset_scroll: bool,
-    },
+    Replace,
     Append,
 }
 
@@ -574,7 +570,6 @@ enum RequestReadState {
 struct DisplayedRequests {
     filters: RequestFilters,
     now: i64,
-    anchors: Vec<String>,
     page: RequestPage,
     append_cursor: Option<String>,
 }
@@ -608,14 +603,12 @@ impl RequestNav {
             if matches!(pending.change, RequestChange::Append))
     }
 
-    pub fn navigation(&self) -> (bool, bool, bool) {
+    pub fn can_append(&self) -> bool {
         match &self.displayed {
-            Some(displayed) if matches!(self.read, RequestReadState::Idle) => (
-                !displayed.anchors.is_empty(),
-                displayed.page.earlier.is_some(),
-                displayed.append_cursor.is_some(),
-            ),
-            _ => (false, false, false),
+            Some(displayed) if matches!(self.read, RequestReadState::Idle) => {
+                displayed.append_cursor.is_some()
+            }
+            _ => false,
         }
     }
 
@@ -624,33 +617,12 @@ impl RequestNav {
     }
 
     pub fn query(&mut self, filters: RequestFilters, now: i64) -> RequestRead {
-        self.replace(filters, now, Vec::new(), false)
-    }
-
-    pub fn page(&mut self, direction: i32) -> Option<RequestRead> {
-        let displayed = self.idle_page()?;
-        let mut anchors = displayed.anchors.clone();
-        match direction {
-            1 => anchors.push(displayed.page.earlier.clone()?),
-            -1 => {
-                anchors.pop()?;
-            }
-            _ => return None,
-        }
-        Some(self.replace(displayed.filters.clone(), displayed.now, anchors, true))
+        self.replace(filters, now)
     }
 
     pub fn refresh(&mut self, now: i64) -> Option<RequestRead> {
         let displayed = self.idle_page()?;
-        let beijing_day = |ms: i64| ms.saturating_add(28_800_000).div_euclid(86_400_000);
-        let anchors = if matches!(displayed.filters.range, Range::Today | Range::Yesterday)
-            && beijing_day(displayed.now) != beijing_day(now)
-        {
-            Vec::new()
-        } else {
-            displayed.anchors.clone()
-        };
-        Some(self.replace(displayed.filters.clone(), now, anchors, false))
+        Some(self.replace(displayed.filters.clone(), now))
     }
 
     pub fn append(&mut self) -> Option<RequestRead> {
@@ -709,10 +681,7 @@ impl RequestNav {
             return Some(RequestReadOutcome::Failed(page.message));
         }
         Some(match pending.change {
-            RequestChange::Replace {
-                anchors,
-                reset_scroll,
-            } => {
+            RequestChange::Replace => {
                 if self
                     .selected
                     .as_ref()
@@ -723,11 +692,10 @@ impl RequestNav {
                 self.displayed = Some(DisplayedRequests {
                     filters: pending.read.snapshot.filters,
                     now: pending.read.snapshot.now,
-                    anchors,
                     append_cursor: page.earlier.clone(),
                     page,
                 });
-                RequestReadOutcome::Replaced { reset_scroll }
+                RequestReadOutcome::Replaced
             }
             RequestChange::Append => {
                 let displayed = self.displayed.as_mut().expect("append requires a page");
@@ -782,25 +750,13 @@ impl RequestNav {
         }
     }
 
-    fn replace(
-        &mut self,
-        filters: RequestFilters,
-        now: i64,
-        anchors: Vec<String>,
-        reset_scroll: bool,
-    ) -> RequestRead {
+    fn replace(&mut self, filters: RequestFilters, now: i64) -> RequestRead {
         let snapshot = RequestSnapshot {
             filters,
             now,
-            cursor: anchors.last().cloned(),
+            cursor: None,
         };
-        self.start(
-            snapshot,
-            RequestChange::Replace {
-                anchors,
-                reset_scroll,
-            },
-        )
+        self.start(snapshot, RequestChange::Replace)
     }
 
     fn start(&mut self, snapshot: RequestSnapshot, change: RequestChange) -> RequestRead {

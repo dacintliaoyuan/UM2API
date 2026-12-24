@@ -3,8 +3,8 @@
 //! of history instead of a second hint beside it.
 //!
 //! The tests drive the same public seam the window uses: `read_requests` reads one
-//! page from the ledger and `RequestNav` owns the page anchor and the separate
-//! 加载更早 cursor. The page-level 较新/较早 navigation stays independent.
+//! page from the ledger and `RequestNav` owns the append cursor and the displayed
+//! rows.
 
 mod common;
 
@@ -182,8 +182,7 @@ fn loading_earlier_appends_older_rows_after_the_displayed_ones() {
         .collect::<HashSet<_>>();
     assert_eq!(keys.len(), 65, "the appended rows must not repeat");
     assert!(nav.rows().windows(2).all(|pair| pair[0].at >= pair[1].at));
-    assert!(nav.append().is_none(), "the history ended");
-    assert_eq!(nav.page(1).unwrap().snapshot().cursor, first.earlier);
+    assert!(!nav.can_append(), "the history ended");
 }
 
 #[test]
@@ -205,11 +204,7 @@ fn an_empty_older_page_keeps_the_rows_and_reports_no_more() {
     );
     assert_eq!(nav.rows(), rows);
     assert!(nav.append().is_none(), "the history ended");
-    assert_eq!(
-        nav.page(1).unwrap().snapshot().cursor.as_deref(),
-        Some("page-cursor"),
-        "较早 keeps its own cursor"
-    );
+    assert!(!nav.can_append());
 }
 
 #[test]
@@ -248,7 +243,7 @@ fn a_new_filter_invalidates_late_append_and_holds_previous_results_until_retry_s
     assert_eq!(query.snapshot().cursor, None);
     assert_eq!(nav.current_page(), Some(&before));
     assert_eq!(nav.selected_request(), Some("key-a"));
-    assert!(nav.page(1).is_none());
+    assert!(!nav.can_append());
     assert!(nav.append().is_none());
 
     let mut failure = page(Vec::new(), None, Coverage::Unavailable);
@@ -259,8 +254,7 @@ fn a_new_filter_invalidates_late_append_and_holds_previous_results_until_retry_s
     );
     assert_eq!(nav.current_page(), Some(&before));
     assert!(nav.accepts_detail(&selected));
-    assert_eq!(nav.navigation(), (false, false, false));
-    assert!(nav.page(1).is_none());
+    assert!(!nav.can_append());
     assert!(nav.append().is_none());
     assert!(
         nav.refresh(3000).is_none(),
@@ -287,13 +281,11 @@ fn a_new_filter_invalidates_late_append_and_holds_previous_results_until_retry_s
     replacement.chart.models.push("beta".into());
     assert_eq!(
         nav.finish(&retry, replacement.clone()),
-        Some(RequestReadOutcome::Replaced {
-            reset_scroll: false
-        }),
+        Some(RequestReadOutcome::Replaced),
     );
     assert_eq!(nav.current_page(), Some(&replacement));
     assert!(nav.accepts_detail(&selected));
-    assert_eq!(nav.navigation(), (false, true, true));
+    assert!(nav.can_append());
     let append = nav.append().unwrap();
     assert_eq!(append.snapshot().filters, changed_filters);
     assert_eq!(append.snapshot().now, 2000);
@@ -301,7 +293,7 @@ fn a_new_filter_invalidates_late_append_and_holds_previous_results_until_retry_s
 }
 
 #[test]
-fn a_page_read_restarts_loading_earlier_from_that_page() {
+fn a_refresh_restarts_loading_earlier_from_the_refreshed_page() {
     let mut nav = RequestNav::default();
     load_page(
         &mut nav,
@@ -311,19 +303,19 @@ fn a_page_read_restarts_loading_earlier_from_that_page() {
             Coverage::Complete,
         ),
     );
-    let next = nav.page(1).unwrap();
-    assert_eq!(next.snapshot().cursor.as_deref(), Some("page-1"));
+    let refresh = nav.refresh(3000).unwrap();
+    assert_eq!(refresh.snapshot().cursor, None);
     assert_eq!(nav.rows()[0].key, "key-a");
     assert_eq!(
         nav.finish(
-            &next,
+            &refresh,
             page(
                 vec![usage_row("key-c", "11-20 00:00:00")],
                 Some("page-2".into()),
                 Coverage::Complete,
             )
         ),
-        Some(RequestReadOutcome::Replaced { reset_scroll: true }),
+        Some(RequestReadOutcome::Replaced),
     );
     assert_eq!(nav.rows()[0].key, "key-c");
     assert_eq!(
