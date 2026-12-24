@@ -2655,10 +2655,7 @@ impl RequestSource {
         match self {
             Self::All => true,
             Self::Daily => event.request_source.as_deref() == Some("daily"),
-            Self::Test => matches!(
-                event.request_source.as_deref(),
-                Some("speed_test" | "context_probe")
-            ),
+            Self::Test => matches!(event.request_source.as_deref(), Some("speed_test")),
         }
     }
 }

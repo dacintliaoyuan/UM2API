@@ -267,10 +267,7 @@ impl Speed {
 
 impl ModelsPage {
     pub(super) fn start_speed(&mut self, cx: &mut Context<Self>) {
-        if self.speed.running
-            || self.probe.as_ref().is_some_and(|p| p.running)
-            || self.selection.is_empty()
-        {
+        if self.speed.running || self.selection.is_empty() {
             return;
         }
         if !self.services.gateway_running() {

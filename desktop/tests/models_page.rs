@@ -1,16 +1,14 @@
 //! Window-level tests for the model catalog page (#173).
 //!
 //! The page is exercised through the visible GPUI elements: the catalog refresh,
-//! the per-row model-id copy, the batch probe progress/stop and the collapsible
-//! history. The fake readers count every call so a refresh that silently started a
-//! probe fails the test.
+//! the per-row model-id copy, the model selection and the collapsible history.
 
 mod common;
 
 #[path = "common/desktop_identity.rs"]
 mod desktop_identity;
 
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -28,7 +26,7 @@ use um_desktop::app::pages::models::{ModelSources, ModelsPage};
 use um_desktop::app::services::Services;
 use um_desktop::config::DesktopConfig;
 use um_desktop::gateway::{ControlToken, GatewayState, GatewayStatus, InstancePaths, Ownership};
-use um_desktop::models::{CatalogReader, ProbeClient};
+use um_desktop::models::CatalogReader;
 
 fn catalog_payload() -> Value {
     json!({
@@ -53,50 +51,15 @@ fn catalog_payload() -> Value {
     })
 }
 
-fn history_probe_snapshot() -> Value {
-    json!({
-        "running": false,
-        "stop_requested": false,
-        "queue": [],
-        "records": [{
-            "model_id": "fixture-model-a",
-            "status": "verified",
-            "observed_floor": 256000,
-            "history": [{
-                "status": "verified",
-                "observed_floor": 256000,
-                "last_run": "2026-12-10T10:00:00Z",
-            }],
-        }],
-        "budget": {"max_requests": 20, "max_tokens": 64},
-    })
-}
-
-fn empty_probe_snapshot() -> Value {
-    json!({
-        "running": false,
-        "stop_requested": false,
-        "queue": [],
-        "records": [],
-        "budget": {"max_requests": 20, "max_tokens": 64},
-    })
-}
-
 struct FakeCatalog {
     payload: Mutex<Result<Value, String>>,
-    reads: AtomicUsize,
 }
 
 impl FakeCatalog {
     fn new(payload: Value) -> Self {
         Self {
             payload: Mutex::new(Ok(payload)),
-            reads: AtomicUsize::new(0),
         }
-    }
-
-    fn reads(&self) -> usize {
-        self.reads.load(Ordering::SeqCst)
     }
 }
 
@@ -107,109 +70,10 @@ impl CatalogReader for FakeCatalog {
         _token: &ControlToken,
         _fresh: bool,
     ) -> Result<Value, String> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
         self.payload
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
-    }
-}
-
-struct FakeProbe {
-    snapshot: Mutex<Value>,
-    fail_next_read: AtomicBool,
-    starts: AtomicUsize,
-    stops: AtomicUsize,
-    reads: AtomicUsize,
-    batch: Mutex<Vec<String>>,
-}
-
-impl FakeProbe {
-    fn new(snapshot: Value) -> Self {
-        Self {
-            snapshot: Mutex::new(snapshot),
-            fail_next_read: AtomicBool::new(false),
-            starts: AtomicUsize::new(0),
-            stops: AtomicUsize::new(0),
-            reads: AtomicUsize::new(0),
-            batch: Mutex::new(Vec::new()),
-        }
-    }
-
-    fn fail_next_read(&self) {
-        self.fail_next_read.store(true, Ordering::SeqCst);
-    }
-
-    fn starts(&self) -> usize {
-        self.starts.load(Ordering::SeqCst)
-    }
-
-    fn stops(&self) -> usize {
-        self.stops.load(Ordering::SeqCst)
-    }
-
-    fn batch(&self) -> Vec<String> {
-        self.batch
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone()
-    }
-}
-
-impl ProbeClient for FakeProbe {
-    fn read_probes(&self, _base_url: &str, _token: &ControlToken) -> Result<Value, String> {
-        self.reads.fetch_add(1, Ordering::SeqCst);
-        if self.fail_next_read.swap(false, Ordering::SeqCst) {
-            return Err("connection refused，本机网关未运行，暂时无法读取当前上下文探测状态，请检查网关后重试".to_string());
-        }
-        Ok(self
-            .snapshot
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .clone())
-    }
-
-    fn start_probes(
-        &self,
-        _base_url: &str,
-        _token: &ControlToken,
-        models: &[String],
-    ) -> Result<Value, String> {
-        self.starts.fetch_add(1, Ordering::SeqCst);
-        *self
-            .batch
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = models.to_vec();
-        let queue: Vec<Value> = models
-            .iter()
-            .map(|id| json!({"model_id": id, "status": "pending"}))
-            .collect();
-        *self
-            .snapshot
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = json!({
-            "running": true,
-            "stop_requested": false,
-            "queue": queue,
-            "records": [],
-            "budget": {"max_requests": 20, "max_tokens": 64},
-        });
-        Ok(json!({"status": "started", "queued": models.len()}))
-    }
-
-    fn stop_probes(&self, _base_url: &str, _token: &ControlToken) -> Result<Value, String> {
-        self.stops.fetch_add(1, Ordering::SeqCst);
-        *self
-            .snapshot
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner()) = json!({
-            "running": false,
-            "stop_requested": true,
-            "queue": [],
-            "records": [],
-            "budget": {"max_requests": 20, "max_tokens": 64},
-        });
-        Ok(json!({"status": "stopping", "stopped": true}))
     }
 }
 
@@ -273,39 +137,6 @@ fn open_page(
 }
 
 #[gpui_kit::test]
-fn refreshing_the_catalog_never_starts_a_probe(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let dir = TempDir::new("models-refresh");
-    let catalog = Arc::new(FakeCatalog::new(catalog_payload()));
-    let probe = Arc::new(FakeProbe::new(empty_probe_snapshot()));
-    let sources = ModelSources {
-        catalog: catalog.clone(),
-        probe: probe.clone(),
-    };
-    let (mut window, _page, _) = open_page(cx, services(&dir), sources);
-
-    assert!(find(&mut window, "model-row-fixture-model-a").visible());
-    assert_eq!(catalog.reads(), 1, "页面启动读取一次目录");
-    assert_eq!(probe.starts(), 0, "读取目录不是探测");
-
-    click(&mut window, "models-refresh");
-    window.cx.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-
-    assert!(catalog.reads() >= 2, "刷新按钮必须重新读取目录");
-    assert_eq!(probe.starts(), 0, "刷新目录绝不能自动探测");
-    let status = find(&mut window, "models-catalog-status");
-    assert!(
-        status
-            .label()
-            .unwrap_or_default()
-            .contains("已从 UM 取到最新目录"),
-        "{:?}",
-        status.label()
-    );
-}
-
-#[gpui_kit::test]
 fn manual_refresh_shows_a_busy_action_then_the_failure_and_keeps_rows(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("models-manual-refresh");
@@ -315,7 +146,6 @@ fn manual_refresh_shows_a_busy_action_then_the_failure_and_keeps_rows(cx: &mut T
         services(&dir),
         ModelSources {
             catalog: catalog.clone(),
-            probe: Arc::new(FakeProbe::new(empty_probe_snapshot())),
         },
     );
     *catalog.payload.lock().unwrap() = Err("目录服务不可用".into());
@@ -366,11 +196,30 @@ fn catalog_uses_the_remaining_height_and_reflows_with_history(cx: &mut TestAppCo
         item["name"] = json!(format!("Fixture {suffix}"));
         items.push(item);
     }
+    // 历史区只喂测速样本：先落一条测速记录，展开历史时才有一行可重排。
+    let service = services(&dir);
+    std::fs::write(
+        service.paths.instance_dir.join("model-speed.jsonl"),
+        format!(
+            "{}\n",
+            json!({
+                "model": "fixture-model-a",
+                "standard": false,
+                "report": null,
+                "time": "2026-12-10 18:00:00",
+                "request_id": null,
+                "first_ms": 120.0,
+                "total_ms": 480.0,
+                "output": 17,
+                "result": "成功",
+            })
+        ),
+    )
+    .expect("speed history");
     let sources = ModelSources {
         catalog: Arc::new(FakeCatalog::new(catalog)),
-        probe: Arc::new(FakeProbe::new(history_probe_snapshot())),
     };
-    let (mut window, _, handle) = open_page(cx, services(&dir), sources);
+    let (mut window, _, handle) = open_page(cx, service, sources);
     let remaining_height = |win: &mut VisualTestContext| {
         win.update(|w, _| {
             let area = w.find("page-models-scroll").bounds();
@@ -435,7 +284,6 @@ fn vertical_wheel_over_the_catalog_does_not_hide_the_model_ids(cx: &mut TestAppC
     let dir = TempDir::new("catalog-scroll-axis");
     let sources = ModelSources {
         catalog: Arc::new(FakeCatalog::new(catalog_payload())),
-        probe: Arc::new(FakeProbe::new(empty_probe_snapshot())),
     };
     let (mut window, _, handle) = open_page(cx, services(&dir), sources);
     window
@@ -471,7 +319,6 @@ fn idle_catalog_prioritizes_models_and_actions_in_a_small_window(cx: &mut TestAp
         services(&dir),
         ModelSources {
             catalog: Arc::new(FakeCatalog::new(catalog_payload())),
-            probe: Arc::new(FakeProbe::new(empty_probe_snapshot())),
         },
     );
     window
@@ -499,7 +346,6 @@ fn idle_catalog_prioritizes_models_and_actions_in_a_small_window(cx: &mut TestAp
             "models-history-toggle",
             "models-select-all",
             "models-start-speed",
-            "models-start-probe",
             "model-copy-fixture-model-a",
         ] {
             let bounds = w.find(id).bounds();
@@ -525,12 +371,10 @@ fn identical_names_use_one_line_without_losing_missing_readings(cx: &mut TestApp
             {"id":"atlas","name":"atlas","efforts":[]},
             {"id":"lotus","name":"lotus","efforts":[]}
         ]}))),
-        probe: Arc::new(FakeProbe::new(empty_probe_snapshot())),
     };
     let (mut window, _, _) = open_page(cx, services(&dir), sources);
     for (key, name) in [
         ("context", "声明 未知"),
-        ("probe-summary", "实测 未测"),
         ("first", "首字 未知"),
         ("rate", "整次 未知"),
     ] {
@@ -557,7 +401,6 @@ fn zoomed_catalog_keeps_model_identity_inside_its_row(cx: &mut TestAppContext) {
     let dir = TempDir::new("models-zoom");
     let sources = ModelSources {
         catalog: Arc::new(FakeCatalog::new(catalog_payload())),
-        probe: Arc::new(FakeProbe::new(empty_probe_snapshot())),
     };
     let (mut window, _, handle) = open_page(cx, services(&dir), sources);
     window
@@ -587,10 +430,8 @@ fn copying_a_model_id_shows_the_copied_feedback(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("models-copy");
     let catalog = Arc::new(FakeCatalog::new(catalog_payload()));
-    let probe = Arc::new(FakeProbe::new(empty_probe_snapshot()));
     let sources = ModelSources {
         catalog: catalog.clone(),
-        probe: probe.clone(),
     };
     let (mut window, _page, _) = open_page(cx, services(&dir), sources);
 
@@ -611,245 +452,6 @@ fn copying_a_model_id_shows_the_copied_feedback(cx: &mut TestAppContext) {
         find(&mut window, "model-copy-fixture-model-a").label(),
         Some("复制模型 ID · fixture-model-a")
     );
-}
-
-#[gpui_kit::test]
-fn selecting_all_never_tests_a_removed_model_from_history(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let dir = TempDir::new("models-removed");
-    let mut snapshot = history_probe_snapshot();
-    snapshot["records"][0]["model_id"] = json!("removed-model");
-    let probe = Arc::new(FakeProbe::new(snapshot));
-    let (mut w, _, _) = open_page(
-        cx,
-        services(&dir),
-        ModelSources {
-            catalog: Arc::new(FakeCatalog::new(catalog_payload())),
-            probe: probe.clone(),
-        },
-    );
-    click(&mut w, "models-select-all");
-    render(&mut w);
-    assert_eq!(
-        find(&mut w, "models-selection-count").label(),
-        Some("已选 2 个模型")
-    );
-    click(&mut w, "models-start-probe");
-    render(&mut w);
-    assert_eq!(probe.batch(), ["fixture-model-a", "fixture-model-b"]);
-}
-
-#[gpui_kit::test]
-fn selecting_models_runs_a_batch_and_stops_it(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let dir = TempDir::new("models-probe");
-    let catalog = Arc::new(FakeCatalog::new(catalog_payload()));
-    let probe = Arc::new(FakeProbe::new(empty_probe_snapshot()));
-    let sources = ModelSources {
-        catalog: catalog.clone(),
-        probe: probe.clone(),
-    };
-    let (mut window, _page, _) = open_page(cx, services(&dir), sources);
-
-    window.update(|window, cx| {
-        window.click("model-select-fixture-model-a", cx);
-        window.click("model-select-fixture-model-b", cx);
-        window.render_frame(cx);
-    });
-    let selection = find(&mut window, "models-selection-count");
-    assert_eq!(selection.label(), Some("已选 2 个模型"));
-
-    click(&mut window, "models-clear-selection");
-    window.cx.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-    assert!(try_find(&mut window, "models-selection-count").is_none());
-    assert!(try_find(&mut window, "models-clear-selection").is_none());
-    assert_eq!(
-        find(&mut window, "models-start-probe").disabled(),
-        Some(true)
-    );
-    click(&mut window, "models-select-all");
-    window.cx.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-    assert_eq!(
-        find(&mut window, "models-selection-count").label(),
-        Some("已选 2 个模型")
-    );
-
-    click(&mut window, "models-start-probe");
-    window.cx.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-
-    assert_eq!(probe.starts(), 1);
-    assert_eq!(probe.batch(), ["fixture-model-a", "fixture-model-b"]);
-    let status = find(&mut window, "models-probe-status");
-    assert!(
-        status.label().unwrap_or_default().contains("上下文探测"),
-        "{:?}",
-        status.label()
-    );
-    let progress = find(&mut window, "models-progress");
-    assert_eq!(progress.label(), Some("已完成 0/2 · 排队 2"));
-    assert!(find(&mut window, "models-stop-probe").visible());
-    assert_eq!(
-        find(&mut window, "model-select-fixture-model-a").disabled(),
-        Some(true)
-    );
-
-    click(&mut window, "models-stop-probe");
-    window.cx.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-    assert_eq!(probe.stops(), 1);
-    let status = find(&mut window, "models-probe-status");
-    assert!(
-        status.label().unwrap_or_default().contains("已请求停止"),
-        "{:?}",
-        status.label()
-    );
-
-    window
-        .cx
-        .executor()
-        .advance_clock(Duration::from_millis(600));
-    window.cx.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-    let status = find(&mut window, "models-probe-status");
-    assert!(
-        status.label().unwrap_or_default().contains("探测已停止"),
-        "{:?}",
-        status.label()
-    );
-}
-
-#[gpui_kit::test]
-fn the_history_is_collapsed_and_expands_to_an_empty_state(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let dir = TempDir::new("models-history-empty");
-    let catalog = Arc::new(FakeCatalog::new(catalog_payload()));
-    let probe = Arc::new(FakeProbe::new(empty_probe_snapshot()));
-    let sources = ModelSources {
-        catalog: catalog.clone(),
-        probe: probe.clone(),
-    };
-    let (mut window, _page, _) = open_page(cx, services(&dir), sources);
-
-    assert!(
-        try_find(&mut window, "models-history-body").is_none(),
-        "历史探测记录默认折叠"
-    );
-    click(&mut window, "models-history-toggle");
-    window.update(|window, cx| window.render_frame(cx));
-    assert!(find(&mut window, "models-history-body").visible());
-    assert_eq!(
-        find(&mut window, "models-history-empty").label(),
-        Some("尚未执行上下文探测")
-    );
-}
-
-#[gpui_kit::test]
-fn the_history_shows_a_past_probe_result_when_expanded(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let dir = TempDir::new("models-history-row");
-    let catalog = Arc::new(FakeCatalog::new(catalog_payload()));
-    let probe = Arc::new(FakeProbe::new(history_probe_snapshot()));
-    let sources = ModelSources {
-        catalog: catalog.clone(),
-        probe: probe.clone(),
-    };
-    let (mut window, _page, _) = open_page(cx, services(&dir), sources);
-
-    click(&mut window, "models-history-toggle");
-    window.cx.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-
-    let row = find(&mut window, "models-history-row-0");
-    assert!(row.visible());
-    let label = row.label().unwrap_or_default();
-    assert!(label.contains("fixture-model-a"), "{label}");
-    assert!(label.contains("已验证"), "{label}");
-}
-
-#[gpui_kit::test]
-fn a_failed_probe_read_keeps_the_reason_and_retry_recovers(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let dir = TempDir::new("models-probe-failure");
-    let catalog = Arc::new(FakeCatalog::new(catalog_payload()));
-    let probe = Arc::new(FakeProbe::new(empty_probe_snapshot()));
-    probe.fail_next_read();
-    let sources = ModelSources {
-        catalog: catalog.clone(),
-        probe: probe.clone(),
-    };
-    let (mut window, _page, handle) = open_page(cx, services(&dir), sources);
-    window
-        .cx
-        .simulate_window_resize(handle, size(px(484.), px(420.)));
-    window.update(|w, cx| w.render_frame(cx));
-    let panel = find(&mut window, "models-probe-panel").bounds();
-    let status = find(&mut window, "models-probe-status");
-    assert!(status.bounds().right() < panel.right(), "错误说明应换行");
-    assert!(status.bounds().size.height > px(27.), "长错误不能压成一行");
-    assert!(find(&mut window, "models-start-probe").bounds().right() <= panel.right());
-    assert!(
-        status
-            .label()
-            .unwrap_or_default()
-            .contains("读取上下文探测失败：connection refused"),
-        "{:?}",
-        status.label()
-    );
-    assert!(find(&mut window, "models-probe-retry").visible());
-
-    click(&mut window, "models-probe-retry");
-    window.cx.run_until_parked();
-    window.update(|window, cx| window.render_frame(cx));
-
-    assert!(
-        try_find(&mut window, "models-probe-status").is_none(),
-        "空闲时不显示未执行说明"
-    );
-    assert!(find(&mut window, "model-row-fixture-model-a").visible());
-    assert!(
-        try_find(&mut window, "models-probe-retry").is_none(),
-        "恢复后不再显示重试"
-    );
-}
-
-#[gpui_kit::test]
-fn catalog_sorts_numeric_declarations_separately_from_verified_floors(cx: &mut TestAppContext) {
-    cx.update(gpui_kit::init);
-    let dir = TempDir::new("models-sort");
-    let probe = Arc::new(FakeProbe::new(history_probe_snapshot()));
-    let (mut w, _, _) = open_page(
-        cx,
-        services(&dir),
-        ModelSources {
-            catalog: Arc::new(FakeCatalog::new(catalog_payload())),
-            probe: probe.clone(),
-        },
-    );
-    assert_eq!(
-        find(&mut w, "model-context-fixture-model-a").label(),
-        Some("声明 128,000 Token")
-    );
-    assert_eq!(
-        find(&mut w, "model-probe-summary-fixture-model-a").label(),
-        Some("实测 ≥ 256,000 Token")
-    );
-    click(&mut w, "model-select-fixture-model-a");
-    click(&mut w, "models-sort-context");
-    w.update(|window, cx| window.render_frame(cx));
-    let y = |w: &mut VisualTestContext, id| find(w, id).bounds().origin.y;
-    assert!(y(&mut w, "model-row-fixture-model-b") < y(&mut w, "model-row-fixture-model-a"));
-    click(&mut w, "models-sort-context");
-    w.update(|window, cx| window.render_frame(cx));
-    assert!(y(&mut w, "model-row-fixture-model-b") > y(&mut w, "model-row-fixture-model-a"));
-    click(&mut w, "models-refresh");
-    w.cx.run_until_parked();
-    assert_eq!(probe.reads.load(Ordering::SeqCst), 1);
-    click(&mut w, "models-start-probe");
-    w.cx.run_until_parked();
-    assert_eq!(probe.batch(), ["fixture-model-a"]);
 }
 
 fn speed_fixture(dir: &TempDir, replies: Vec<String>) -> (Arc<Services>, Arc<Mutex<Vec<Value>>>) {
@@ -902,7 +504,6 @@ fn speed_reply(output: u64, id: usize) -> String {
 fn speed_sources() -> ModelSources {
     ModelSources {
         catalog: Arc::new(FakeCatalog::new(catalog_payload())),
-        probe: Arc::new(FakeProbe::new(empty_probe_snapshot())),
     }
 }
 

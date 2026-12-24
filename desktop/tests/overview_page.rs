@@ -3429,7 +3429,7 @@ fn test_usage_filters_summary_and_model_legend(cx: &mut TestAppContext) {
     read(cx, &page);
     render(&mut w);
     for (button, count) in [
-        ("usage-source-test", "2"),
+        ("usage-source-test", "1"),
         ("usage-source-daily", "1"),
         ("usage-source-all", "4"),
     ] {
@@ -3639,8 +3639,8 @@ fn recent_issues_use_the_models_page_read_result(cx: &mut TestAppContext) {
 
     // 隔离实例没有管理令牌，模型页会给出实际的读取错误。
     let status = label(&mut window, "overview-issues-status").unwrap();
-    assert!(status.contains("上下文探测读取失败"), "{status}");
-    assert!(!status.contains("目录/测试读取失败") && !status.contains("尚未读取"));
+    assert!(status.contains("目录/测试"), "{status}");
+    assert!(!status.contains("尚未读取"), "{status}");
 }
 
 #[gpui_kit::test]

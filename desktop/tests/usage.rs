@@ -517,20 +517,17 @@ fn usage_by_model_respects_request_source_and_retention_filters() {
     assert_eq!(daily.request_total, "2");
 
     let test = scoped_usage(&ledger, Range::Today, now, RequestSource::Test);
-    assert_eq!(test.scanned, 2);
-    assert_eq!(test.by_model[9].len(), 2);
+    assert_eq!(test.scanned, 1);
+    assert_eq!(test.by_model[9].len(), 1);
     assert_eq!(
         test.by_model[9]
             .iter()
             .map(|model| (model.model.as_str(), model.token_count, model.request_count))
             .collect::<Vec<_>>(),
-        vec![
-            ("probe-model", Some(35), Some(1)),
-            ("speed-model", Some(25), Some(1))
-        ]
+        vec![("speed-model", Some(25), Some(1))]
     );
-    assert_eq!(test.token_total, "60");
-    assert_eq!(test.request_total, "2");
+    assert_eq!(test.token_total, "25");
+    assert_eq!(test.request_total, "1");
 }
 
 #[test]

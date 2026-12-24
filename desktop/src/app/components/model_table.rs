@@ -19,7 +19,6 @@ use gpui_kit::{div, App, IntoElement, ParentElement, Styled, Window};
 pub enum Column {
     Name,
     Declared,
-    Verified,
     First,
     Rate,
 }
@@ -43,7 +42,6 @@ impl Column {
                 Self::Rate => x.rate.cmp(&y.rate),
                 Self::Name => x.name.cmp(&y.name),
                 Self::Declared => tokens(&x.context).cmp(&tokens(&y.context)),
-                Self::Verified => tokens(&x.probe_summary).cmp(&tokens(&y.probe_summary)),
             };
             cmp.then_with(|| a.id.cmp(&b.id))
         });
@@ -56,7 +54,6 @@ pub struct ModelTableEntry {
     pub id: String,
     pub name: String,
     pub context: String,
-    pub probe_summary: String,
     pub first: Option<u64>,
     pub rate: Option<u64>,
     pub selected: bool,
@@ -218,13 +215,6 @@ impl ListDelegate for ModelTableDelegate {
                         )
                         .child(value_cell("context", &entry.id, "声明", entry.context, cx))
                         .child(value_cell(
-                            "probe-summary",
-                            &entry.id,
-                            "实测",
-                            entry.probe_summary,
-                            cx,
-                        ))
-                        .child(value_cell(
                             "first",
                             &entry.id,
                             "首字",
@@ -342,17 +332,6 @@ pub fn table_header(
                 .justify_end()
                 .w(metric(cx, 136., 136.))
                 .child(header("context", "声明上下文", Column::Declared)),
-        )
-        .child(
-            h_flex()
-                .justify_end()
-                .w(metric(cx, 136., 136.))
-                .child(header("floor", "实测下界", Column::Verified))
-                .child(super::info_button(
-                    "models-context-help",
-                    "实测下界说明",
-                    "实测下界仅表示已验证的 Token 数，目录声明不代表调用成功。",
-                )),
         )
         .child(
             h_flex()

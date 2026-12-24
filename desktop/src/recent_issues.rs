@@ -13,7 +13,7 @@ use crate::ledger_query::desktop_requests;
 use serde_json::Value;
 
 use crate::config::{RequestResult, TimeRange};
-use crate::models::{CatalogView, ProbeView};
+use crate::models::CatalogView;
 use crate::overview::Tone;
 use crate::um_service::ServiceView;
 
@@ -161,13 +161,12 @@ pub fn read_recent_issues(
     login: &LoginRounds,
     service: Option<&ServiceView>,
     catalog: Option<&CatalogView>,
-    probe: Option<&ProbeView>,
 ) -> RecentIssues {
-    read_issue_sources(ledger, now_ms, login, service).summarize(&ModelIssues::new(catalog, probe))
+    read_issue_sources(ledger, now_ms, login, service).summarize(&ModelIssues::new(catalog))
 }
 
-// 模型目录与上下文探测由模型页异步读取。保留两类来源各自的最近结果，
-// 即使自动刷新已关闭，较晚返回的模型结果也能替换「尚未读取」。
+// 模型目录由模型页异步读取。保留最近结果，即使自动刷新已关闭，
+// 较晚返回的模型结果也能替换「尚未读取」。
 #[derive(Clone, Default)]
 pub(crate) struct IssueSources {
     rows: Vec<IssueRow>,
@@ -232,10 +231,10 @@ pub(crate) struct ModelIssues {
 }
 
 impl ModelIssues {
-    pub(crate) fn new(catalog: Option<&CatalogView>, probe: Option<&ProbeView>) -> Self {
+    pub(crate) fn new(catalog: Option<&CatalogView>) -> Self {
         let mut rows = Vec::new();
         let mut failures = Vec::new();
-        catalog_test_issue(catalog, probe, &mut rows, &mut failures);
+        catalog_test_issue(catalog, &mut rows, &mut failures);
         Self { rows, failures }
     }
 }
@@ -689,7 +688,6 @@ fn service_issue(
 
 fn catalog_test_issue(
     catalog: Option<&CatalogView>,
-    probe: Option<&ProbeView>,
     rows: &mut Vec<IssueRow>,
     failures: &mut Vec<String>,
 ) {
@@ -697,18 +695,6 @@ fn catalog_test_issue(
         .filter(|view| view.tone == Tone::Bad)
         .map(|view| view.status.clone());
     let catalog_unread = catalog.is_none();
-    let probe_read_failure = probe
-        .filter(|view| view.tone == Tone::Bad)
-        .map(|view| view.status.clone());
-    let probe_unread = probe.is_none();
-    let probe_failed: Vec<&crate::models::ProbeRow> = probe
-        .map(|view| {
-            view.rows
-                .iter()
-                .filter(|row| row.state == "未通过")
-                .collect()
-        })
-        .unwrap_or_default();
 
     let mut parts = Vec::new();
     let mut count = 0i64;
@@ -716,31 +702,8 @@ fn catalog_test_issue(
         count += 1;
         parts.push(format!("目录刷新失败：{status}"));
     } else if catalog_unread {
-        let pending = if probe_unread {
-            "尚未读取模型目录和上下文探测"
-        } else {
-            "尚未读取模型目录"
-        };
-        failures.push(pending.to_string());
-        parts.push(format!("不可用（本机实例无操作记录来源）：{pending}"));
-    }
-    if let Some(status) = &probe_read_failure {
-        failures.push("上下文探测读取失败".to_string());
-        parts.push(format!("上下文探测读取失败：{status}"));
-    } else if !probe_failed.is_empty() {
-        count += probe_failed.len() as i64;
-        let models = probe_failed
-            .iter()
-            .map(|row| format!("{}（{}）", row.name, row.summary))
-            .collect::<Vec<_>>()
-            .join("；");
-        parts.push(format!(
-            "上下文探测未通过 {} 个模型：{models}",
-            probe_failed.len()
-        ));
-    } else if probe_unread && !catalog_unread {
-        failures.push("尚未读取上下文探测".to_string());
-        parts.push("不可用（本机实例无操作记录来源）：尚未读取上下文探测".to_string());
+        failures.push("尚未读取模型目录".to_string());
+        parts.push("不可用（本机实例无操作记录来源）：尚未读取模型目录".to_string());
     }
     if parts.is_empty() {
         return;
@@ -754,14 +717,14 @@ fn catalog_test_issue(
             format!("{count} 项")
         },
         detail: parts.join("；"),
-        tone: if unavailable && probe_read_failure.is_none() {
+        tone: if unavailable {
             Tone::Neutral
         } else {
             Tone::Bad
         },
         evidence: None,
         login: None,
-        evidence_note: "在「模型目录」中查看目录和上下文探测结果".to_string(),
+        evidence_note: "在「模型目录」中查看目录结果".to_string(),
     });
 }
 
