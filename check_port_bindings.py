@@ -38,14 +38,18 @@ GOVERNED_SINGLETONS = frozenset({5173})
 # and 8002 cloud console.  The Python rollback release keeps 8100/8096, so those
 # allocations stay registered until the rollback release is retired; a live 8002 or
 # 8003 listener is never UNREGISTERED.
+# 2026-12-25 (#214): the cloud feature moved to the private repository
+# UM2API-Cloud.  These entries stay registered on purpose: the audit keeps
+# recognising a live 8002/8003/8096/8100 listener so a desktop instance can never
+# bind over one.  They no longer describe a deployment path owned by this repo.
 PORT_ALLOCATIONS: dict[int, tuple[str, str]] = {
     8000: ("chat2api", "loopback"),
     8001: ("usagesrv console backend", "loopback"),
-    8002: ("usagesrv cloud console backend", "loopback"),
-    8003: ("um-share gateway", "loopback"),
-    8096: ("usagesrv cloud console backend", "loopback"),
+    8002: ("cloud console (moved to UM2API-Cloud)", "loopback"),
+    8003: ("cloud sharing gateway (moved to UM2API-Cloud)", "loopback"),
+    8096: ("cloud console rollback (moved to UM2API-Cloud)", "loopback"),
     8097: ("display x11vnc", "loopback"),
-    8100: ("um-share gateway (Python rollback)", "loopback"),
+    8100: ("cloud sharing gateway rollback (moved to UM2API-Cloud)", "loopback"),
     5173: ("Console dev server (vite)", "loopback"),
 }
 

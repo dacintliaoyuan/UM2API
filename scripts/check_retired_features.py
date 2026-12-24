@@ -26,10 +26,6 @@ ROOT = Path(__file__).resolve().parents[1]
 ALLOWLIST = frozenset({
     # 追溯性文本（Git 历史 / ADR / service-worker / appearance）。
     "docs/adr/0001-one-frontend-two-consoles-build-time-role.md",
-    "docs/share-chain-map.md",
-    "SHARING.md",
-    "web/public/sw.js",
-    "web/src/shell/appearance.ts",
 
     # 断言退役项不存在的测试与检查。
     "scripts/check_retired_features.py",
@@ -37,7 +33,6 @@ ALLOWLIST = frozenset({
     "tests/test_zcode_file_lock.py",
     "tests/test_zcode_hot_sync.py",
     "tests/test_check_port_bindings.py",
-    "web/scripts/backend-contract/check-generated.mjs",
 })
 
 # ---------------------------------------------------------------- deny list
@@ -117,18 +112,12 @@ DENY_RULES = (
 
 SCAN_DIRS = (
     "chat2api",
-    "console",
     "model_sync",
-    "share",
     "shared",
     "tests",
     "docs",
     "scripts",
-    "um-cloud-deploy",
     "lib",
-    "web/src",
-    "web/public",
-    "web/scripts",
 )
 SCAN_ROOT_FILES = (
     "usagesrv.py",
@@ -136,18 +125,13 @@ SCAN_ROOT_FILES = (
     "GLOSSARY.md",
     "README.md",
     "AGENTS.md",
-    "web/index.html",
-    "SHARING.md",
 )
 ROOT_SUFFIXES = (".ps1", ".bat", ".vbs")
 IGNORED_DIR_NAMES = frozenset({
     "node_modules", "__pycache__", ".git", "output", "release",
     ".worktrees", "data", "profile", ".edge-profile", "tmp",
 })
-IGNORED_RELATIVE_DIRS = frozenset({
-    "web/dist",
-    "web/dist-cloud",
-})
+IGNORED_RELATIVE_DIRS = frozenset()
 TEXT_SUFFIXES = frozenset({
     ".py", ".mjs", ".js", ".ts", ".json", ".md", ".ps1", ".bat",
     ".vbs", ".sh", ".html", ".css", ".txt", ".example", ".yml", ".yaml",
