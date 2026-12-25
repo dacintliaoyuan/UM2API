@@ -99,6 +99,78 @@ def check_page_root(relative: Path, source: str, page: str) -> list[str]:
     return problems
 
 
+def _extract_call_args(source: str, open_paren: int) -> list[str] | None:
+    if open_paren < 0 or open_paren >= len(source) or source[open_paren] != "(":
+        return None
+    depth = 0
+    args: list[str] = []
+    start = open_paren + 1
+    for idx in range(open_paren, len(source)):
+        ch = source[idx]
+        if ch == "(":
+            depth += 1
+        elif ch == ")":
+            depth -= 1
+            if depth == 0:
+                args.append(source[start:idx].strip())
+                return args
+        elif ch == "," and depth == 1:
+            args.append(source[start:idx].strip())
+            start = idx + 1
+    return None
+
+
+def check_shell_sidebar_surface(app_mod_source: str) -> list[str]:
+    render_match = re.search(r"impl\s+Render\s+for\s+ConsoleApp\b", app_mod_source)
+    if render_match is None:
+        return ["src/app/mod.rs: 缺少 impl Render for ConsoleApp"]
+    render_block = _extract_brace_block(app_mod_source, render_match.start())
+    if render_block is None:
+        return ["src/app/mod.rs: 无法解析 ConsoleApp 的 impl Render 块"]
+
+    root_pos = render_block.find('.id("console-root")')
+    if root_pos == -1:
+        return ["src/app/mod.rs: ConsoleApp 根容器缺少 id(\"console-root\")"]
+    first_child = render_block.find(".child(", root_pos)
+    root_chain = render_block[root_pos:] if first_child == -1 else render_block[root_pos:first_child]
+    bg_match = re.search(r"\.bg\s*\(", root_chain)
+    root_args = _extract_call_args(root_chain, bg_match.end() - 1) if bg_match else None
+    if not root_args or not root_args[0]:
+        return ["src/app/mod.rs: ConsoleApp 根容器缺少 .bg(...) 表面声明"]
+    root_surface = re.sub(r"\s+", "", root_args[0])
+
+    sidebar_match = re.search(r"Sidebar::new\s*\(", render_block)
+    sidebar_args = (
+        _extract_call_args(render_block, sidebar_match.end() - 1)
+        if sidebar_match
+        else None
+    )
+    if not sidebar_args or len(sidebar_args) < 3:
+        return ["src/app/mod.rs: 缺少 Sidebar::new(page, collapsed, surface) 调用"]
+    sidebar_surface = re.sub(r"\s+", "", sidebar_args[2])
+
+    if "transparent_black" in sidebar_surface or sidebar_surface != root_surface:
+        return [
+            f"src/app/mod.rs: Sidebar::new 传入的表面（{sidebar_args[2]}）与根容器 .bg({root_args[0]}) 不一致；侧栏与内容区必须使用同一个表面值来源（#218）"
+        ]
+
+    if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", root_surface):
+        binding = re.search(
+            rf"let\s+(?:mut\s+)?{re.escape(root_surface)}\s*=\s*([^;]+);",
+            render_block,
+        )
+        if binding is None or "theme::shell_surface(" not in binding.group(1):
+            return [
+                f"src/app/mod.rs: 共享表面变量 {root_surface} 必须来自 theme::shell_surface(...)（#218）"
+            ]
+    elif "theme::shell_surface(" not in root_surface:
+        return [
+            f"src/app/mod.rs: 共享表面表达式 {root_args[0]} 必须来自 theme::shell_surface(...)（#218）"
+        ]
+
+    return []
+
+
 def main() -> int:
     problems: list[str] = []
 
@@ -193,6 +265,8 @@ def main() -> int:
         )
     if "fn tone_color" not in sources.get(Path("src/app/theme.rs"), ""):
         problems.append("src/app/theme.rs: 缺少 tone_color 语义色映射")
+
+    problems.extend(check_shell_sidebar_surface(sources.get(Path("src/app/mod.rs"), "")))
 
     if problems:
         print("desktop UI rules violated:", file=sys.stderr)

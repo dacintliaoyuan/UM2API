@@ -91,6 +91,39 @@ impl Render for RequestsPage {
             GATE.check_page_root(Path("src/app/pages/requests.rs"), mut_root, "requests"),
         )
 
+    def test_sidebar_and_root_must_share_the_same_shell_surface(self):
+        good = """
+impl Render for ConsoleApp {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let surface = theme::shell_surface(&config, cx);
+        v_flex()
+            .id("console-root")
+            .bg(surface)
+            .child(Sidebar::new(self.page, collapsed, surface))
+    }
+}
+"""
+        self.assertEqual([], GATE.check_shell_sidebar_surface(good))
+
+        transparent_sidebar = good.replace(
+            "Sidebar::new(self.page, collapsed, surface)",
+            "Sidebar::new(self.page, collapsed, gpui_kit::transparent_black())",
+        )
+        problems = GATE.check_shell_sidebar_surface(transparent_sidebar)
+        self.assertEqual(1, len(problems))
+        self.assertIn("Sidebar::new", problems[0])
+
+        different_var = good.replace(
+            "let surface = theme::shell_surface(&config, cx);",
+            "let surface = theme::shell_surface(&config, cx);\n        let other = cx.theme().sidebar;",
+        ).replace(
+            "Sidebar::new(self.page, collapsed, surface)",
+            "Sidebar::new(self.page, collapsed, other)",
+        )
+        problems = GATE.check_shell_sidebar_surface(different_var)
+        self.assertEqual(1, len(problems))
+        self.assertIn("同一个表面值来源", problems[0])
+
 
 if __name__ == "__main__":
     unittest.main()
