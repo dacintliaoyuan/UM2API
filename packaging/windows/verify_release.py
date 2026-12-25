@@ -450,7 +450,6 @@ def verify_portable(
             expected = [
                 "LICENSE",
                 "manifest.json",
-                "JetBrainsMono/OFL.txt",
                 "THIRD_PARTY_NOTICES.md",
             ]
             expected.extend(entry["path"] for entry in records)
@@ -467,9 +466,8 @@ def verify_portable(
                 raise ValueError("构建根目录缺少项目 LICENSE")
             if licenses.read("LICENSE") != project_license.read_bytes():
                 raise ValueError("项目 LICENSE 与构建根目录不一致")
-            for name in ("JetBrainsMono/OFL.txt", "THIRD_PARTY_NOTICES.md"):
-                if not licenses.read(name):
-                    raise ValueError("随包说明缺失")
+            if not licenses.read("THIRD_PARTY_NOTICES.md"):
+                raise ValueError("随包说明缺失")
     return actual_version
 
 
