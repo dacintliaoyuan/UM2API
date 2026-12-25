@@ -135,7 +135,12 @@ fn filters(needle: &str) -> RequestFilters {
 fn load_page(nav: &mut RequestNav, page: RequestPage) {
     let first = nav.query(filters(""), 1000);
     assert_eq!(first.snapshot().cursor, None);
-    nav.finish(&first, page).expect("first response accepted");
+    assert_eq!(
+        nav.finish(&first, page),
+        Some(RequestReadOutcome::Replaced { reset_scroll: true }),
+        "first response accepted"
+    );
+    assert!(!nav.has_loaded_earlier());
 }
 
 #[test]
@@ -175,6 +180,7 @@ fn loading_earlier_appends_older_rows_after_the_displayed_ones() {
         Some(RequestReadOutcome::Appended { added: 5 }),
     );
     assert_eq!(nav.rows().len(), 65);
+    assert!(nav.has_loaded_earlier());
     let keys = nav
         .rows()
         .iter()
@@ -203,6 +209,7 @@ fn an_empty_older_page_keeps_the_rows_and_reports_no_more() {
         Some(RequestReadOutcome::HistoryEnd),
     );
     assert_eq!(nav.rows(), rows);
+    assert!(!nav.has_loaded_earlier());
     assert!(nav.append().is_none(), "the history ended");
     assert!(!nav.can_append());
 }
@@ -281,10 +288,11 @@ fn a_new_filter_invalidates_late_append_and_holds_previous_results_until_retry_s
     replacement.chart.models.push("beta".into());
     assert_eq!(
         nav.finish(&retry, replacement.clone()),
-        Some(RequestReadOutcome::Replaced),
+        Some(RequestReadOutcome::Replaced { reset_scroll: true }),
     );
     assert_eq!(nav.current_page(), Some(&replacement));
     assert!(nav.accepts_detail(&selected));
+    assert!(!nav.has_loaded_earlier());
     assert!(nav.can_append());
     let append = nav.append().unwrap();
     assert_eq!(append.snapshot().filters, changed_filters);
@@ -315,9 +323,12 @@ fn a_refresh_restarts_loading_earlier_from_the_refreshed_page() {
                 Coverage::Complete,
             )
         ),
-        Some(RequestReadOutcome::Replaced),
+        Some(RequestReadOutcome::Replaced {
+            reset_scroll: false
+        }),
     );
     assert_eq!(nav.rows()[0].key, "key-c");
+    assert!(!nav.has_loaded_earlier());
     assert_eq!(
         nav.append().unwrap().snapshot().cursor.as_deref(),
         Some("page-2")
@@ -375,6 +386,7 @@ fn a_failed_earlier_read_keeps_the_rows_and_the_cursor_for_retry() {
             .collect::<Vec<_>>(),
         ["key-a", "key-b"]
     );
+    assert!(nav.has_loaded_earlier());
 }
 
 #[test]

@@ -541,7 +541,7 @@ impl RequestRead {
 
 #[derive(Debug, PartialEq, Eq)]
 pub enum RequestReadOutcome {
-    Replaced,
+    Replaced { reset_scroll: bool },
     Appended { added: usize },
     HistoryEnd,
     Failed(String),
@@ -549,7 +549,7 @@ pub enum RequestReadOutcome {
 
 #[derive(Clone)]
 enum RequestChange {
-    Replace,
+    Replace { reset_scroll: bool },
     Append,
 }
 
@@ -572,6 +572,8 @@ struct DisplayedRequests {
     now: i64,
     page: RequestPage,
     append_cursor: Option<String>,
+    loaded_earlier: bool,
+    revision: u64,
 }
 
 pub struct RequestDetailRead {
@@ -612,17 +614,27 @@ impl RequestNav {
         }
     }
 
+    pub fn has_loaded_earlier(&self) -> bool {
+        self.displayed
+            .as_ref()
+            .is_some_and(|displayed| displayed.loaded_earlier)
+    }
+
+    pub fn displayed_revision(&self) -> Option<u64> {
+        self.displayed.as_ref().map(|displayed| displayed.revision)
+    }
+
     pub fn defer_query(&mut self) {
         self.read = RequestReadState::Debouncing;
     }
 
     pub fn query(&mut self, filters: RequestFilters, now: i64) -> RequestRead {
-        self.replace(filters, now)
+        self.replace(filters, now, true)
     }
 
     pub fn refresh(&mut self, now: i64) -> Option<RequestRead> {
         let displayed = self.idle_page()?;
-        Some(self.replace(displayed.filters.clone(), now))
+        Some(self.replace(displayed.filters.clone(), now, false))
     }
 
     pub fn append(&mut self) -> Option<RequestRead> {
@@ -681,7 +693,7 @@ impl RequestNav {
             return Some(RequestReadOutcome::Failed(page.message));
         }
         Some(match pending.change {
-            RequestChange::Replace => {
+            RequestChange::Replace { reset_scroll } => {
                 if self
                     .selected
                     .as_ref()
@@ -693,9 +705,11 @@ impl RequestNav {
                     filters: pending.read.snapshot.filters,
                     now: pending.read.snapshot.now,
                     append_cursor: page.earlier.clone(),
+                    loaded_earlier: false,
+                    revision: pending.read.generation,
                     page,
                 });
-                RequestReadOutcome::Replaced
+                RequestReadOutcome::Replaced { reset_scroll }
             }
             RequestChange::Append => {
                 let displayed = self.displayed.as_mut().expect("append requires a page");
@@ -708,6 +722,8 @@ impl RequestNav {
                         .filter(|row| seen.insert(row.key.clone())),
                 );
                 let added = rows.len() - before;
+                displayed.loaded_earlier |= added > 0;
+                displayed.revision = pending.read.generation;
                 displayed.append_cursor = page.earlier.filter(|_| added > 0);
                 if added > 0 {
                     RequestReadOutcome::Appended { added }
@@ -750,13 +766,13 @@ impl RequestNav {
         }
     }
 
-    fn replace(&mut self, filters: RequestFilters, now: i64) -> RequestRead {
+    fn replace(&mut self, filters: RequestFilters, now: i64, reset_scroll: bool) -> RequestRead {
         let snapshot = RequestSnapshot {
             filters,
             now,
             cursor: None,
         };
-        self.start(snapshot, RequestChange::Replace)
+        self.start(snapshot, RequestChange::Replace { reset_scroll })
     }
 
     fn start(&mut self, snapshot: RequestSnapshot, change: RequestChange) -> RequestRead {
@@ -1755,7 +1771,6 @@ fn request_row(row: &Value) -> RequestRow {
         source: match row["requestSource"].as_str() {
             Some("daily") => "日常调用",
             Some("speed_test") => "模型测速",
-            Some("context_probe") => "上下文探测",
             _ => "来源未知",
         }
         .into(),
@@ -2212,8 +2227,8 @@ mod tests {
         assert_eq!(yesterday.token_total, "120");
         assert_eq!(yesterday.request_total, "1");
         let test = scoped_usage(&ledger, Range::Today, now, RequestSource::Test);
-        assert_eq!(test.token_total, "70");
-        assert_eq!(test.request_total, "2");
+        assert_eq!(test.token_total, "45");
+        assert_eq!(test.request_total, "1");
         let daily = read_scoped_requests(
             &ledger,
             Range::Today,

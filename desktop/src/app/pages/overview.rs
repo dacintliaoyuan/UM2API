@@ -446,7 +446,7 @@ impl OverviewPage {
             hidden_models: Default::default(),
             scope_error: None,
             issues: None,
-            model_issues: ModelIssues::new(None, None),
+            model_issues: ModelIssues::new(None),
             faults: None,
             fault_history_expanded: false,
             range: Range::Today,
@@ -915,7 +915,8 @@ impl OverviewPage {
                 let mut button = Button::new(format!("overview-maintenance-action-{index}-button"))
                     .compact()
                     .label(item.label.clone())
-                    .disabled(!item.enabled);
+                    .disabled(!item.enabled)
+                    .secondary();
                 if action.danger() {
                     button = button.danger();
                 }
@@ -1326,7 +1327,7 @@ fn health_field<'a>(health: Option<&'a Value>, path: &[&str]) -> Option<&'a Valu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{CatalogView, ModelRow, ProbeHistoryRow, ProbeRow, ProbeView};
+    use crate::models::{CatalogView, ModelRow};
     use crate::recent_issues::read_issue_sources;
     use crate::recent_issues::test_status::{login_ok, running_service};
     use crate::usage::ledger_fixture::{ledger_row, sample_time, write_rows};
@@ -1359,19 +1360,6 @@ mod tests {
         }
     }
 
-    fn clean_probe() -> ProbeView {
-        ProbeView {
-            status: "尚未执行上下文探测".to_string(),
-            tone: Tone::Neutral,
-            running: false,
-            stop_requested: false,
-            progress: String::new(),
-            budget: "请求预算：不可用".to_string(),
-            rows: Vec::<ProbeRow>::new(),
-            history: Vec::<ProbeHistoryRow>::new(),
-        }
-    }
-
     fn assert_snapshot_matches_legacy(
         ledger: &std::path::Path,
         range: Range,
@@ -1400,12 +1388,9 @@ mod tests {
             "scope mismatch for {range:?}/{source:?}"
         );
         let catalog = clean_catalog();
-        let probe = clean_probe();
         let expected = read_issue_sources(ledger, now, login, Some(service))
-            .summarize(&ModelIssues::new(Some(&catalog), Some(&probe)));
-        let actual = snapshot
-            .issues
-            .summarize(&ModelIssues::new(Some(&catalog), Some(&probe)));
+            .summarize(&ModelIssues::new(Some(&catalog)));
+        let actual = snapshot.issues.summarize(&ModelIssues::new(Some(&catalog)));
         assert_eq!(actual, expected, "issues mismatch for {range:?}/{source:?}");
         (snapshot, actual)
     }
@@ -1553,9 +1538,9 @@ mod tests {
                     assert_eq!(issues.rows[2].title, "客户端断开");
                 }
                 if range == Range::Today && source == RequestSource::Test {
-                    assert_eq!(snapshot.scope.request_total, "4");
-                    assert_eq!(snapshot.scope.token_total, "102");
-                    assert_eq!(snapshot.scope.request_failed, "≥ 1");
+                    assert_eq!(snapshot.scope.request_total, "2");
+                    assert_eq!(snapshot.scope.token_total, "65");
+                    assert_eq!(snapshot.scope.request_failed, "1");
                     assert_eq!(issues.failure_count, Some(1));
                     assert!(issues.rows.iter().any(|row| row.title == "请求失败"));
                 }
@@ -1735,10 +1720,9 @@ mod tests {
         assert_eq!(snapshot.scope, RequestSummary::default());
         assert_eq!(snapshot.scope.request_total, "—");
         assert_eq!(snapshot.scope.request_failed_count, None);
-        let issues = snapshot.issues.summarize(&ModelIssues::new(
-            Some(&clean_catalog()),
-            Some(&clean_probe()),
-        ));
+        let issues = snapshot
+            .issues
+            .summarize(&ModelIssues::new(Some(&clean_catalog())));
         assert_eq!(issues.failure_count, None);
         let failed = issues
             .rows
@@ -1970,7 +1954,8 @@ fn fault_diagnose_button(id: String, cx: &mut Context<OverviewPage>) -> impl Int
                         result: RequestResult::Failed,
                         range: TimeRange::Today,
                     }));
-                })),
+                }))
+                .secondary(),
         )
 }
 
@@ -1995,7 +1980,8 @@ fn issue_row(
                                 result: evidence.result,
                                 range: evidence.window,
                             }));
-                        })),
+                        }))
+                        .secondary(),
                 )
                 .into_any_element(),
         )
@@ -2009,7 +1995,8 @@ fn issue_row(
                         .label("查看登录记录")
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(PageEvent::OpenLogin(login.clone()));
-                        })),
+                        }))
+                        .secondary(),
                 )
                 .into_any_element(),
         )
@@ -2067,8 +2054,6 @@ fn issue_row(
         .justify_between()
         .gap_3()
         .rounded_md()
-        .border_1()
-        .border_color(crate::app::theme::panel_border(cx))
         .px_3()
         .py_2()
         .child(info)
@@ -2770,8 +2755,6 @@ impl OverviewPage {
                                             .justify_between()
                                             .gap_3()
                                             .rounded_md()
-                                            .border_1()
-                                            .border_color(cx.theme().danger.opacity(0.35))
                                             .bg(crate::app::theme::heat_tint(Tone::Bad, cx.theme()))
                                             .px_3()
                                             .py_2()
@@ -2812,8 +2795,6 @@ impl OverviewPage {
                                                 .justify_between()
                                                 .gap_3()
                                                 .rounded_md()
-                                                .border_1()
-                                                .border_color(crate::app::theme::panel_border(cx))
                                                 .px_3()
                                                 .py_2()
                                                 .child(

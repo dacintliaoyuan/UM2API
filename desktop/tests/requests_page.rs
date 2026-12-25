@@ -26,7 +26,7 @@ use serde_json::{json, Value};
 use um_desktop::account::LoadOutcome;
 use um_desktop::app::pages::requests::{RequestSources, RequestsPage};
 use um_desktop::app::services::Services;
-use um_desktop::config::{AutoRefresh, DesktopConfig};
+use um_desktop::config::{AutoRefresh, DesktopConfig, TimeRange};
 use um_desktop::gateway::{GatewayState, GatewayStatus, InstancePaths};
 use um_desktop::usage::{Range, RequestNav};
 
@@ -965,12 +965,22 @@ fn an_interleaved_filter_keeps_the_old_list_and_pauses_loading_earlier(cx: &mut 
     refresh(&mut window, &page);
     window.update(|window, _cx| {
         assert_eq!(window.find("requests-status").label(), Some("已加载 60 条"));
+        assert_eq!(
+            window.find("requests-footer-state").label(),
+            Some("滚动到底部自动加载更早记录")
+        );
         assert!(window.find("requests-pagination").visible());
+        assert!(window.try_find("requests-append").is_none());
     });
 
     // Start loading older rows, then change the range before the append
     // returns. The new filter must supersede the append read.
-    click(&mut window, "requests-append");
+    let center = table_body_center(&mut window);
+    scroll_at(
+        &mut window,
+        center,
+        ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+    );
     click(&mut window, "requests-result-menu");
     click(&mut window, "requests-result-failed");
     window.update(|window, cx| window.render_frame(cx));
@@ -981,16 +991,239 @@ fn an_interleaved_filter_keeps_the_old_list_and_pauses_loading_earlier(cx: &mut 
             Some("已加载 60 条"),
             "the old page stays visible while the new filter is pending"
         );
-        assert_eq!(window.find("requests-append").disabled(), Some(true));
+        assert_eq!(window.find("requests-footer-state").label(), Some(""));
         assert_eq!(window.find("requests-export").disabled(), Some(true));
+        assert!(window.try_find("requests-append").is_none());
     });
 
     window.cx.run_until_parked();
     window.update(|window, cx| {
         assert_eq!(window.find("requests-state").label(), Some("空闲"));
         assert_eq!(window.find("requests-status").label(), Some("已加载 7 条"));
+        assert_eq!(
+            window.find("requests-footer-state").label(),
+            Some("已到最早记录")
+        );
         assert_eq!(page.read(cx).filters().result, 2);
         assert!(window.find("requests-pagination").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn scrolling_to_bottom_auto_loads_earlier_rows(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("requests-auto-load-earlier");
+    let (mut window, _page) = open_table_page(cx, &dir, 900., 65);
+    window.update(|window, _cx| {
+        assert_eq!(window.find("requests-status").label(), Some("已加载 60 条"));
+        assert_eq!(
+            window.find("requests-footer-state").label(),
+            Some("滚动到底部自动加载更早记录")
+        );
+        assert!(window.try_find("requests-append").is_none());
+    });
+
+    let center = table_body_center(&mut window);
+    scroll_at(
+        &mut window,
+        center,
+        ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+    );
+    window.cx.run_until_parked();
+    window.update(|window, cx| window.render_frame(cx));
+    window.update(|window, _cx| {
+        assert_eq!(window.find("requests-status").label(), Some("已加载 65 条"));
+        assert_eq!(
+            window.find("requests-footer-state").label(),
+            Some("已到最早记录")
+        );
+        assert_eq!(window.find("requests-state").label(), Some("空闲"));
+        assert!(window.try_find("requests-append").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn loading_earlier_failure_stops_auto_load_and_retry_recovers(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("requests-auto-load-failure");
+    let services = services(&dir);
+    let sources = sources(&dir);
+    let ledger = sources.ledger.clone();
+    write_many_requests(&ledger, 65);
+    let (mut window, page, handle) = open_page(cx, services, sources);
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(1060.), px(900.)));
+    page.update(cx, |page, cx| page.start(cx));
+    window.cx.run_until_parked();
+    render(&mut window);
+    page.update(cx, |page, cx| page.refresh_at(noon_ms(), cx));
+    window.cx.run_until_parked();
+    render(&mut window);
+    window.update(|_, cx| assert_eq!(page.read(cx).rows().len(), 60));
+
+    std::fs::remove_file(&ledger).unwrap();
+    std::fs::create_dir(&ledger).unwrap();
+    let center = table_body_center(&mut window);
+    scroll_at(
+        &mut window,
+        center,
+        ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+    );
+    window.cx.run_until_parked();
+    window.update(|window, cx| window.render_frame(cx));
+    window.update(|window, _cx| {
+        assert_eq!(
+            window.find("requests-state").label(),
+            Some("仍显示上次结果")
+        );
+        assert_eq!(window.find("requests-status").label(), Some("已加载 60 条"));
+        assert_eq!(window.find("requests-footer-state").label(), Some(""));
+        assert!(window.find("requests-retry").visible());
+    });
+
+    window.cx.executor().advance_clock(Duration::from_secs(5));
+    window.cx.run_until_parked();
+    render(&mut window);
+    window.update(|window, cx| {
+        assert_eq!(
+            window.find("requests-state").label(),
+            Some("仍显示上次结果"),
+            "auto refresh must not retry a failed append"
+        );
+        assert_eq!(page.read(cx).rows().len(), 60);
+    });
+
+    std::fs::remove_dir(&ledger).unwrap();
+    write_many_requests(&ledger, 65);
+    click(&mut window, "requests-retry");
+    window.cx.run_until_parked();
+    render(&mut window);
+    window.update(|window, _cx| {
+        assert_eq!(window.find("requests-state").label(), Some("空闲"));
+        assert_eq!(window.find("requests-status").label(), Some("已加载 65 条"));
+        assert_eq!(
+            window.find("requests-footer-state").label(),
+            Some("已到最早记录")
+        );
+    });
+}
+
+#[gpui_kit::test]
+fn filter_and_manual_refresh_reset_the_table_scroll_to_the_top(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("requests-scroll-reset");
+    let services = services(&dir);
+    let mut config = services.config_snapshot();
+    config.settings.request_range = TimeRange::All;
+    services.store_config(&config);
+    let sources = sources(&dir);
+    let ledger = sources.ledger.clone();
+    let now = noon_ms();
+    let rows = (0..65)
+        .map(|index| {
+            ledger_row(
+                &beijing(now, index + 1),
+                "fixture-model",
+                if index % 10 == 0 {
+                    "upstream_unavailable"
+                } else {
+                    "ok"
+                },
+                &format!("{:032x}", index + 1),
+            )
+        })
+        .collect::<Vec<_>>();
+    write_rows(&ledger, &rows);
+    let (mut window, page, handle) = open_page(cx, services, sources);
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(1060.), px(900.)));
+    refresh(&mut window, &page);
+    let initial_table_top = table_top(&mut window);
+    let initial_row_top = row_offset_in_table(&mut window, 0);
+
+    let center = table_body_center(&mut window);
+    scroll_at(
+        &mut window,
+        center,
+        ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+    );
+    window.cx.run_until_parked();
+    render(&mut window);
+    assert!(window.update(|window, _| window
+        .try_find("requests-row-0")
+        .map_or(true, |row| !row.visible())));
+
+    click(&mut window, "requests-result-menu");
+    click(&mut window, "requests-result-failed");
+    window.cx.run_until_parked();
+    render(&mut window);
+    assert_eq!(table_top(&mut window), initial_table_top);
+    assert_eq!(row_offset_in_table(&mut window, 0), initial_row_top);
+
+    click(&mut window, "requests-result-menu");
+    click(&mut window, "requests-result-all");
+    window.cx.run_until_parked();
+    render(&mut window);
+    let center = table_body_center(&mut window);
+    scroll_at(
+        &mut window,
+        center,
+        ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+    );
+    window.cx.run_until_parked();
+    render(&mut window);
+    assert!(window.update(|window, _| window
+        .try_find("requests-row-0")
+        .map_or(true, |row| !row.visible())));
+
+    click(&mut window, "requests-refresh");
+    window.cx.run_until_parked();
+    render(&mut window);
+    assert_eq!(table_top(&mut window), initial_table_top);
+    assert_eq!(row_offset_in_table(&mut window, 0), initial_row_top);
+}
+
+#[gpui_kit::test]
+fn auto_refresh_skips_after_loading_earlier_rows(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("requests-auto-refresh-earlier");
+    let services = services(&dir);
+    let sources = sources(&dir);
+    let ledger = sources.ledger.clone();
+    write_many_requests(&ledger, 65);
+    let (mut window, page, handle) = open_page(cx, services, sources);
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(1060.), px(900.)));
+    page.update(cx, |page, cx| page.start(cx));
+    window.cx.run_until_parked();
+    render(&mut window);
+    page.update(cx, |page, cx| page.refresh_at(noon_ms(), cx));
+    window.cx.run_until_parked();
+    render(&mut window);
+    window.update(|_, cx| assert_eq!(page.read(cx).rows().len(), 60));
+
+    let center = table_body_center(&mut window);
+    scroll_at(
+        &mut window,
+        center,
+        ScrollDelta::Pixels(point(px(0.), px(-5000.))),
+    );
+    window.cx.run_until_parked();
+    render(&mut window);
+    window.update(|_, cx| assert_eq!(page.read(cx).rows().len(), 65));
+
+    window.cx.executor().advance_clock(Duration::from_secs(5));
+    window.cx.run_until_parked();
+    render(&mut window);
+    window.update(|_, cx| {
+        assert_eq!(
+            page.read(cx).rows().len(),
+            65,
+            "auto refresh must skip after loading earlier rows"
+        );
     });
 }
 
@@ -2562,7 +2795,7 @@ fn request_source_distinguishes_unmarked_rows_from_daily_and_tests(cx: &mut Test
     let (mut window, page, _) = open_page(cx, services(&dir), data);
     refresh(&mut window, &page);
     for (name, count) in [
-        ("requests-source-test", 2),
+        ("requests-source-test", 1),
         ("requests-source-daily", 1),
         ("requests-source-all", 4),
     ] {
