@@ -431,15 +431,14 @@ impl Render for HelpPage {
                                     .gap_5()
                                     .children(categories)
                                     .when(empty, |this| {
-                                        this.child(
-                                            div()
-                                                .id("help-empty")
-                                                .test_support()
-                                                .aria_label("没有匹配的帮助条目")
-                                                .text_sm()
-                                                .text_color(muted)
-                                                .child("没有匹配的帮助条目，换个关键词试试。"),
-                                        )
+                                        this.child(crate::app::components::state_view::empty_state(
+                                            "help-empty",
+                                            "没有匹配的帮助条目",
+                                            crate::app::components::state_view::EmptyKind::NoMatch,
+                                            "没有匹配的帮助条目，换个关键词试试。",
+                                            None,
+                                            cx,
+                                        ))
                                     }),
                             ),
                     )

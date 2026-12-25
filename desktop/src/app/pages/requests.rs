@@ -1684,22 +1684,30 @@ impl RequestsPage {
         } else {
             self.view.message.clone()
         };
-        v_flex()
-            .id("requests-empty")
-            .test_support()
-            .aria_label("空态")
-            .w_full()
-            .items_center()
-            .gap_3()
-            .py_6()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(message),
-            )
-            .child(h_flex().gap_2().child(expand).child(refresh))
-            .into_any_element()
+        let kind = if self.query == QueryState::Failed {
+            crate::app::components::state_view::EmptyKind::Failed
+        } else if !self.filters.keyword.trim().is_empty()
+            || !self.filters.model.trim().is_empty()
+            || self.filters.result != RequestResult::All.index()
+        {
+            crate::app::components::state_view::EmptyKind::NoMatch
+        } else {
+            crate::app::components::state_view::EmptyKind::NoData
+        };
+        crate::app::components::state_view::empty_state(
+            "requests-empty",
+            "空态",
+            kind,
+            message,
+            Some(
+                h_flex()
+                    .gap_2()
+                    .child(expand)
+                    .child(refresh)
+                    .into_any_element(),
+            ),
+            cx,
+        )
     }
 
     fn expand_range(&mut self, cx: &mut Context<Self>) {

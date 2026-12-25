@@ -334,23 +334,14 @@ impl RenderOnce for UsageChart {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id.clone();
         if self.buckets.is_empty() {
-            return div()
-                .id(format!("{id}-empty"))
-                .test_support()
-                .aria_label("暂无用量数据")
-                .h(px(176.))
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().background.opacity(0.45))
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("暂无用量数据")
-                .into_any_element();
+            return super::state_view::empty_state(
+                format!("{id}-empty"),
+                "暂无用量数据",
+                super::state_view::EmptyKind::NoData,
+                "暂无用量数据",
+                None,
+                cx,
+            );
         }
 
         let peak = self.models.peak(self.mode == ChartMode::Bar).max(1);

@@ -816,7 +816,11 @@ impl ConsoleApp {
                 }
                 let target = gateway_poll::current_target(&services, &read).cloned();
                 let auth = target.as_ref().and_then(|_| read.auth.as_ref());
-                let health = target.as_ref().and_then(|_| read.health.as_ref());
+                let health_read = target.as_ref().and_then(|_| read.health.as_ref());
+                if let Some(Err(reason)) = health_read {
+                    eprintln!("[um-desktop] 后台健康探测失败：{reason}");
+                }
+                let health = health_read.and_then(|r| r.as_ref().ok());
                 // A foreground login owns its own form and messages. The tray
                 // still needs current status when that form is hidden.
                 #[cfg(windows)]

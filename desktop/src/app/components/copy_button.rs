@@ -12,9 +12,9 @@ use crate::clipboard;
 
 type CopyErrorHandler = Rc<dyn Fn(Option<String>, &mut App)>;
 
-/// Formats clipboard write failures consistently across the desktop app (#230).
+/// Formats clipboard write failures consistently with a clear next step (#230 #231).
 pub(crate) fn copy_error_message(error: &str) -> String {
-    format!("复制失败：{error}")
+    format!("复制失败：{error}，请重试或手动选中复制")
 }
 
 pub struct CopyButton {
@@ -175,7 +175,10 @@ mod tests {
             assert!(copy.copied);
             copy.complete(Err("剪贴板被占用".into()), cx);
             assert!(!copy.copied);
-            assert_eq!(copy.error.as_deref(), Some("复制失败：剪贴板被占用"));
+            assert_eq!(
+                copy.error.as_deref(),
+                Some("复制失败：剪贴板被占用，请重试或手动选中复制")
+            );
             copy.set_text("new", cx);
             assert!(copy.error.is_none());
         });

@@ -1119,7 +1119,13 @@ impl OverviewPage {
                                         .unwrap_or_else(|| "核验完成".to_string())
                                 });
                             }
-                            let status = guarded.read_status(base, &token).ok();
+                            let (status, status_err) = match guarded.read_status(base, &token) {
+                                Ok(status) => (Some(status), None),
+                                Err(reason) => {
+                                    eprintln!("[um-desktop] 登录前读取认证状态失败：{reason}");
+                                    (None, Some(reason))
+                                }
+                            };
                             if let Some(active) = status
                                 .as_ref()
                                 .filter(|s| s.state == crate::account::AuthState::LoggingIn)
@@ -1134,7 +1140,11 @@ impl OverviewPage {
                             );
                             let (message, tone) = crate::account::on_demand_message(&login);
                             if tone == Tone::Bad {
-                                Err(message)
+                                if let Some(err) = status_err {
+                                    Err(format!("{message}（状态读取失败：{err}）"))
+                                } else {
+                                    Err(message)
+                                }
                             } else {
                                 Ok(message)
                             }
@@ -2445,15 +2455,11 @@ impl OverviewPage {
                                     "并发和排队显示当前请求数。最近首字耗时与最近输出速率反映最近一次完成的请求（包括首字等待），与下方所选范围的均值分别统计。",
                                 ))
                                 .when(loading, |this| {
-                                    this.child(
-                                        div()
-                                            .id("overview-pulse-skeleton")
-                                            .test_support()
-                                            .aria_label("正在读取…")
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child("正在读取实时状态…"),
-                                    )
+                                    this.child(crate::app::components::state_view::loading_state(
+                                        "overview-pulse-skeleton",
+                                        "正在读取实时状态…",
+                                        cx,
+                                    ))
                                 })
                                 .when(!loading, |this| {
                                     this.child(
@@ -2566,15 +2572,11 @@ impl OverviewPage {
                                 .header_right(chart_controls)
                                 .child(self.usage_filters(cx))
                                 .when(loading, |this| {
-                                    this.child(
-                                        div()
-                                            .id("overview-chart-skeleton")
-                                            .test_support()
-                                            .aria_label("正在读取…")
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child("正在读取用量…"),
-                                    )
+                                    this.child(crate::app::components::state_view::loading_state(
+                                        "overview-chart-skeleton",
+                                        "正在读取用量…",
+                                        cx,
+                                    ))
                                 })
                                 .when(!loading, |this| {
                                     let readings = h_flex()
@@ -2651,41 +2653,42 @@ impl OverviewPage {
                                 .into_any_element();
                             let issues_card = SectionCard::new("overview-issues-card", "近期问题")
                                 .when(loading, |this| {
-                                    this.child(
-                                        div()
-                                            .id("overview-issues-skeleton")
-                                            .test_support()
-                                            .aria_label("正在读取…")
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child("正在读取近期问题…"),
-                                    )
+                                    this.child(crate::app::components::state_view::loading_state(
+                                        "overview-issues-skeleton",
+                                        "正在读取近期问题…",
+                                        cx,
+                                    ))
                                 })
                                 .when(!loading, |this| {
-                                    let mut card = this;
                                     if let Some(issues) = issues {
-                                        card = card
-                                            .child(
-                                                div()
-                                                    .id("overview-issues-status")
-                                                    .test_support()
-                                                    .aria_label(issues.status.clone())
-                                                    .text_sm()
-                                                    .text_color(crate::app::theme::tone_color(
-                                                        issues.tone,
-                                                        cx.theme(),
-                                                    ))
-                                                    .child(issues.status.clone()),
-                                            )
-                                            .children(
-                                                issues
-                                                    .rows
-                                                    .iter()
-                                                    .enumerate()
-                                                    .map(|(index, row)| issue_row(index, row, cx)),
-                                            );
+                                        this.child(
+                                            div()
+                                                .id("overview-issues-status")
+                                                .test_support()
+                                                .aria_label(issues.status.clone())
+                                                .text_sm()
+                                                .text_color(crate::app::theme::tone_color(
+                                                    issues.tone,
+                                                    cx.theme(),
+                                                ))
+                                                .child(issues.status.clone()),
+                                        )
+                                        .children(
+                                            issues
+                                                .rows
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(index, row)| issue_row(index, row, cx)),
+                                        )
+                                    } else {
+                                        this.child(crate::app::components::state_view::inline_empty(
+                                            "overview-issues-empty",
+                                            "尚未读取近期问题",
+                                            crate::app::components::state_view::EmptyKind::NoData,
+                                            "尚未读取近期问题，请点刷新重新读取。",
+                                            cx,
+                                        ))
                                     }
-                                    card
                                 })
                                 .into_any_element();
                             if issues_non_empty {
@@ -2717,15 +2720,20 @@ impl OverviewPage {
                                 );
                             }
                             card.when(loading, |this| {
-                                this.child(
-                                    div()
-                                        .id("overview-faults-skeleton")
-                                        .test_support()
-                                        .aria_label("正在读取…")
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child("正在读取上游故障记录…"),
-                                )
+                                this.child(crate::app::components::state_view::loading_state(
+                                    "overview-faults-skeleton",
+                                    "正在读取上游故障记录…",
+                                    cx,
+                                ))
+                            })
+                            .when(!loading && faults.is_none(), |this| {
+                                this.child(crate::app::components::state_view::inline_empty(
+                                    "overview-faults-empty",
+                                    "尚未读取上游故障记录",
+                                    crate::app::components::state_view::EmptyKind::NoData,
+                                    "尚未读取上游故障记录，请点刷新重新读取。",
+                                    cx,
+                                ))
                             })
                             .when_some(faults, |this, faults| {
                                 let show_history = expanded;

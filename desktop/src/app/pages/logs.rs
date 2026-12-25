@@ -1529,16 +1529,19 @@ impl LogsPage {
                                     .min_w_0()
                                     .gap_1()
                                     .when(empty && !self.history.loading, |this| {
-                                        this.child(
-                                            div()
-                                                .id("logs-history-empty")
-                                                .test_support()
-                                                .aria_label("历史日志空态")
-                                                .py_12()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child("读取范围内没有符合条件的日志"),
-                                        )
+                                        let kind = if failed {
+                                            crate::app::components::state_view::EmptyKind::Failed
+                                        } else {
+                                            crate::app::components::state_view::EmptyKind::NoMatch
+                                        };
+                                        this.child(crate::app::components::state_view::empty_state(
+                                            "logs-history-empty",
+                                            "历史日志空态",
+                                            kind,
+                                            "读取范围内没有符合条件的日志",
+                                            None,
+                                            cx,
+                                        ))
                                     })
                                     .when(
                                         view_has_rows && rows.is_empty() && !self.history.loading,
@@ -1735,28 +1738,29 @@ impl LogsPage {
                                     .min_w_0()
                                     .gap_1()
                                     .when(view.is_none() && !self.rounds.loading, |this| {
-                                        this.child(
-                                            div()
-                                                .id("logs-rounds-empty")
-                                                .test_support()
-                                                .aria_label("登录轮次空态")
-                                                .py_12()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child("尚未读取登录轮次"),
-                                        )
+                                        this.child(crate::app::components::state_view::empty_state(
+                                            "logs-rounds-empty",
+                                            "登录轮次空态",
+                                            crate::app::components::state_view::EmptyKind::NoData,
+                                            "尚未读取登录轮次",
+                                            None,
+                                            cx,
+                                        ))
                                     })
                                     .when(!empty_text.is_empty(), |this| {
-                                        this.child(
-                                            div()
-                                                .id("logs-rounds-empty")
-                                                .test_support()
-                                                .aria_label("登录轮次空态")
-                                                .py_12()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child(empty_text.clone()),
-                                        )
+                                        let kind = if failed {
+                                            crate::app::components::state_view::EmptyKind::Failed
+                                        } else {
+                                            crate::app::components::state_view::EmptyKind::NoData
+                                        };
+                                        this.child(crate::app::components::state_view::empty_state(
+                                            "logs-rounds-empty",
+                                            "登录轮次空态",
+                                            kind,
+                                            empty_text.clone(),
+                                            None,
+                                            cx,
+                                        ))
                                     })
                                     .children(row_elements),
                             ),

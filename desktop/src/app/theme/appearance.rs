@@ -92,12 +92,14 @@ fn set_material(window: &Window, material: Material, dark: bool) -> bool {
     };
     let dark_flag: i32 = i32::from(dark);
     unsafe {
-        let _ = DwmSetWindowAttribute(
+        if let Err(error) = DwmSetWindowAttribute(
             hwnd,
             DWMWA_USE_IMMERSIVE_DARK_MODE,
             std::ptr::from_ref(&dark_flag).cast(),
             std::mem::size_of_val(&dark_flag) as u32,
-        );
+        ) {
+            eprintln!("[um-desktop] DWMWA_USE_IMMERSIVE_DARK_MODE 失败：{error}");
+        }
     }
     let (value, renderer) = match material {
         Material::Mica => (DWMSBT_MAINWINDOW, WindowBackgroundAppearance::MicaBackdrop),
@@ -115,7 +117,7 @@ fn set_material(window: &Window, material: Material, dark: bool) -> bool {
     let size = std::mem::size_of_val(&value) as u32;
     // SAFETY: the native handle belongs to this live window. Both pointers
     // refer to a DWM_SYSTEMBACKDROP_TYPE for the duration of the call.
-    let confirmed = unsafe {
+    let dwm_result = unsafe {
         DwmSetWindowAttribute(
             hwnd,
             DWMWA_SYSTEMBACKDROP_TYPE,
@@ -130,8 +132,21 @@ fn set_material(window: &Window, material: Material, dark: bool) -> bool {
                 size,
             )
         })
-        .is_ok()
-            && actual == value
+    };
+    let confirmed = match dwm_result {
+        Ok(()) if actual == value => true,
+        Ok(()) => {
+            eprintln!(
+                "[um-desktop] DWMWA_SYSTEMBACKDROP_TYPE 未生效（请求 {material:?}），已降级为纯色"
+            );
+            false
+        }
+        Err(error) => {
+            eprintln!(
+                "[um-desktop] DWMWA_SYSTEMBACKDROP_TYPE 失败（请求 {material:?}）：{error}，已降级为纯色"
+            );
+            false
+        }
     };
     if !confirmed {
         window.set_background_appearance(WindowBackgroundAppearance::Opaque);

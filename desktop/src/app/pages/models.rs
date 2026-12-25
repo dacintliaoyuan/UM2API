@@ -781,7 +781,7 @@ mod tests {
             );
             assert_eq!(
                 w.find("models-copy-error").label(),
-                Some("复制失败：剪贴板被占用")
+                Some("复制失败：剪贴板被占用，请重试或手动选中复制")
             );
             assert!(cx.is_test());
             w.click("model-copy-atlas", cx);

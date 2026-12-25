@@ -216,16 +216,21 @@ impl ListDelegate for ModelTableDelegate {
     fn render_empty(
         &mut self,
         _window: &mut Window,
-        _cx: &mut Context<gpui_kit::component::list::ListState<Self>>,
+        cx: &mut Context<gpui_kit::component::list::ListState<Self>>,
     ) -> impl IntoElement {
-        div()
-            .id("models-table-empty")
-            .test_support()
-            .aria_label(self.empty_label.clone())
-            .size_full()
-            .p_4()
-            .text_sm()
-            .child(self.empty_label.clone())
+        let kind = if self.empty_label.contains("失败") {
+            super::state_view::EmptyKind::Failed
+        } else {
+            super::state_view::EmptyKind::NoData
+        };
+        super::state_view::empty_state(
+            "models-table-empty",
+            self.empty_label.clone(),
+            kind,
+            self.empty_label.clone(),
+            None,
+            cx,
+        )
     }
 
     fn set_selected_index(

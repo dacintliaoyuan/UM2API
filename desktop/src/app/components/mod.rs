@@ -15,6 +15,7 @@ pub mod probe_panel;
 pub mod section_card;
 pub(crate) mod segmented;
 pub mod selectable;
+pub(crate) mod state_view;
 pub mod status_card;
 pub mod status_dot;
 pub(crate) mod switch;
