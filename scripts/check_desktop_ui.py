@@ -139,6 +139,15 @@ def check_shell_sidebar_surface(app_mod_source: str, shell_source: str | None = 
         return ["src/app/mod.rs: ConsoleApp 根容器缺少 .bg(...) 表面声明"]
     root_surface = re.sub(r"\s+", "", root_args[0])
 
+    title_match = re.search(r"render_title_bar\s*\(", render_block)
+    title_args = (
+        _extract_call_args(render_block, title_match.end() - 1) if title_match else None
+    )
+    if not title_args or "transparent_black" not in re.sub(r"\s+", "", title_args[0]):
+        return [
+            "src/app/mod.rs: render_title_bar 必须传 transparent_black() 透出 console-root 的唯一一层 shell_surface，避免双层 alpha 叠加（#218）"
+        ]
+
     sidebar_match = re.search(r"Sidebar::new\s*\(", render_block)
     sidebar_args = (
         _extract_call_args(render_block, sidebar_match.end() - 1)
@@ -149,9 +158,9 @@ def check_shell_sidebar_surface(app_mod_source: str, shell_source: str | None = 
         return ["src/app/mod.rs: 缺少 Sidebar::new(page, collapsed, surface) 调用"]
     sidebar_surface = re.sub(r"\s+", "", sidebar_args[2])
 
-    if "transparent_black" in sidebar_surface or sidebar_surface != root_surface:
+    if "transparent_black" not in sidebar_surface:
         return [
-            f"src/app/mod.rs: Sidebar::new 传入的表面（{sidebar_args[2]}）与根容器 .bg({root_args[0]}) 不一致；侧栏与内容区必须使用同一个表面值来源（#218）"
+            f"src/app/mod.rs: console-root 已绘制 .bg({root_args[0]})，Sidebar::new 传入 {sidebar_args[2]} 会在半透明材质下双层 alpha 叠加；请传 transparent_black() 与内容区共享同一层 shell_surface（#218）"
         ]
 
     if re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", root_surface):

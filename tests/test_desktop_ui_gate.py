@@ -100,7 +100,8 @@ impl Render for ConsoleApp {
         v_flex()
             .id("console-root")
             .bg(surface)
-            .child(Sidebar::new(self.page, collapsed, surface))
+            .child(shell::render_title_bar(gpui_kit::transparent_black(), false, on_close, cx))
+            .child(Sidebar::new(self.page, collapsed, gpui_kit::transparent_black()))
     }
 }
 """
@@ -118,24 +119,21 @@ impl RenderOnce for Sidebar {
         self.assertEqual(1, len(problems))
         self.assertIn("self.surface", problems[0])
 
-        transparent_sidebar = good.replace(
-            "Sidebar::new(self.page, collapsed, surface)",
+        double_alpha_sidebar = good.replace(
             "Sidebar::new(self.page, collapsed, gpui_kit::transparent_black())",
-        )
-        problems = GATE.check_shell_sidebar_surface(transparent_sidebar, good_shell)
-        self.assertEqual(1, len(problems))
-        self.assertIn("Sidebar::new", problems[0])
-
-        different_var = good.replace(
-            "let surface = theme::shell_surface(&config, cx);",
-            "let surface = theme::shell_surface(&config, cx);\n        let other = cx.theme().sidebar;",
-        ).replace(
             "Sidebar::new(self.page, collapsed, surface)",
-            "Sidebar::new(self.page, collapsed, other)",
         )
-        problems = GATE.check_shell_sidebar_surface(different_var, good_shell)
+        problems = GATE.check_shell_sidebar_surface(double_alpha_sidebar, good_shell)
         self.assertEqual(1, len(problems))
-        self.assertIn("同一个表面值来源", problems[0])
+        self.assertIn("双层 alpha 叠加", problems[0])
+
+        non_shell_root = good.replace(
+            "let surface = theme::shell_surface(&config, cx);",
+            "let surface = cx.theme().sidebar;",
+        )
+        problems = GATE.check_shell_sidebar_surface(non_shell_root, good_shell)
+        self.assertEqual(1, len(problems))
+        self.assertIn("theme::shell_surface", problems[0])
 
     def test_design_sync_catches_color_line_height_and_motion_drift(self):
         design = """---

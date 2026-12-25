@@ -1177,7 +1177,9 @@ impl Render for ConsoleApp {
                             .items_stretch()
                             .relative()
                             .child(
-                                Sidebar::new(self.page, collapsed, surface)
+                                // 根容器已绘制唯一一层 theme::shell_surface(&config, cx)；
+                                // 侧栏与标题栏统一传 transparent_black() 透出同一层底，避免半透明材质下双层 alpha 叠加（#218）。
+                                Sidebar::new(self.page, collapsed, gpui_kit::transparent_black())
                                     .expansion(rail)
                                     .expanded_width(rail_width)
                                     .when(!forced, |sidebar| sidebar.on_toggle(on_toggle))
