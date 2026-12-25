@@ -1882,7 +1882,13 @@ fn request_detail_shows_ledger_fields_and_only_sanitized_events_for_this_request
     assert!(detail.body.contains("输入  8 Token"));
     assert!(detail.body.contains("输出  2 Token"));
     assert!(detail.log_label.contains("原始日志"));
-    assert!(detail.log_text.contains("request_summary"));
+    assert!(
+        detail.log_text.contains("对话请求完成")
+            && detail.log_text.contains("尝试 1 次")
+            && !detail.log_text.contains("request_summary"),
+        "{}",
+        detail.log_text
+    );
     assert!(!detail.log_text.contains("secret-must-not-escape"));
     assert!(!detail.log_text.contains("hunter2"));
     assert!(!detail.log_text.contains("sk-secret"));
