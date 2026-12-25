@@ -2315,47 +2315,50 @@ impl Render for RequestsPage {
             .inset_0()
             .size_full()
         });
-        let mut root =
-            v_flex()
-                .id("page-requests")
-                .children(shield)
-                .test_support()
-                .aria_label("请求诊断")
-                .relative()
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .child(
-                    div().px_5().pt_4().pb_2().child(
-                        PageHeader::new("page-requests-header", "请求诊断").actions(actions),
-                    ),
-                )
-                .child(
-                    gpui_kit::component::v_flex()
-                        .relative()
-                        .w_full()
-                        .min_h_0()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .id("page-requests-scroll")
-                                .test_support()
-                                .size_full()
-                                .min_h_0()
-                                .w_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll_handle)
-                                .px_5()
-                                .pb_5()
-                                .pt_2()
-                                .child(body),
-                        )
-                        .child(crate::app::components::scroll_rail(
-                            "page-requests-scroll-rail",
-                            &self.scroll_handle,
-                        )),
-                );
+        let mut root = v_flex()
+            .id("page-requests")
+            .children(shield)
+            .test_support()
+            .aria_label("请求诊断")
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .px_5()
+                    .pt_4()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .child(PageHeader::new("page-requests-header", "请求诊断").actions(actions)),
+            )
+            .child(
+                gpui_kit::component::v_flex()
+                    .relative()
+                    .w_full()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .id("page-requests-scroll")
+                            .test_support()
+                            .size_full()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .px_5()
+                            .pb_5()
+                            .pt_2()
+                            .child(body),
+                    )
+                    .child(crate::app::components::scroll_rail(
+                        "page-requests-scroll-rail",
+                        &self.scroll_handle,
+                    )),
+            );
         if let Some(drawer) = drawer {
             root = root.child(drawer);
         }

@@ -5616,3 +5616,100 @@ fn reduced_motion_setting_persists_between_system_and_reduced(cx: &mut TestAppCo
         um_desktop::config::MotionPreference::System
     );
 }
+
+#[gpui_kit::test]
+fn dark_style_controls_are_disabled_in_light_theme_and_enabled_in_dark_theme(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("settings-dark-style-disabled");
+    let path = dir.path().join("desktop.json");
+    let mut cfg = DesktopConfig::default();
+    cfg.theme = ThemeMode::Light;
+    let svc = services(&dir, Some(path), cfg, LoadOutcome::Missing);
+    let (mut window, _) = open_sized_page(cx, svc, isolated_sources(), 1240., 2300.);
+    render(&mut window);
+    click(&mut window, "settings-nav-appearance");
+    render(&mut window);
+
+    window.update(|w, _| {
+        assert_eq!(w.find("look-dark-gray-button").disabled(), Some(true));
+        assert_eq!(w.find("look-dark-black-button").disabled(), Some(true));
+    });
+
+    click(&mut window, "settings-theme-dark-button");
+    render(&mut window);
+
+    window.update(|w, _| {
+        assert_ne!(w.find("look-dark-gray-button").disabled(), Some(true));
+        assert_ne!(w.find("look-dark-black-button").disabled(), Some(true));
+    });
+}
+
+#[gpui_kit::test]
+fn preference_status_auto_dismisses_on_success_clears_on_nav_and_persists_on_failure(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("settings-preference-status");
+    let path = dir.path().join("desktop.json");
+    let svc = services(
+        &dir,
+        Some(path),
+        DesktopConfig::default(),
+        LoadOutcome::Missing,
+    );
+    let (mut window, _) = open_sized_page(cx, svc, isolated_sources(), 1240., 2300.);
+    render(&mut window);
+    click(&mut window, "settings-nav-appearance");
+    render(&mut window);
+
+    // Trigger a successful preference save and verify category navigation clears it.
+    click(&mut window, "density-compact");
+    render(&mut window);
+    assert!(shown(&mut window, "settings-preference-status"));
+    assert!(!shown(&mut window, "settings-preference-status-close"));
+
+    click(&mut window, "settings-nav-general");
+    render(&mut window);
+    assert!(!shown(&mut window, "settings-preference-status"));
+
+    // Trigger another successful save and verify auto-dismiss after timeout.
+    click(&mut window, "settings-nav-appearance");
+    render(&mut window);
+    click(&mut window, "density-standard");
+    render(&mut window);
+    assert!(shown(&mut window, "settings-preference-status"));
+    window.cx.executor().advance_clock(Duration::from_secs(5));
+    render(&mut window);
+    assert!(!shown(&mut window, "settings-preference-status"));
+
+    // Failure feedback (no config path) stays until explicitly closed.
+    let fail_dir = TempDir::new("settings-preference-status-fail");
+    let fail_svc = services(
+        &fail_dir,
+        None,
+        DesktopConfig::default(),
+        LoadOutcome::Missing,
+    );
+    let (mut fail_window, _) = open_sized_page(cx, fail_svc, isolated_sources(), 1240., 2300.);
+    render(&mut fail_window);
+    click(&mut fail_window, "settings-nav-appearance");
+    render(&mut fail_window);
+    click(&mut fail_window, "density-compact");
+    render(&mut fail_window);
+    assert!(shown(&mut fail_window, "settings-preference-status"));
+    assert!(shown(&mut fail_window, "settings-preference-status-close"));
+    fail_window
+        .cx
+        .executor()
+        .advance_clock(Duration::from_secs(10));
+    render(&mut fail_window);
+    assert!(
+        shown(&mut fail_window, "settings-preference-status"),
+        "失败提示不应自动消失"
+    );
+    click(&mut fail_window, "settings-preference-status-close");
+    render(&mut fail_window);
+    assert!(!shown(&mut fail_window, "settings-preference-status"));
+}

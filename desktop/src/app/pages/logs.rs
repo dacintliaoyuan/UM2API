@@ -1844,6 +1844,11 @@ impl Render for LogsPage {
                     .px_5()
                     .pb_3()
                     .flex_shrink_0()
+                    .when(!stacked, |header| {
+                        header
+                            .border_b_1()
+                            .border_color(cx.theme().border.opacity(0.6))
+                    })
                     .child(self.render_tabs(cx)),
             )
             .child(

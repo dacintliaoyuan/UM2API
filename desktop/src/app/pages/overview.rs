@@ -879,7 +879,7 @@ impl OverviewPage {
         let weak = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let Some(this) = weak.upgrade() else {
-                return dialog.title("维护");
+                return dialog.title("网关维护");
             };
             let page = this.read(cx);
             let state = page
@@ -1054,7 +1054,7 @@ impl OverviewPage {
                 }
                 body = body.child(panel);
             }
-            dialog.title("维护").width(px(420.)).child(body)
+            dialog.title("网关维护").width(px(420.)).child(body)
         });
         cx.notify();
     }
@@ -2364,7 +2364,18 @@ impl OverviewPage {
                 Some(div().flex_shrink_0().w_full().child(header_block)),
             )
         } else {
-            (Some(div().px_5().pt_4().pb_2().child(header_block)), None)
+            (
+                Some(
+                    div()
+                        .px_5()
+                        .pt_4()
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(cx.theme().border.opacity(0.6))
+                        .child(header_block),
+                ),
+                None,
+            )
         };
         v_flex()
             .size_full()

@@ -624,17 +624,23 @@ impl Render for ModelsPage {
             .min_w_0()
             .min_h_0()
             .child(
-                div().px_4().pt_3().pb_1().child(
-                    PageHeader::new("page-models-header", "模型目录").actions(
-                        refresh_button(
-                            "models-refresh",
-                            "模型目录",
-                            self.manual_catalog_refresh,
-                            cx,
-                        )
-                        .on_click(move |_, window, cx| refresh(window, cx)),
+                div()
+                    .px_4()
+                    .pt_3()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .child(
+                        PageHeader::new("page-models-header", "模型目录").actions(
+                            refresh_button(
+                                "models-refresh",
+                                "模型目录",
+                                self.manual_catalog_refresh,
+                                cx,
+                            )
+                            .on_click(move |_, window, cx| refresh(window, cx)),
+                        ),
                     ),
-                ),
             )
             .child(
                 gpui_kit::component::v_flex()

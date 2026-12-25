@@ -406,7 +406,15 @@ impl Render for HelpPage {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .child(div().px_6().pt_6().pb_4().child(header))
+            .child(
+                div()
+                    .px_6()
+                    .pt_6()
+                    .pb_4()
+                    .border_b_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .child(header),
+            )
             .child(
                 gpui_kit::component::v_flex()
                     .relative()

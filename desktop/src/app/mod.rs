@@ -424,6 +424,10 @@ impl ConsoleApp {
 
     fn set_page_inner(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
+            if self.page == Page::Settings {
+                self.settings
+                    .update(cx, |settings, cx| settings.clear_preference_status(cx));
+            }
             self.page_changed = Some(std::time::Instant::now());
         }
         self.hide_request_body(cx);

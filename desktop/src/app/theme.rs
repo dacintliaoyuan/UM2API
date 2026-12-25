@@ -459,11 +459,6 @@ pub fn auto_refresh_seconds(config: &DesktopConfig) -> u64 {
     config.settings.auto_refresh.seconds().max(0) as u64
 }
 
-/// Whether the saved motion choice allows functional transitions.
-pub fn allows_motion(config: &DesktopConfig, system_allows: bool) -> bool {
-    config.settings.reduced_motion.allows(system_allows)
-}
-
 #[derive(Clone, Copy)]
 struct Metrics {
     base: gpui_kit::Pixels,
