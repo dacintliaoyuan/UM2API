@@ -357,7 +357,7 @@ _Avoid_: 控制台登录、控制令牌 (X-Admin-Control)、上游登录凭据
 _Avoid_: 管理会话、私网可达即可信
 
 **本地控制台 (Local console)**:
-维护者个人电脑上管理 UM 自用实例及其他本机自用服务的控制台入口；API Key 与 API 服务归云端控制台管理。入口为根目录的 `一键部署本机网关.bat`（部署并启动 8000/8001 宿主），生产页是 8001 托管的 `web/dist`（local 角色）。
+维护者个人电脑上管理 **UM 自用实例** 的本机控制入口，当前形态为**本地控制台桌面版**（`um-desktop` + `um-gateway` `Role::Local`）；原 8001 网页控制台与 `一键部署本机网关.bat` 已退役（ADR 0016），云端功能已迁往 `UM2API-Cloud`（ADR 0022）。
 _Avoid_: 主控制台、统一控制台
 
 **本地控制台桌面版 (Local console desktop app)**:
