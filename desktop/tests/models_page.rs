@@ -594,3 +594,59 @@ fn standard_speed_requires_three_samples_and_records_dispersion(cx: &mut TestApp
     let text = row.label().unwrap();
     assert!(text.contains("中位数") && text.contains("范围"), "{text}");
 }
+
+#[gpui_kit::test]
+fn speed_button_explains_disabled_reason_and_keeps_legible_contrast(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("models-speed-disabled");
+    let (mut w, _, _) = open_page(
+        cx,
+        services(&dir),
+        ModelSources {
+            catalog: Arc::new(FakeCatalog::new(catalog_payload())),
+        },
+    );
+
+    // 未选模型时禁用，并提供明确的禁用原因（#225）。
+    let disabled_btn = find(&mut w, "models-start-speed");
+    assert_eq!(disabled_btn.disabled(), Some(true));
+    assert_eq!(disabled_btn.label(), Some("测速，勾选模型后可测速"));
+
+    // 勾选模型后恢复可用，标签回归「测速」。
+    click(&mut w, "model-select-fixture-model-a");
+    render(&mut w);
+    let enabled_btn = find(&mut w, "models-start-speed");
+    assert_eq!(enabled_btn.disabled(), None);
+    assert_eq!(enabled_btn.label(), Some("测速"));
+
+    // 校验浅色与深色模式下禁用态文字色（muted_foreground）对卡片背景的对比度 >= 3.0。
+    let contrast = |fg: gpui_kit::Hsla, bg: gpui_kit::Hsla| -> f32 {
+        let lum = |c: gpui_kit::Hsla| {
+            let r = gpui_kit::Rgba::from(c);
+            let lin = |v: f32| {
+                if v <= 0.04045 {
+                    v / 12.92
+                } else {
+                    ((v + 0.055) / 1.055).powf(2.4)
+                }
+            };
+            0.2126 * lin(r.r) + 0.7152 * lin(r.g) + 0.0722 * lin(r.b)
+        };
+        let (l1, l2) = (lum(fg), lum(bg));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    };
+    cx.update(|cx| {
+        for mode in [
+            um_desktop::config::ThemeMode::Light,
+            um_desktop::config::ThemeMode::Dark,
+        ] {
+            um_desktop::app::theme::apply_theme_mode(mode, None, cx);
+            let theme = gpui_kit::component::Theme::global(cx);
+            let ratio = contrast(theme.muted_foreground, theme.secondary);
+            assert!(
+                ratio >= 3.0,
+                "{mode:?} 禁用态文字对比度应 >= 3.0，实际 {ratio:.2}"
+            );
+        }
+    });
+}

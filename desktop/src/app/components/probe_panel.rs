@@ -28,9 +28,7 @@ pub struct ProbePanel {
     mode: gpui_kit::AnyElement,
     model_count: usize,
     status: SharedString,
-    tone: Tone,
     progress: SharedString,
-    budget: SharedString,
     running: bool,
     stop_requested: bool,
     selection_count: usize,
@@ -49,9 +47,7 @@ impl ProbePanel {
         mode: impl IntoElement,
         model_count: usize,
         status: impl Into<SharedString>,
-        tone: Tone,
         progress: impl Into<SharedString>,
-        budget: impl Into<SharedString>,
         running: bool,
         stop_requested: bool,
         selection_count: usize,
@@ -62,9 +58,7 @@ impl ProbePanel {
             mode: mode.into_any_element(),
             model_count,
             status: status.into(),
-            tone,
             progress: progress.into(),
-            budget: budget.into(),
             running,
             stop_requested,
             selection_count,
@@ -265,7 +259,7 @@ impl RenderOnce for ProbePanel {
                         .min_w_0()
                         .gap_2()
                         .pr_1()
-                        .child(StatusDot::new("models-probe-dot", self.tone.into()))
+                        .child(StatusDot::new("models-probe-dot", Tone::Neutral.into()))
                         .child(
                             div()
                                 .id("models-probe-status")
@@ -279,7 +273,7 @@ impl RenderOnce for ProbePanel {
                         ),
                 )
             })
-            .when(running, |panel| {
+            .when(running && !self.progress.is_empty(), |panel| {
                 panel.child(
                     h_flex()
                         .w_full()
@@ -287,28 +281,15 @@ impl RenderOnce for ProbePanel {
                         .items_center()
                         .flex_wrap()
                         .gap_2()
-                        .when(!self.progress.is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .id("models-progress")
-                                    .test_support()
-                                    .aria_label(self.progress.clone())
-                                    .font_family(mono.clone())
-                                    .text_xs()
-                                    .child(self.progress),
-                            )
-                        })
-                        .when(!self.budget.is_empty(), |row| {
-                            row.child(
-                                div()
-                                    .id("models-budget")
-                                    .test_support()
-                                    .aria_label(self.budget.clone())
-                                    .text_xs()
-                                    .text_color(muted)
-                                    .child(self.budget),
-                            )
-                        }),
+                        .child(
+                            div()
+                                .id("models-progress")
+                                .test_support()
+                                .aria_label(self.progress.clone())
+                                .font_family(mono.clone())
+                                .text_xs()
+                                .child(self.progress),
+                        ),
                 )
             })
             .when(history_expanded, |this| {
