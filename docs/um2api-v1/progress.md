@@ -5,7 +5,7 @@
 ## RC.2 · 登录修复与公开预发行
 
 - [Windows x64 RC.2](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.2) 已公开预发行。安装版和便携版均从 `780ef18a` 构建。[验收记录](rc2-validation.md)涵盖登录过期恢复、Duo 返回、真实协议调用、Windows 安装与更新验证。
-- [并行任务与交付](../agents/parallel-work.md)补充了单人执行及工作树汇总。打包、版本、许可和签名测试已接入完整检查。[候选构建工具](../../packaging/windows/README.md)将准备、签名、草稿和公开发布分开执行。
+- 并行任务与交付流程（历史记录）补充了单人执行及工作树汇总。打包、版本、许可和签名测试已接入完整检查。[候选构建工具](../../packaging/windows/README.md)将准备、签名、草稿和公开发布分开执行。
 
 ## 阶段 1 · 工程基线与首批调查票
 

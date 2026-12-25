@@ -34,4 +34,4 @@
 
 2026-12-16 通过 `gh issue view` 复核，[#163](https://github.com/dacintliaoyuan/UM2API/issues/163) 的桌面去重、[#119](https://github.com/dacintliaoyuan/UM2API/issues/119) 的云端 broker 迁移、[#121](https://github.com/dacintliaoyuan/UM2API/issues/121) 的运维 CLI 迁移均仍开放。桌面去重要按现有 GPUI 实现重新追踪，后两项有各自的上线与回退要求。均不并入本轮修复，也不计入已实现的代码精简。
 
-执行前按[并行分工](../agents/parallel-work.md)锁定起点与独立写入范围。先在未修复副本取得与预期一致的失败，再保留修复前后证据。跨票共用文件串行处理。按[验收标准](acceptance.md)分别记录局部回归、全量检查及未跑的长稳和发行验证。
+执行前按历史并行分工锁定起点与独立写入范围。先在未修复副本取得与预期一致的失败，再保留修复前后证据。跨票共用文件串行处理。按[验收标准](acceptance.md)分别记录局部回归、全量检查及未跑的长稳和发行验证。

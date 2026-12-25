@@ -33,6 +33,28 @@ def read(path: Path) -> str:
         raise SystemExit(f"{path.relative_to(ROOT)}: 无法读取（{error}）")
 
 
+_COMPONENT_BUSINESS_SUBSTRING = re.compile(
+    r'\.contains\(\s*"[^"]*(?:失败|错误|异常|超时|拒绝|未运行|未登录|未就绪)[^"]*"\s*\)'
+)
+
+
+def check_component_business_substrings(relative: Path, source: str) -> list[str]:
+    """Forbid generic UI components from inferring state via Chinese business substring matching."""
+    if relative.parent.name != "components":
+        return []
+    # Stop before inline unit tests.
+    test_mod = re.search(r"(?m)^\s*#\[cfg\(test\)\]", source)
+    prod = source[: test_mod.start()] if test_mod else source
+    problems: list[str] = []
+    for match in _COMPONENT_BUSINESS_SUBSTRING.finditer(prod):
+        line = prod.count("\n", 0, match.start()) + 1
+        problems.append(
+            f"{relative}:{line}: 通用组件禁止用中文业务子串匹配推断状态（{match.group(0)}）；"
+            "请从调用方传入结构化枚举（CODING_STANDARDS.md §桌面 UI）"
+        )
+    return problems
+
+
 def check_hardcoded_colors(relative: Path, source: str) -> list[str]:
     if relative == Path("src/app/theme.rs"):
         return []
@@ -750,6 +772,7 @@ def main() -> int:
 
     for relative, source in sources.items():
         problems.extend(check_clickable_accessibility(relative, source))
+        problems.extend(check_component_business_substrings(relative, source))
 
     if problems:
         print("desktop UI rules violated:", file=sys.stderr)

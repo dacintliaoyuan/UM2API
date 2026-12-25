@@ -73,6 +73,42 @@ def find_duplicate_glossary_terms(path: Path) -> list[str]:
     return duplicates
 
 
+def check_desktop_version_sync() -> list[str]:
+    """Ensure desktop/Cargo.toml version stays in sync with update_release.rs and README release links."""
+    cargo_toml = ROOT / "desktop" / "Cargo.toml"
+    if not cargo_toml.is_file():
+        return []
+    match = re.search(
+        r'^version\s*=\s*"([^"]+)"', cargo_toml.read_text(encoding="utf-8"), re.MULTILINE
+    )
+    if not match:
+        return []
+    version = match.group(1)
+    problems: list[str] = []
+
+    update_test = ROOT / "desktop" / "tests" / "update_release.rs"
+    if update_test.is_file():
+        text = update_test.read_text(encoding="utf-8", errors="replace")
+        found = re.findall(r'UpdateVersion::parse\("([^"]+)"\)', text)
+        if found and version not in found:
+            problems.append(
+                f"desktop/tests/update_release.rs: 期望版本 {found} 与 desktop/Cargo.toml ({version}) 不一致"
+            )
+
+    expected_tag = f"v{version}"
+    for rel in ("README.md", "README_EN.md", "desktop/README.md"):
+        doc = ROOT / rel
+        if not doc.is_file():
+            continue
+        text = doc.read_text(encoding="utf-8", errors="replace")
+        tags = sorted(set(re.findall(r"releases/tag/(v\d+\.\d+\.\d+(?:-[0-9A-Za-z.]+)?)", text)))
+        if tags and expected_tag not in tags:
+            problems.append(
+                f"{rel}: 发行链接版本 {tags} 与 desktop/Cargo.toml ({expected_tag}) 不一致"
+            )
+    return problems
+
+
 def main() -> int:
     problems = []
     for path in _markdown_files():
@@ -86,6 +122,7 @@ def main() -> int:
                 continue
             problems.append(f"{relative}: {match.group(0)}")
     duplicates = find_duplicate_glossary_terms(ROOT / "GLOSSARY.md")
+    version_issues = check_desktop_version_sync()
     if problems:
         print("docs cite files that do not exist:", file=sys.stderr)
         for problem in problems:
@@ -94,7 +131,11 @@ def main() -> int:
         print("GLOSSARY.md contains duplicate term definitions:", file=sys.stderr)
         for dup in duplicates:
             print(f"  {dup}", file=sys.stderr)
-    if problems or duplicates:
+    if version_issues:
+        print("desktop version references are out of sync:", file=sys.stderr)
+        for issue in version_issues:
+            print(f"  {issue}", file=sys.stderr)
+    if problems or duplicates or version_issues:
         return 1
     return 0
 
