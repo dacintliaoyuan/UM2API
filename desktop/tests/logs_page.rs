@@ -1572,8 +1572,12 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
             "历史 JSON 事件应格式化为中文摘要：{verified_label}"
         );
     });
-    // 展开历史行后完整请求 ID 与原始脱敏文本仍可获取（#224）。
+    // 展开历史行后完整请求 ID 与原始脱敏文本仍可获取（#224），且实时/历史日志行暴露 Button 角色（#217）。
     window.update(|w, cx| {
+        assert_eq!(
+            w.find("logs-history-row-h1").role(),
+            Some(gpui_kit::Role::Button)
+        );
         w.click("logs-history-row-h1", cx);
         w.render_frame(cx);
         assert!(w.find("logs-history-detail-h1").visible());

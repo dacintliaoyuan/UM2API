@@ -543,6 +543,7 @@ impl RenderOnce for UsageChart {
             let mut hit = div()
                 .id(hit_id)
                 .test_support()
+                .role(gpui_kit::Role::Button)
                 .aria_label(label.clone())
                 .absolute()
                 .top_0()

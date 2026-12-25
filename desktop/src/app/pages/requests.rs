@@ -174,15 +174,23 @@ impl TableDelegate for RequestsTableDelegate {
     fn render_th(
         &mut self,
         col_ix: usize,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
         let column = self.column(col_ix, cx);
         let right = column.align == TextAlign::Right;
+        let focus = window
+            .use_keyed_state(format!("requests-sort-focus-{col_ix}"), cx, |_, cx| {
+                cx.focus_handle()
+            })
+            .read(cx)
+            .clone();
         div()
             .id(format!("requests-sort-{col_ix}"))
             .test_support()
+            .role(gpui_kit::Role::Button)
             .aria_label(column.name.clone())
+            .track_focus(&focus.tab_index(0).tab_stop(true))
             .cursor_pointer()
             .on_click(cx.listener(move |table, _, _, cx| {
                 let d = table.delegate_mut();
@@ -191,6 +199,18 @@ impl TableDelegate for RequestsTableDelegate {
                 table.clear_selection(cx);
                 cx.notify();
             }))
+            .on_key_down(
+                cx.listener(move |table, event: &gpui_kit::KeyDownEvent, _, cx| {
+                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                        cx.stop_propagation();
+                        let d = table.delegate_mut();
+                        d.order = Some((col_ix, d.order == Some((col_ix, false))));
+                        d.sort();
+                        table.clear_selection(cx);
+                        cx.notify();
+                    }
+                }),
+            )
             .w_full()
             .h_full()
             .flex()

@@ -2733,6 +2733,15 @@ fn diagnostics_metrics_cover_the_whole_filter_and_ignore_missing_durations(
             window.find("requests-trend-title").label(),
             Some("请求趋势")
         );
+        for col_ix in 0..8 {
+            let header = window.find(format!("requests-sort-{col_ix}"));
+            assert_eq!(
+                header.role(),
+                Some(gpui_kit::Role::Button),
+                "请求表头列 {col_ix} 必须暴露 Button 角色（#217）"
+            );
+            assert!(header.label().is_some());
+        }
     });
     click(&mut window, "requests-result-menu");
     click(&mut window, "requests-result-failed");

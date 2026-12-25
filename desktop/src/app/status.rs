@@ -18,7 +18,7 @@ impl ConsoleApp {
     pub(super) fn status_bar(
         &self,
         interval: AutoRefresh,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let gw = self
@@ -90,11 +90,17 @@ impl ConsoleApp {
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(
+                    .child({
+                        let gateway_focus = window
+                            .use_keyed_state("status-gateway-focus", cx, |_, cx| cx.focus_handle())
+                            .read(cx)
+                            .clone();
                         h_flex()
                             .id("status-gateway")
                             .test_support()
+                            .role(gpui_kit::Role::Button)
                             .aria_label(format!("{state}，查看详情"))
+                            .track_focus(&gateway_focus.tab_index(0).tab_stop(true))
                             .cursor_pointer()
                             .gap_1()
                             .items_center()
@@ -104,14 +110,23 @@ impl ConsoleApp {
                                 this.popup = Some(Popup::Details);
                                 cx.notify()
                             }))
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        cx.stop_propagation();
+                                        this.popup = Some(Popup::Details);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
                             .child(
                                 div()
                                     .size(px(7.))
                                     .rounded_full()
                                     .bg(theme::tone_color(gw.state.tone(), cx.theme())),
                             )
-                            .child(div().text_color(cx.theme().foreground).child(state)),
-                    )
+                            .child(div().text_color(cx.theme().foreground).child(state))
+                    })
                     .child(
                         div()
                             .id("status-port")
@@ -138,10 +153,16 @@ impl ConsoleApp {
                             }),
                     )
                     .child({
+                        let refresh_focus = window
+                            .use_keyed_state("status-refresh-focus", cx, |_, cx| cx.focus_handle())
+                            .read(cx)
+                            .clone();
                         let item = h_flex()
                             .id("status-bar-refresh-toggle")
                             .test_support()
+                            .role(gpui_kit::Role::Button)
                             .aria_label(label.clone())
+                            .track_focus(&refresh_focus.tab_index(0).tab_stop(true))
                             .cursor_pointer()
                             .rounded_sm()
                             .px_1()
@@ -150,6 +171,15 @@ impl ConsoleApp {
                                 this.popup = Some(Popup::Interval);
                                 cx.notify()
                             }))
+                            .on_key_down(cx.listener(
+                                |this, event: &gpui_kit::KeyDownEvent, _, cx| {
+                                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                                        cx.stop_propagation();
+                                        this.popup = Some(Popup::Interval);
+                                        cx.notify();
+                                    }
+                                },
+                            ))
                             .font_family(mono)
                             .child(
                                 div()

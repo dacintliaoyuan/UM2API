@@ -860,8 +860,9 @@ impl ConsoleApp {
         let row = h_flex()
             .id("sidebar-account")
             .test_support()
+            .role(gpui_kit::Role::Button)
             .when(!self.account_menu, |row| {
-                row.track_focus(&self.account_focus)
+                row.track_focus(&self.account_focus.clone().tab_index(0).tab_stop(true))
             })
             .aria_label(label.clone())
             .items_center()
@@ -884,6 +885,20 @@ impl ConsoleApp {
                     cx.notify();
                 }
                 Some(_) => this.open_login(false, w, cx),
+            }))
+            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, w, cx| {
+                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+                    cx.stop_propagation();
+                    match this.account_state {
+                        None => {}
+                        Some(AuthState::Valid) => {
+                            this.account_menu = !this.account_menu;
+                            this.account_focus.focus(w, cx);
+                            cx.notify();
+                        }
+                        Some(_) => this.open_login(false, w, cx),
+                    }
+                }
             }));
         let muted = cx.theme().muted_foreground;
         super::components::inline_action("sidebar-account", IconName::User, move |glyph| {

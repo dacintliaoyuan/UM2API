@@ -23,8 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
 APP = DESKTOP / "src" / "app"
-# Flip to True once #217 completes fixing all reported clickable elements.
-CLICKABLE_A11Y_STRICT = False
+# Strict mode enabled after #217 completed fixing all reported clickable elements.
+CLICKABLE_A11Y_STRICT = True
 
 
 def read(path: Path) -> str:

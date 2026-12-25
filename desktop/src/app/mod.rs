@@ -1090,6 +1090,7 @@ impl Render for ConsoleApp {
                 gpui_kit::transparent_black(),
                 window.is_maximized(),
                 on_close,
+                window,
                 cx,
             ))
             .when_some(self.tray_error.as_ref(), |root, message| {
@@ -1205,6 +1206,7 @@ impl Render for ConsoleApp {
                                     min_width,
                                     max_width,
                                     self.rail_grab.is_some(),
+                                    window,
                                     cx,
                                 ))
                             }),

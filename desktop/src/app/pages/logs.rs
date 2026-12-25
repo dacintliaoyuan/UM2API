@@ -1243,16 +1243,14 @@ impl LogsPage {
             entity,
             "logs-live-list",
             std::rc::Rc::new(sizes),
-            move |page, range, _window, cx| {
+            move |page, range, window, cx| {
                 let mut elements = Vec::new();
                 for index in range {
                     let Some(line) = rows.get(index).cloned() else {
                         continue;
                     };
                     let expanded = page.live.expanded == Some(line.id);
-                    let click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                        this.toggle_live_row(line.id, cx);
-                    });
+                    let weak = cx.entity().downgrade();
                     let id = line.id;
                     let selected = page.live.selected.contains(&id);
                     let item = log_list::render_live_row(
@@ -1262,7 +1260,11 @@ impl LogsPage {
                         expanded,
                         mono.clone(),
                         &theme,
-                        click,
+                        window,
+                        cx,
+                        move |_, cx| {
+                            let _ = weak.update(cx, |this, cx| this.toggle_live_row(id, cx));
+                        },
                     );
                     let summary_h = px(layout.summary_height());
                     let link_slot = h_flex()
@@ -1368,7 +1370,12 @@ impl LogsPage {
             .into_any_element()
     }
 
-    fn render_history(&mut self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_history(
+        &mut self,
+        stacked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let view = self.history.view.clone();
         let rows = self.history_rows();
@@ -1405,9 +1412,7 @@ impl LogsPage {
         for row in &rows {
             let key = row.key.clone();
             let expanded_row = expanded.as_deref() == Some(row.key.as_str());
-            let click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.toggle_history_row(key.clone(), cx);
-            });
+            let weak = cx.entity().downgrade();
             let link_slot = h_flex()
                 .w(px(28.))
                 .h(summary_h)
@@ -1425,7 +1430,11 @@ impl LogsPage {
                 expanded_row,
                 mono.clone(),
                 &theme,
-                click,
+                window,
+                cx,
+                move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.toggle_history_row(key.clone(), cx));
+                },
             );
             row_elements.push(
                 h_flex()
@@ -1567,7 +1576,12 @@ impl LogsPage {
         cx.notify();
     }
 
-    fn render_rounds(&mut self, stacked: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn render_rounds(
+        &mut self,
+        stacked: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
         let theme = cx.theme().clone();
         let view = self.rounds.view.clone();
         let (status, tone, scope, empty_text) = match &view {
@@ -1614,15 +1628,17 @@ impl LogsPage {
         for row in &rows {
             let key = row.key.clone();
             let expanded_row = expanded.as_deref() == Some(row.key.as_str());
-            let click = cx.listener(move |this, _: &ClickEvent, _window, cx| {
-                this.toggle_round_row(key.clone(), cx);
-            });
+            let weak = cx.entity().downgrade();
             row_elements.push(log_list::render_round_row(
                 row,
                 expanded_row,
                 mono.clone(),
                 &theme,
-                click,
+                window,
+                cx,
+                move |_, cx| {
+                    let _ = weak.update(cx, |this, cx| this.toggle_round_row(key.clone(), cx));
+                },
             ));
         }
 
@@ -1801,8 +1817,8 @@ impl Render for LogsPage {
             || window.viewport_size().height < crate::app::theme::metric(cx, 620., 620.);
         let content: AnyElement = match self.tab {
             LogsTab::Live => self.render_live(stacked, cx),
-            LogsTab::History => self.render_history(stacked, cx),
-            LogsTab::LoginRounds => self.render_rounds(stacked, cx),
+            LogsTab::History => self.render_history(stacked, window, cx),
+            LogsTab::LoginRounds => self.render_rounds(stacked, window, cx),
         };
 
         let body = v_flex()

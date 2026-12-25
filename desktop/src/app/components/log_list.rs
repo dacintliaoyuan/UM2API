@@ -64,9 +64,20 @@ fn level_label(level: &str) -> &'static str {
     crate::log_history::level_label(level)
 }
 
-fn row_shell(id: SharedString, height: Option<f32>) -> Stateful<Div> {
+fn row_shell(
+    id: SharedString,
+    height: Option<f32>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Stateful<Div> {
+    let focus = window
+        .use_keyed_state(format!("{id}-focus"), cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
     let row = div()
         .id(id)
+        .role(gpui_kit::Role::Button)
+        .track_focus(&focus.tab_index(0).tab_stop(true))
         .flex()
         .flex_col()
         .w_full()
@@ -180,20 +191,31 @@ pub fn render_live_row<F>(
     expanded: bool,
     mono: SharedString,
     theme: &Theme,
-    on_click: F,
+    window: &mut Window,
+    cx: &mut App,
+    on_activate: F,
 ) -> AnyElement
 where
-    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    F: Fn(&mut Window, &mut App) + Clone + 'static,
 {
     let time = format_log_time(line.entry.at, now);
     let level = level_label(&line.entry.level);
     let label = SharedString::from(format!("{} {} {}", time.label, level, line.entry.text));
     let offset = line.id.offset;
+    let on_key = on_activate.clone();
     let mut row = row_shell(
         format!("logs-live-row-{offset}").into(),
         Some(layout.height(expanded)),
+        window,
+        cx,
     )
-    .on_click(on_click)
+    .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
+    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            cx.stop_propagation();
+            on_key(window, cx);
+        }
+    })
     .child(summary_row(
         layout,
         time.label,
@@ -224,28 +246,42 @@ pub fn render_history_row<F>(
     expanded: bool,
     mono: SharedString,
     theme: &Theme,
-    on_click: F,
+    window: &mut Window,
+    cx: &mut App,
+    on_activate: F,
 ) -> AnyElement
 where
-    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    F: Fn(&mut Window, &mut App) + Clone + 'static,
 {
     let time = format_log_time(row.at, now);
     let label = SharedString::from(format!(
         "{} {} {} {}",
         time.label, row.level, row.source, row.text
     ));
-    let mut shell = row_shell(format!("logs-history-row-{}", row.key).into(), None)
-        .on_click(on_click)
-        .child(summary_row(
-            layout,
-            time.label,
-            row.level.clone(),
-            level_color(&row.level, theme),
-            row.source.clone(),
-            row.text.clone(),
-            mono.clone(),
-            theme,
-        ));
+    let on_key = on_activate.clone();
+    let mut shell = row_shell(
+        format!("logs-history-row-{}", row.key).into(),
+        None,
+        window,
+        cx,
+    )
+    .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
+    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            cx.stop_propagation();
+            on_key(window, cx);
+        }
+    })
+    .child(summary_row(
+        layout,
+        time.label,
+        row.level.clone(),
+        level_color(&row.level, theme),
+        row.source.clone(),
+        row.text.clone(),
+        mono.clone(),
+        theme,
+    ));
     if expanded {
         shell = shell.child(
             div()
@@ -271,10 +307,12 @@ pub fn render_round_row<F>(
     expanded: bool,
     mono: SharedString,
     theme: &Theme,
-    on_click: F,
+    window: &mut Window,
+    cx: &mut App,
+    on_activate: F,
 ) -> AnyElement
 where
-    F: Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    F: Fn(&mut Window, &mut App) + Clone + 'static,
 {
     let browser_failure = crate::account::browser_launch_failure_reason(&row.reason);
     let state_color = if browser_failure.is_some() {
@@ -286,76 +324,88 @@ where
         "第 {} 轮 {} {} {} {}",
         row.round, row.state, row.trigger, row.outcome, row.reason
     ));
-    let mut shell = row_shell(format!("logs-rounds-row-{}", row.key).into(), None)
-        .on_click(on_click)
-        .child(
-            div()
-                .flex()
-                .flex_row()
-                .w_full()
-                .min_w_0()
-                .items_center()
-                .gap_3()
-                .px_3()
-                .py_2()
-                .border_b_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .w(px(156.))
-                        .flex_shrink_0()
-                        .font_family(mono.clone())
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(row.at.clone()),
-                )
-                .child(
-                    div()
-                        .w(px(64.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .child(format!("第 {} 轮", row.round)),
-                )
-                .child(
-                    div()
-                        .w(px(56.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(state_color)
-                        .child(row.state.clone()),
-                )
-                .child(
-                    div()
-                        .w(px(72.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .text_color(theme.muted_foreground)
-                        .child(row.trigger.clone()),
-                )
-                .child(
-                    div()
-                        .w(px(72.))
-                        .flex_shrink_0()
-                        .text_xs()
-                        .child(row.outcome.clone()),
-                )
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .truncate()
-                        .text_xs()
-                        .text_color(if browser_failure.is_some() {
-                            theme.danger
-                        } else {
-                            theme.muted_foreground
-                        })
-                        .child(match browser_failure {
-                            Some((short, _)) => short.to_string(),
-                            None => row.reason.clone(),
-                        }),
-                ),
-        );
+    let on_key = on_activate.clone();
+    let mut shell = row_shell(
+        format!("logs-rounds-row-{}", row.key).into(),
+        None,
+        window,
+        cx,
+    )
+    .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
+    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
+            cx.stop_propagation();
+            on_key(window, cx);
+        }
+    })
+    .child(
+        div()
+            .flex()
+            .flex_row()
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_3()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(theme.border)
+            .child(
+                div()
+                    .w(px(156.))
+                    .flex_shrink_0()
+                    .font_family(mono.clone())
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(row.at.clone()),
+            )
+            .child(
+                div()
+                    .w(px(64.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .child(format!("第 {} 轮", row.round)),
+            )
+            .child(
+                div()
+                    .w(px(56.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(state_color)
+                    .child(row.state.clone()),
+            )
+            .child(
+                div()
+                    .w(px(72.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .text_color(theme.muted_foreground)
+                    .child(row.trigger.clone()),
+            )
+            .child(
+                div()
+                    .w(px(72.))
+                    .flex_shrink_0()
+                    .text_xs()
+                    .child(row.outcome.clone()),
+            )
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_xs()
+                    .text_color(if browser_failure.is_some() {
+                        theme.danger
+                    } else {
+                        theme.muted_foreground
+                    })
+                    .child(match browser_failure {
+                        Some((short, _)) => short.to_string(),
+                        None => row.reason.clone(),
+                    }),
+            ),
+    );
     if expanded {
         shell = shell.child(
             div()
