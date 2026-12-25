@@ -419,6 +419,8 @@ def verify_update_manifest(
 def verify_portable(
     path: Path,
     version: str | ReleaseVersion | None = None,
+    *,
+    allow_legacy_jetbrains_mono: bool = False,
 ) -> ReleaseVersion:
     expected_version = _parse_expected_version(version)
     with ZipFile(path) as archive:
@@ -453,9 +455,13 @@ def verify_portable(
                 "THIRD_PARTY_NOTICES.md",
             ]
             expected.extend(entry["path"] for entry in records)
-            if "LICENSE" not in licenses.namelist():
+            actual_names = licenses.namelist()
+            if "LICENSE" not in actual_names:
                 raise ValueError("第三方压缩包缺少项目 LICENSE")
-            if sorted(licenses.namelist()) != sorted(expected):
+            legacy_ofl = "JetBrainsMono/OFL.txt"
+            if allow_legacy_jetbrains_mono and legacy_ofl in actual_names:
+                expected.append(legacy_ofl)
+            if sorted(actual_names) != sorted(expected):
                 raise ValueError("第三方压缩包与清单不一致")
             for entry in records:
                 content = licenses.read(entry["path"])
@@ -468,6 +474,9 @@ def verify_portable(
                 raise ValueError("项目 LICENSE 与构建根目录不一致")
             if not licenses.read("THIRD_PARTY_NOTICES.md"):
                 raise ValueError("随包说明缺失")
+            if allow_legacy_jetbrains_mono and legacy_ofl in actual_names:
+                if not licenses.read(legacy_ofl):
+                    raise ValueError("随包说明缺失")
     return actual_version
 
 

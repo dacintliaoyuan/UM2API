@@ -250,7 +250,7 @@
       "id": 22,
       "title": "筛选并排序请求以定位异常",
       "automation": [
-        "requests_page::an_interleaved_filter_keeps_the_old_list_and_pauses_paging",
+        "requests_page::an_interleaved_filter_keeps_the_old_list_and_pauses_loading_earlier",
         "requests_page::diagnostics_retry_filter_includes_successful_retries_across_pages",
         "requests_page::a_failed_read_keeps_the_last_result_and_retry_recovers",
         "requests_page::narrow_diagnostics_keep_per_model_readings_under_their_own_label",
