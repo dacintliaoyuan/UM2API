@@ -124,6 +124,70 @@ impl Render for ConsoleApp {
         self.assertEqual(1, len(problems))
         self.assertIn("同一个表面值来源", problems[0])
 
+    def test_design_sync_catches_color_line_height_and_motion_drift(self):
+        design = """---
+colors:
+  primary: "#005fb8"
+  primary-dark: "#2b84ea"
+  chart-2: "#7c5cff"
+  chart-2-dark: "#9c7cff"
+typography:
+  body:
+    fontSize: "0.875rem"
+---
+## 动效（设计目标）
+
+分段滑块 180ms，开关 167ms，图表强调 160ms，刷新图标转圈 620ms，图标悬停微动 220ms，数值变化高亮 250ms。
+"""
+        theme_rs = """
+pub fn apply_palette(cx: &mut App) {
+    let dark = Theme::global(cx).is_dark();
+    Theme::update(cx, |theme| {
+        if dark {
+            theme.primary = hex(0x2b84ea);
+            theme.chart_2 = hex(0x9c7cff);
+        } else {
+            theme.primary = hex(LIGHT_PRIMARY);
+            theme.chart_2 = hex(0x7c5cff);
+        }
+    });
+}
+pub fn highlight() { progress(state.read(cx).1, 250, window, cx) < 1. }
+const LIGHT_PRIMARY: u32 = 0x005fb8;
+"""
+        sources = {
+            Path("src/app/theme.rs"): theme_rs,
+            Path("src/app/components/segmented.rs"): "let t = theme::progress(self.start, 180, window, cx);",
+            Path("src/app/components/switch.rs"): "let progress = theme::progress(self.started, 167, window, cx);",
+            Path("src/app/components/usage_chart/trace.rs"): "let t = crate::app::theme::progress(state.start, 160, window, cx);",
+            Path("src/app/components/action/motion.rs"): "const TURN: Duration = Duration::from_millis(620);\nconst NUDGE: Duration = Duration::from_millis(220);",
+        }
+        self.assertEqual([], GATE.check_design_sync(design, sources))
+
+        # 1. 色值漂移（回归原 #238 chart-2-dark 漂移）
+        drifted_color = {
+            **sources,
+            Path("src/app/theme.rs"): theme_rs.replace("0x9c7cff", "0x8e75c5"),
+        }
+        problems = GATE.check_design_sync(design, drifted_color)
+        self.assertEqual(1, len(problems))
+        self.assertIn("chart-2-dark", problems[0])
+
+        # 2. 虚假 lineHeight 声明
+        drifted_lh = design.replace('fontSize: "0.875rem"', 'fontSize: "0.875rem"\n    lineHeight: "20px"')
+        problems = GATE.check_design_sync(drifted_lh, sources)
+        self.assertEqual(1, len(problems))
+        self.assertIn("lineHeight", problems[0])
+
+        # 3. 动效时长漂移
+        drifted_motion = {
+            **sources,
+            Path("src/app/components/switch.rs"): "let progress = theme::progress(self.started, 200, window, cx);",
+        }
+        problems = GATE.check_design_sync(design, drifted_motion)
+        self.assertEqual(1, len(problems))
+        self.assertIn("开关", problems[0])
+
 
 if __name__ == "__main__":
     unittest.main()

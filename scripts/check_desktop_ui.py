@@ -171,6 +171,145 @@ def check_shell_sidebar_surface(app_mod_source: str) -> list[str]:
     return []
 
 
+_DESIGN_COLOR_MAP: dict[str, str] = {
+    "background": "background",
+    "surface": "group_box",
+    "foreground": "foreground",
+    "muted-foreground": "muted_foreground",
+    "primary": "primary",
+    "primary-foreground": "primary_foreground",
+    "success": "success",
+    "warning": "warning",
+    "danger": "danger",
+    "chart-1": "chart_1",
+    "chart-2": "chart_2",
+    "chart-3": "chart_3",
+    "chart-4": "chart_4",
+    "chart-5": "chart_5",
+    "sidebar": "sidebar",
+    "title-bar": "title_bar",
+    "status-bar": "status_bar",
+}
+
+
+def _parse_theme_palette_hex(theme_source: str) -> tuple[dict[str, str], dict[str, str]]:
+    consts: dict[str, str] = {}
+    for match in re.finditer(
+        r"\bconst\s+([A-Z0-9_]+)\s*:\s*u32\s*=\s*0x([0-9a-fA-F]{6})\s*;",
+        theme_source,
+    ):
+        consts[match.group(1)] = f"#{match.group(2).lower()}"
+
+    fn_match = re.search(r"pub\s+fn\s+apply_palette\b", theme_source)
+    if fn_match is None:
+        return {}, {}
+    fn_body = _extract_brace_block(theme_source, fn_match.start()) or ""
+    if_dark = re.search(r"\bif\s+dark\b", fn_body)
+    if if_dark is None:
+        return {}, {}
+    dark_open = fn_body.find("{", if_dark.end())
+    dark_block = _extract_brace_block(fn_body, if_dark.end()) or ""
+    else_pos = fn_body.find("else", dark_open + len(dark_block) + 2)
+    light_block = _extract_brace_block(fn_body, else_pos) if else_pos != -1 else ""
+    light_block = light_block or ""
+
+    def extract(block: str) -> dict[str, str]:
+        values: dict[str, str] = {}
+        for match in re.finditer(
+            r"theme\.([a-z0-9_]+)\s*=\s*hex\(\s*(0x[0-9a-fA-F]{6}|[A-Z0-9_]+)\s*\)",
+            block,
+        ):
+            field, raw = match.group(1), match.group(2)
+            if raw.startswith("0x"):
+                values[field] = f"#{raw[2:].lower()}"
+            elif raw in consts:
+                values[field] = consts[raw]
+        return values
+
+    return extract(light_block), extract(dark_block)
+
+
+def check_design_sync(design_md: str, sources: dict[Path, str]) -> list[str]:
+    problems: list[str] = []
+    frontmatter_match = re.match(r"^---\r?\n(.*?)\r?\n---", design_md, re.DOTALL)
+    if frontmatter_match is None:
+        return ["DESIGN.md: 缺少 frontmatter 区块，无法校验与源码同步（#238）"]
+    frontmatter = frontmatter_match.group(1)
+
+    # 1. Color token sync between DESIGN.md and theme.rs
+    theme_source = sources.get(Path("src/app/theme.rs"), "")
+    light_palette, dark_palette = _parse_theme_palette_hex(theme_source)
+    colors_block = re.search(
+        r"^colors:\r?\n((?:[ \t]+.*\r?\n?)*)", frontmatter, re.MULTILINE
+    )
+    if colors_block:
+        for match in re.finditer(
+            r'^[ \t]+([a-z0-9-]+):\s*"(#[0-9a-fA-F]{6})"\s*$',
+            colors_block.group(1),
+            re.MULTILINE,
+        ):
+            token, spec_hex = match.group(1), match.group(2).lower()
+            is_dark = token.endswith("-dark")
+            base_token = token[:-5] if is_dark else token
+            field = _DESIGN_COLOR_MAP.get(base_token)
+            if field is None:
+                continue
+            palette = dark_palette if is_dark else light_palette
+            actual = palette.get(field)
+            if actual is None:
+                problems.append(
+                    f"DESIGN.md: 颜色 {token} ({spec_hex}) 在 src/app/theme.rs 未找到对应 theme.{field}（#238）"
+                )
+            elif actual != spec_hex:
+                problems.append(
+                    f"DESIGN.md: 颜色 {token} 漂移——规范声明 {spec_hex}，但 src/app/theme.rs 为 {actual}（#238）"
+                )
+
+    # 2. Prevent fictional typography.lineHeight declarations when source has no .line_height()
+    typo_block = re.search(
+        r"^typography:\r?\n((?:[ \t]+.*\r?\n?)*)", frontmatter, re.MULTILINE
+    )
+    if typo_block and re.search(
+        r"^[ \t]+lineHeight\s*:", typo_block.group(1), re.MULTILINE
+    ):
+        has_line_height = any(".line_height(" in src for src in sources.values())
+        if not has_line_height:
+            problems.append(
+                "DESIGN.md: typography 声明了 lineHeight，但 desktop/src/app 无任何 .line_height() 调用（#238）"
+            )
+
+    # 3. Motion duration sync for the six component micro-animations
+    motion_section_match = re.search(
+        r"^##\s+动效[^\n]*\r?\n(.*?)(?=^##\s+|\Z)",
+        design_md,
+        re.MULTILINE | re.DOTALL,
+    )
+    motion_section = motion_section_match.group(1) if motion_section_match else ""
+    motion_checks = [
+        ("分段滑块", Path("src/app/components/segmented.rs"), r"theme::progress\([^,]+,\s*(\d+)\s*,"),
+        ("开关", Path("src/app/components/switch.rs"), r"theme::progress\([^,]+,\s*(\d+)\s*,"),
+        ("图表强调", Path("src/app/components/usage_chart/trace.rs"), r"theme::progress\([^,]+,\s*(\d+)\s*,"),
+        ("刷新图标转圈", Path("src/app/components/action/motion.rs"), r"const\s+TURN\s*:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)"),
+        ("图标悬停微动", Path("src/app/components/action/motion.rs"), r"const\s+NUDGE\s*:\s*Duration\s*=\s*Duration::from_millis\((\d+)\)"),
+        ("数值变化高亮", Path("src/app/theme.rs"), r"fn\s+highlight\b[\s\S]*?progress\([^,]+,\s*(\d+)\s*,"),
+    ]
+    for label, rel_path, pattern in motion_checks:
+        src = sources.get(rel_path)
+        if src is None:
+            continue
+        found = re.search(pattern, src)
+        if found is None:
+            problems.append(f"{rel_path}: 无法提取「{label}」动效时长以核对 DESIGN.md（#238）")
+            continue
+        ms = found.group(1)
+        if not re.search(rf"{re.escape(label)}\s*{re.escape(ms)}\s*ms", motion_section):
+            problems.append(
+                f"DESIGN.md: 动效「{label}」时长漂移——源码 {rel_path} 为 {ms}ms，但 DESIGN.md §动效 未登记「{label} {ms}ms」（#238）"
+            )
+
+    return problems
+
+
 def main() -> int:
     problems: list[str] = []
 
@@ -267,6 +406,10 @@ def main() -> int:
         problems.append("src/app/theme.rs: 缺少 tone_color 语义色映射")
 
     problems.extend(check_shell_sidebar_surface(sources.get(Path("src/app/mod.rs"), "")))
+
+    design_path = ROOT / "DESIGN.md"
+    if design_path.is_file():
+        problems.extend(check_design_sync(read(design_path), sources))
 
     if problems:
         print("desktop UI rules violated:", file=sys.stderr)
