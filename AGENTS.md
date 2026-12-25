@@ -9,7 +9,6 @@
 - **运行形态**：本机使用原生桌面 App（`desktop/` + `um-gateway` `Role::Local`）。旧本机 `8000/8001` 网页控制台部署已退役并清理。`um-gateway` 内核仍保留 `Role::Cloud` 能力，作为共享 crate 供 `UM2API-Cloud` 使用；本仓库不再有云端部署路径。
 - **凭据与运行数据不入库**：`data/`、`profile/`、`tmp/`、`output/`、`chat2api/token.json`、`chat2api/.edge-profile/` 都由根 `.gitignore` 覆盖。
 - **验证**：快速门禁在 Windows `pwsh` 下用 `.\scripts\check.ps1 --quick`（Unix/Git Bash 用 `bash scripts/check.sh --quick`）；Python 回归 `python -m unittest discover -s tests -p "test_*.py"`；Rust 全量测试 `bash scripts/check-rust.sh`（串行，避开既有 login flake），真实 Edge 回归 `bash scripts/check-rust.sh --edge`（`#[ignore]`，隔离 profile + loopback 夹具，不访问真实 UM）。
-- **并行分派、票枝测试与交付核对**：多票并行分派、`implement-spec` 试运行、票枝测试范围、`check_agent_work.py`（`delivery`/`landed`）及 subagent 等待约定见[并行任务的分工和验收](docs/agents/parallel-work.md)。
 
 ## 2. 导航
 
@@ -24,7 +23,6 @@
 | 桌面 App 构建/预览/安全重启 | [docs/agents/desktop-preview.md](docs/agents/desktop-preview.md)；[desktop/README.md](desktop/README.md) |
 | 桌面 UI 评审偏好与评分口径 | [docs/agents/desktop-review.md](docs/agents/desktop-review.md) |
 | 当前工作树与分支 | `git worktree list --porcelain`，按本轮任务核对路径、分支与 HEAD |
-| 工作树与测试汇总、单人或并行预检、交付和集成核对 | [并行任务的分工和验收](docs/agents/parallel-work.md) |
 | 提交前检查 | [scripts/check.sh](scripts/check.sh)；首次运行 `bash scripts/install-hooks.sh` |
 | 桌面 UI 规则与测试隔离 | [CODING_STANDARDS.md](CODING_STANDARDS.md) §桌面 UI、§桌面测试；`python scripts/check_desktop_ui.py`、`python scripts/check_desktop_clipboard.py`、`python scripts/check_process_test_isolation.py` |
 | 行尾与格式化 | `python scripts/check_line_endings.py`；只格式化本票文件，不跑全仓 `cargo fmt --all` |
