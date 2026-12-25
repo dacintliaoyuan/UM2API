@@ -109,7 +109,7 @@ class ClassifyTest(unittest.TestCase):
     def test_console_ports_are_registered(self):
         # 2026-11-14: the cloud console moved 18096 -> 8096 and the display
         # moved 5901 -> 8097, both inside the governed 8090-8099 segment.
-        self.assertEqual("usagesrv cloud console backend",
+        self.assertEqual("cloud console rollback (moved to UM2API-Cloud)",
                          audit.PORT_ALLOCATIONS[8096][0])
         self.assertEqual("display x11vnc", audit.PORT_ALLOCATIONS[8097][0])
         self.assertTrue(audit.is_governed(8096))
