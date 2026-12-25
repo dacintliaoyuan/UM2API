@@ -505,6 +505,23 @@ def check_clickable_accessibility(relative: Path, source: str) -> list[str]:
     return findings
 
 
+def check_metric_terminology(relative: Path, source: str) -> list[str]:
+    """Block retired metric labels/units in desktop UI source (#223)."""
+    test_pos = source.find("#[cfg(test)]")
+    prod = source[:test_pos] if test_pos != -1 else source
+    problems: list[str] = []
+    for retired, replacement in (
+        ("整次速度", "输出速度（整次平均）"),
+        ("Token/s", "Token/秒"),
+    ):
+        for match in re.finditer(re.escape(retired), prod):
+            line = prod.count("\n", 0, match.start()) + 1
+            problems.append(
+                f"{relative}:{line}: 已废弃指标写法「{retired}」，请统一改为「{replacement}」（#223）"
+            )
+    return problems
+
+
 def main() -> int:
     problems: list[str] = []
 
@@ -530,6 +547,7 @@ def main() -> int:
         if re.search(r"\bblue\b|#0078d4|0x0078d4|rgb\(0,\s*120,\s*212\)", source):
             problems.append(f"{relative}: 键盘焦点不要用蓝色描边")
         problems.extend(check_hardcoded_colors(relative, source))
+        problems.extend(check_metric_terminology(relative, source))
 
     shell = sources.get(Path("src/app/shell.rs"), "")
     if "IconName::" not in shell:

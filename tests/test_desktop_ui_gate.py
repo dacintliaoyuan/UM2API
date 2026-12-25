@@ -266,6 +266,20 @@ fn overlays() {
 """
         self.assertEqual([], GATE.check_clickable_accessibility(Path("src/app/mod.rs"), exempt))
 
+    def test_deprecated_metric_terms_and_units_are_blocked(self):
+        bad_term = 'header("rate", "整次速度", Column::Rate)'
+        problems = GATE.check_metric_terminology(Path("src/app/components/model_table.rs"), bad_term)
+        self.assertEqual(1, len(problems))
+        self.assertIn("整次速度", problems[0])
+
+        bad_unit = 'format!("{:.1} Token/s", v)'
+        problems = GATE.check_metric_terminology(Path("src/app/components/model_table.rs"), bad_unit)
+        self.assertEqual(1, len(problems))
+        self.assertIn("Token/s", problems[0])
+
+        good = 'format!("输出速度（整次平均） {:.1} Token/秒", v)'
+        self.assertEqual([], GATE.check_metric_terminology(Path("src/app/components/model_table.rs"), good))
+
 
 if __name__ == "__main__":
     unittest.main()

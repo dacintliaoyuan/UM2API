@@ -1311,7 +1311,7 @@ impl RequestsPage {
                 div()
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
-                    .child("按模型 · 模型整次平均输出速率"),
+                    .child("按模型 · 输出速度（整次平均）"),
             );
         let mono = cx.theme().mono_font_family.clone();
         if speeds.is_empty() {
@@ -1325,7 +1325,7 @@ impl RequestsPage {
             for (index, speed) in speeds.into_iter().enumerate() {
                 let totals = format!("请求 {} · 输出 {} Token", speed.requests, speed.output);
                 let rate = format!(
-                    "整次平均 {} Token/s · 首字耗时 {}",
+                    "输出速度（整次平均） {} Token/秒 · 首字耗时 {}",
                     speed.speed, speed.first_token
                 );
                 section = section.child(

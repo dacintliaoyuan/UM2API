@@ -164,7 +164,7 @@ impl Sample {
         ProbeHistoryRow {
             model:self.model.clone(), time:self.time.clone(),
             result:format!("{} · {}",if self.standard {"标准测速"}else{"快速测速"},self.result),
-            summary:format!("{}首字 {} ms · 生成 {} Token/s · 整次 {} Token/s · 总耗时 {:.1} ms · 输出 {} Token · 请求 {}",
+            summary:format!("{}首字耗时 {} ms · 生成 {} Token/秒 · 输出速度（整次平均） {} Token/秒 · 总耗时 {:.1} ms · 输出 {} Token · 请求 {}",
                 self.report.as_deref().unwrap_or(""),metric(self.first_ms),metric(generation),metric(rate(self.output,self.total_ms)),self.total_ms,
                 self.output.map(|n|n.to_string()).unwrap_or_else(||"未知".into()),
                 self.request_id.as_deref().unwrap_or("未知")),
@@ -185,7 +185,7 @@ impl Sample {
         }
         let successful: Vec<_> = rows.iter().filter(|s| s.result == "成功").collect();
         format!(
-            "三次成功 {}/3 · 首字 ms {} · 整次 Token/s {} · 生成 Token/s {} · ",
+            "三次成功 {}/3 · 首字耗时 ms {} · 输出速度（整次平均） Token/秒 {} · 生成 Token/秒 {} · ",
             successful.len(),
             stats(successful.iter().filter_map(|s| s.first_ms).collect()),
             stats(

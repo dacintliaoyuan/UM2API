@@ -428,7 +428,7 @@ impl RequestSummary {
                 detail_tone: 3,
             },
             MetricCard {
-                label: "输出速度".into(),
+                label: "输出速度（整次平均）".into(),
                 value: speed,
                 detail: speed_detail.into(),
                 detail_tone: 3,

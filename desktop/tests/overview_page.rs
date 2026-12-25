@@ -3370,7 +3370,13 @@ fn usage_scope_tracks_yesterday_and_excludes_cancelled(cx: &mut TestAppContext) 
     window.update(|w, _| assert!(w.try_find("usage-success").is_none()));
     assert_eq!(label(&mut window, "usage-requests").as_deref(), Some("3"));
     let detail = label(&mut window, "usage-performance").unwrap();
-    assert!(detail.contains("平均首字") && !detail.contains("结果未知"));
+    assert!(
+        detail.contains("首字耗时")
+            && detail.contains("输出速度（整次平均）")
+            && detail.contains("Token/秒")
+            && !detail.contains("Token/s")
+            && !detail.contains("结果未知")
+    );
     click(&mut window, "usage-range-yesterday");
     window.cx.run_until_parked();
     render(&mut window);

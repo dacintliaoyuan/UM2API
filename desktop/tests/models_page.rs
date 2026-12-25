@@ -375,8 +375,8 @@ fn identical_names_use_one_line_without_losing_missing_readings(cx: &mut TestApp
     let (mut window, _, _) = open_page(cx, services(&dir), sources);
     for (key, name) in [
         ("context", "声明 未知"),
-        ("first", "首字 未知"),
-        ("rate", "整次 未知"),
+        ("first", "首字耗时 未知"),
+        ("rate", "输出速度（整次平均） 未知"),
     ] {
         assert_eq!(
             find(&mut window, &format!("model-{key}-atlas")).label(),

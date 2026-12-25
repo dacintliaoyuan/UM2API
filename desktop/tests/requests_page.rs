@@ -2712,7 +2712,13 @@ fn diagnostics_metrics_cover_the_whole_filter_and_ignore_missing_durations(
                 .iter()
                 .map(|card| card.label.as_str())
                 .collect::<Vec<_>>(),
-            ["请求总数", "失败请求", "平均耗时", "首字耗时", "输出速度"]
+            [
+                "请求总数",
+                "失败请求",
+                "平均耗时",
+                "首字耗时",
+                "输出速度（整次平均）"
+            ]
         );
         assert_eq!(cards[0].value, "62");
         assert_eq!(cards[1].value, "1");
