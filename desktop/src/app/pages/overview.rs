@@ -2147,7 +2147,7 @@ impl OverviewPage {
             .unwrap_or_else(|| "暂无".into());
         let pulse_first_token = activity("first_token_ms")
             .and_then(Value::as_u64)
-            .map(|n| format!("{n} ms"))
+            .map(|n| crate::usage::format_ms_i64(n as i64))
             .unwrap_or_else(|| "暂无".into());
         let pulse_speed = activity("output_per_second")
             .and_then(Value::as_f64)

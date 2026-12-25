@@ -16,12 +16,43 @@ pub(crate) fn picker<T: Clone + PartialEq + 'static>(
     choices: impl IntoIterator<Item = (T, String, String)>,
     change: impl Fn(&T, &mut Window, &mut App) + 'static,
 ) -> impl IntoElement {
+    picker_inner(id, title, false, value, choices, change)
+}
+
+/// A compact single-choice popover that visibly displays its dimension title in
+/// both collapsed and expanded states (#233).
+pub(crate) fn labeled_picker<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    title: &'static str,
+    value: T,
+    choices: impl IntoIterator<Item = (T, String, String)>,
+    change: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    picker_inner(id, title, true, value, choices, change)
+}
+
+fn picker_inner<T: Clone + PartialEq + 'static>(
+    id: &'static str,
+    title: &'static str,
+    show_title: bool,
+    value: T,
+    choices: impl IntoIterator<Item = (T, String, String)>,
+    change: impl Fn(&T, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    use gpui_kit::component::ActiveTheme as _;
+    use gpui_kit::div;
+
     let choices: Vec<_> = choices.into_iter().collect();
     let selected = choices
         .iter()
         .find(|(key, _, _)| *key == value)
         .map(|(_, text, _)| text.as_str())
         .unwrap_or(title);
+    let trigger_label = if show_title {
+        format!("{title}：{selected}")
+    } else {
+        selected.to_owned()
+    };
     let change = Rc::new(change);
     Popover::new(format!("{id}-popover"))
         .p_1()
@@ -29,8 +60,8 @@ pub(crate) fn picker<T: Clone + PartialEq + 'static>(
             Button::new(format!("{id}-menu"))
                 .small()
                 .compact()
-                .max_w(px(230.))
-                .label(selected.to_owned())
+                .max_w(px(if show_title { 260. } else { 230. }))
+                .label(trigger_label)
                 .dropdown_caret(true)
                 .accessibility_label(format!("{title}，{selected}"))
                 .secondary(),
@@ -42,6 +73,17 @@ pub(crate) fn picker<T: Clone + PartialEq + 'static>(
                 .min_w(px(120.))
                 .max_w(px(300.))
                 .max_h(window.viewport_size().height * 0.66);
+            if show_title {
+                body = body.child(
+                    div()
+                        .id(format!("{id}-dimension"))
+                        .px_2()
+                        .py_1()
+                        .text_xs()
+                        .text_color(cx.theme().muted_foreground)
+                        .child(title),
+                );
+            }
             for (key, text, suffix) in &choices {
                 let active = *key == value;
                 let chosen = key.clone();

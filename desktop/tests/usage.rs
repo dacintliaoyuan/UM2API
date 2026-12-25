@@ -1223,7 +1223,7 @@ fn diagnostics_search_page_and_link_only_matches_for_this_request() {
     let request = &next.rows[0];
     assert_eq!(request.at, "11-20 00:00:00");
     assert_eq!(request.request_id.as_deref(), Some(REQUEST));
-    assert_eq!(request.duration, "1200 ms");
+    assert_eq!(request.duration, "1,200 ms");
     assert!(request.detail.contains("物理重试 1 次"));
     let related = read_request_logs(&log, request.request_id.as_deref(), now);
     assert_eq!(related.lines.len(), 1);
@@ -1878,7 +1878,7 @@ fn request_detail_shows_ledger_fields_and_only_sanitized_events_for_this_request
         "the body must not repeat the panel header's request ID: {}",
         detail.body
     );
-    assert!(detail.body.contains("1200 ms"));
+    assert!(detail.body.contains("1,200 ms"));
     assert!(detail.body.contains("输入  8 Token"));
     assert!(detail.body.contains("输出  2 Token"));
     assert!(detail.log_label.contains("原始日志"));

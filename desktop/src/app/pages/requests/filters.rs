@@ -1,6 +1,9 @@
 //! Render the applied request criteria without a permanent wall of options.
 use super::*;
-use crate::app::components::{filter_button, icon_button, picker::picker};
+use crate::app::components::{
+    filter_button, icon_button,
+    picker::{labeled_picker, picker},
+};
 use crate::usage::RequestSource;
 use gpui_kit::component::IconName;
 
@@ -82,7 +85,7 @@ impl RequestsPage {
             .items_center()
             .flex_wrap()
             .min_w_0()
-            .child(picker(
+            .child(labeled_picker(
                 "requests-source",
                 "来源",
                 filters.source,
@@ -94,14 +97,14 @@ impl RequestsPage {
                     page.query_now(page.now, cx);
                 }),
             ))
-            .child(picker(
+            .child(labeled_picker(
                 "requests-range",
                 "时间",
                 filters.range,
                 RANGES.map(|(range, label, key)| (range, label.to_owned(), key.to_owned())),
                 cx.listener(|page, range, _, cx| page.set_range(*range, cx)),
             ))
-            .child(picker(
+            .child(labeled_picker(
                 "requests-result",
                 "结果",
                 RequestResult::from_index(filters.result),

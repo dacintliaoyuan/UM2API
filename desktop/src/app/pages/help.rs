@@ -55,6 +55,25 @@ pub struct HelpCategory {
     pub sections: Vec<HelpSection>,
 }
 
+/// Real keyboard bindings exposed on the help page (#226).
+pub const SHORTCUT_BINDINGS: &[(&str, &str)] = &[
+    ("Tab / Shift+Tab", "在控件之间移动焦点"),
+    (
+        "Enter / Space",
+        "激活当前聚焦的按钮、导航项、表头排序或日志行",
+    ),
+    (
+        "← / →",
+        "在用量趋势图内移动选点，或聚焦侧栏把手时微调侧栏宽度",
+    ),
+    ("Alt+←", "返回来源页面"),
+    ("Ctrl + / - / 0", "放大、缩小或恢复 100% 界面缩放"),
+    (
+        "Esc",
+        "关闭登录弹窗、取消图表固定点，或在设置窄窗返回分类列表",
+    ),
+];
+
 /// Every help entry, grouped for browsing.
 pub fn help_catalog() -> Vec<HelpCategory> {
     vec![
@@ -63,8 +82,21 @@ pub fn help_catalog() -> Vec<HelpCategory> {
             sections: vec![
                 HelpSection {
                     title: "导航",
-                    keywords: &["侧栏", "页面", "Tab", "Shift+Tab", "方向键"],
-                    body: "用侧栏切换六个页面。Tab / Shift+Tab 在控件之间移动焦点，方向键在分段按钮和图表内移动选择。",
+                    keywords: &[
+                        "侧栏",
+                        "页面",
+                        "Tab",
+                        "Shift+Tab",
+                        "Enter",
+                        "Space",
+                        "Alt+←",
+                        "Ctrl",
+                        "缩放",
+                        "Esc",
+                        "方向键",
+                        "图表",
+                    ],
+                    body: "Tab / Shift+Tab 移动焦点；Enter / Space 激活聚焦控件；← / → 在用量趋势图内移动选点或微调侧栏宽度；Alt+← 返回来源页；Ctrl + / - / 0 缩放界面；Esc 关闭弹窗、取消图表固定点或在设置窄窗返回。",
                 },
                 HelpSection {
                     title: "关闭与恢复窗口",
@@ -269,6 +301,9 @@ impl Render for HelpPage {
         let muted = cx.theme().muted_foreground;
 
         let mut categories = Vec::new();
+        let mono = cx.theme().mono_font_family.clone();
+        let border = cx.theme().border;
+        let subtle_bg = cx.theme().muted.opacity(0.45);
         for category in help_catalog() {
             let filtered = filter_sections(&query, &category.sections);
             if filtered.is_empty() && !query.trim().is_empty() {
@@ -276,10 +311,64 @@ impl Render for HelpPage {
             }
             let mut cards = Vec::new();
             for section in filtered {
-                cards.push(
-                    SectionCard::new(format!("help-section-{}", section.title), section.title)
-                        .child(div().text_sm().child(section.body)),
-                );
+                if category.title == "快捷键" && section.title == "导航" {
+                    let mut table = v_flex()
+                        .id("help-shortcuts-table")
+                        .test_support()
+                        .aria_label("快捷键列表")
+                        .w_full()
+                        .gap_1()
+                        .child(
+                            gpui_kit::component::h_flex()
+                                .w_full()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(muted)
+                                .child(div().w(px(160.)).flex_shrink_0().child("按键"))
+                                .child(div().flex_1().child("作用")),
+                        );
+                    for (index, (keys, action)) in SHORTCUT_BINDINGS.iter().enumerate() {
+                        table = table.child(
+                            gpui_kit::component::h_flex()
+                                .id(format!("help-shortcut-row-{index}"))
+                                .test_support()
+                                .aria_label(format!("{keys}：{action}"))
+                                .w_full()
+                                .items_center()
+                                .gap_3()
+                                .px_2()
+                                .py(px(6.))
+                                .border_t_1()
+                                .border_color(border)
+                                .child(
+                                    gpui_kit::component::h_flex()
+                                        .w(px(160.))
+                                        .flex_shrink_0()
+                                        .child(
+                                            div()
+                                                .px(px(6.))
+                                                .py(px(2.))
+                                                .rounded_sm()
+                                                .bg(subtle_bg)
+                                                .font_family(mono.clone())
+                                                .text_xs()
+                                                .child(*keys),
+                                        ),
+                                )
+                                .child(div().flex_1().min_w_0().text_sm().child(*action)),
+                        );
+                    }
+                    cards.push(
+                        SectionCard::new(format!("help-section-{}", section.title), section.title)
+                            .child(table),
+                    );
+                } else {
+                    cards.push(
+                        SectionCard::new(format!("help-section-{}", section.title), section.title)
+                            .child(div().text_sm().child(section.body)),
+                    );
+                }
             }
             categories.push(
                 v_flex()

@@ -195,7 +195,7 @@ impl ListDelegate for ModelTableDelegate {
                             "首字耗时",
                             entry
                                 .first
-                                .map(|v| format!("{v} ms"))
+                                .map(|v| crate::usage::format_ms_i64(v as i64))
                                 .unwrap_or_else(|| "未知".into()),
                             cx,
                         ))

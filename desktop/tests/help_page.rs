@@ -287,5 +287,20 @@ fn typing_in_the_search_box_filters_sections_and_browsing_stays_available(cx: &m
     window.cx.run_until_parked();
     render(&mut window);
     assert!(visible(&mut window, "help-section-导航"));
+    assert!(visible(&mut window, "help-shortcuts-table"));
     assert!(window.update(|w, _| w.try_find("help-search-clear").is_none()));
+
+    // #226：键位表覆盖全部真实绑定，删去虚假的分段按钮方向键描述，且搜索可命中键位条目。
+    let sections = all_sections();
+    let nav = section(&sections, "导航");
+    assert!(!nav.body.contains("分段按钮"));
+    assert!(nav.body.contains("图表"));
+    for key in ["Alt+←", "Shift+Tab", "Ctrl", "Esc"] {
+        assert!(
+            filter_sections(key, &sections)
+                .iter()
+                .any(|s| s.title == "导航"),
+            "搜索 {key} 应命中快捷键条目"
+        );
+    }
 }

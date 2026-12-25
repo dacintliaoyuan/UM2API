@@ -2658,8 +2658,8 @@ fn filtering_requests_updates_readings_without_flashing_the_card_background(
         window.update(|w, cx| theme::apply_theme_mode(mode, Some(w), cx));
         render(&mut window);
         for (result, total, failures, duration) in [
-            ("requests-result-failed", "1", "1", "7100 ms"),
-            ("requests-result-success", "2", "0", "1000 ms"),
+            ("requests-result-failed", "1", "1", "7,100 ms"),
+            ("requests-result-success", "2", "0", "1,000 ms"),
         ] {
             click(&mut window, "requests-result-menu");
             click(&mut window, result);
@@ -2725,7 +2725,7 @@ fn diagnostics_metrics_cover_the_whole_filter_and_ignore_missing_durations(
         );
         assert_eq!(cards[0].value, "62");
         assert_eq!(cards[1].value, "1");
-        assert_eq!(cards[2].value, "1100 ms");
+        assert_eq!(cards[2].value, "1,100 ms");
         assert!(cards[2].detail.contains("61"));
         assert_eq!(
             window.find("requests-kpi-duration").label(),
@@ -2750,7 +2750,7 @@ fn diagnostics_metrics_cover_the_whole_filter_and_ignore_missing_durations(
     click(&mut window, "requests-result-menu");
     click(&mut window, "requests-result-failed");
     render(&mut window);
-    window.update(|_, cx| assert_eq!(page.read(cx).kpi_cards()[2].value, "7100 ms"));
+    window.update(|_, cx| assert_eq!(page.read(cx).kpi_cards()[2].value, "7,100 ms"));
 }
 
 #[gpui_kit::test]

@@ -290,16 +290,21 @@ impl TableDelegate for RequestsTableDelegate {
                     )
             }
             3 => {
-                let slow_ms = row
+                let raw_ft = row
                     .first_token
+                    .trim_start_matches("约 ")
+                    .trim_start_matches("≥ ");
+                let slow_ms = raw_ft
                     .trim_end_matches(" ms")
                     .trim()
+                    .replace(',', "")
                     .parse::<f64>()
                     .ok()
                     .or_else(|| {
-                        row.first_token
+                        raw_ft
                             .trim_end_matches(" s")
                             .trim()
+                            .replace(',', "")
                             .parse::<f64>()
                             .ok()
                             .map(|s| s * 1000.0)
