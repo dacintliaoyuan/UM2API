@@ -23,6 +23,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
 APP = DESKTOP / "src" / "app"
+# Flip to True once #217 completes fixing all reported clickable elements.
+CLICKABLE_A11Y_STRICT = False
 
 
 def read(path: Path) -> str:
@@ -355,6 +357,154 @@ def check_design_sync(design_md: str, sources: dict[Path, str]) -> list[str]:
     return problems
 
 
+_CLICKABLE_HOST_RE = re.compile(r"\b(?:div|h_flex|v_flex)\s*\(\s*\)|\brow_shell\s*\(")
+_CHILD_CALL_RE = re.compile(r"\.(?:child|children)\s*\(")
+_A11Y_INTERNAL_WRAPPER_FILES = {
+    Path("src/app/components/action/motion.rs"),
+    Path("src/app/components/switch.rs"),
+}
+
+
+def _extract_chain_expr(source: str, start: int) -> str:
+    depth_p = depth_b = depth_k = 0
+    in_str = False
+    esc = False
+    i = start
+    while i < len(source):
+        ch = source[i]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+            i += 1
+            continue
+        if ch == '"':
+            in_str = True
+        elif ch == "(":
+            depth_p += 1
+        elif ch == ")":
+            if depth_p == 0:
+                break
+            depth_p -= 1
+        elif ch == "{":
+            depth_b += 1
+        elif ch == "}":
+            if depth_b == 0:
+                break
+            depth_b -= 1
+        elif ch == "[":
+            depth_k += 1
+        elif ch == "]":
+            if depth_k == 0:
+                break
+            depth_k -= 1
+        elif depth_p == 0 and depth_b == 0 and depth_k == 0 and ch in ";,":
+            break
+        i += 1
+    return source[start:i]
+
+
+def _strip_child_subtrees(chain: str) -> str:
+    """Remove `.child(...)` / `.children(...)` payloads so nested widgets do not
+    bleed into the host element's own handler/role inspection."""
+    out: list[str] = []
+    i = 0
+    while i < len(chain):
+        match = _CHILD_CALL_RE.match(chain, i)
+        if match is None:
+            out.append(chain[i])
+            i += 1
+            continue
+        open_paren = match.end() - 1
+        depth = 0
+        in_str = False
+        esc = False
+        j = open_paren
+        while j < len(chain):
+            ch = chain[j]
+            if in_str:
+                if esc:
+                    esc = False
+                elif ch == "\\":
+                    esc = True
+                elif ch == '"':
+                    in_str = False
+                j += 1
+                continue
+            if ch == '"':
+                in_str = True
+            elif ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth -= 1
+                if depth == 0:
+                    j += 1
+                    break
+            j += 1
+        out.append(".child()")
+        i = j
+    return "".join(out)
+
+
+def check_clickable_accessibility(relative: Path, source: str) -> list[str]:
+    """Report raw host elements (`div`/`h_flex`/`v_flex`/`row_shell`) that attach
+    `.on_click(` or `.on_mouse_down(` without `.role(` or `.track_focus(` (#216).
+
+    Explicit exemptions:
+    - non-interactive dismiss/overlay scrims (`.occlude()` + id containing `dismiss` or `-overlay`);
+    - window-level navigation back button listeners (`MouseButton::Navigate(` without `.on_click(`);
+    - internal animation/switch wrappers whose outer widget owns a11y identity.
+    """
+    if relative in _A11Y_INTERNAL_WRAPPER_FILES:
+        return []
+    test_pos = source.find("#[cfg(test)]")
+    prod = source[:test_pos] if test_pos != -1 else source
+
+    row_shell_has_identity = False
+    rs_match = re.search(r"fn\s+row_shell\b", prod)
+    if rs_match is not None:
+        rs_block = _extract_brace_block(prod, rs_match.start()) or ""
+        row_shell_has_identity = ".role(" in rs_block or ".track_focus(" in rs_block
+
+    findings: list[str] = []
+    for match in _CLICKABLE_HOST_RE.finditer(prod):
+        chain = _extract_chain_expr(prod, match.start())
+        surface = _strip_child_subtrees(chain)
+        has_click = ".on_click(" in surface
+        has_mouse_down = ".on_mouse_down(" in surface
+        if not (has_click or has_mouse_down):
+            continue
+
+        # Window-level mouse side-button navigation listener
+        if has_mouse_down and not has_click and "MouseButton::Navigate(" in surface:
+            continue
+
+        if match.group(0).startswith("row_shell"):
+            id_match = re.search(r"row_shell\s*\(\s*([^,]+)", surface)
+            el_id = id_match.group(1).strip() if id_match else "<row_shell>"
+            if row_shell_has_identity:
+                continue
+        else:
+            id_match = re.search(r"\.id\(\s*([^)]+)\)", surface)
+            el_id = id_match.group(1).strip() if id_match else "<unnamed>"
+
+        # Non-interactive dismiss / overlay scrims closed via Esc or outside click
+        if ".occlude()" in surface and ("dismiss" in el_id or "-overlay" in el_id):
+            continue
+
+        if ".role(" in surface or ".track_focus(" in surface:
+            continue
+
+        line = prod.count("\n", 0, match.start()) + 1
+        findings.append(
+            f"{relative}:{line}: 可点击宿主元素（{el_id}）缺少无障碍角色（.role(...)）或焦点句柄（.track_focus(...)）（#216）"
+        )
+    return findings
+
+
 def main() -> int:
     problems: list[str] = []
 
@@ -459,6 +609,20 @@ def main() -> int:
         problems.append("DESIGN.md: 缺少设计规范文件，无法校验与源码同步（#238）")
     else:
         problems.extend(check_design_sync(read(design_path), sources))
+
+    a11y_findings: list[str] = []
+    for relative, source in sources.items():
+        a11y_findings.extend(check_clickable_accessibility(relative, source))
+    if a11y_findings:
+        if CLICKABLE_A11Y_STRICT:
+            problems.extend(a11y_findings)
+        else:
+            print(
+                f"desktop UI clickable a11y report ({len(a11y_findings)} findings, report-only until #217):",
+                file=sys.stderr,
+            )
+            for item in a11y_findings:
+                print(f"  {item}", file=sys.stderr)
 
     if problems:
         print("desktop UI rules violated:", file=sys.stderr)

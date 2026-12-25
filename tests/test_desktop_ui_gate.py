@@ -215,6 +215,57 @@ const LIGHT_PRIMARY: u32 = 0x005fb8;
         problems = GATE.check_design_sync(design, missing_motion_file)
         self.assertTrue(any("缺少动效源文件" in p and "开关" in p for p in problems))
 
+    def test_clickable_raw_host_without_role_or_focus_is_reported(self):
+        bad_click = """
+fn nav() {
+    h_flex()
+        .id("nav-overview")
+        .test_support()
+        .aria_label("总览")
+        .on_click(move |_, _, _| {})
+}
+"""
+        findings = GATE.check_clickable_accessibility(Path("src/app/shell.rs"), bad_click)
+        self.assertEqual(1, len(findings))
+        self.assertIn("nav-overview", findings[0])
+
+        bad_mouse_down = """
+fn grip() {
+    div()
+        .id("sidebar-resize")
+        .occlude()
+        .on_mouse_down(MouseButton::Left, move |_, _, _| {})
+}
+"""
+        findings = GATE.check_clickable_accessibility(Path("src/app/shell/resize.rs"), bad_mouse_down)
+        self.assertEqual(1, len(findings))
+        self.assertIn("sidebar-resize", findings[0])
+
+        # 补齐 role 或 track_focus 后通过
+        good_role = bad_click.replace('.aria_label("总览")', '.role(Role::Button).aria_label("总览")')
+        self.assertEqual([], GATE.check_clickable_accessibility(Path("src/app/shell.rs"), good_role))
+
+        good_focus = bad_click.replace('.aria_label("总览")', '.track_focus(&handle).aria_label("总览")')
+        self.assertEqual([], GATE.check_clickable_accessibility(Path("src/app/shell.rs"), good_focus))
+
+        # 原生 Button 组件不误报
+        native_button = """
+fn ok() {
+    Button::new("save").label("保存").on_click(move |_, _, _| {})
+}
+"""
+        self.assertEqual([], GATE.check_clickable_accessibility(Path("src/app/pages/settings.rs"), native_button))
+
+        # 非交互关闭遮罩与鼠标侧键后退监听显式豁免
+        exempt = """
+fn overlays() {
+    let a = div().id("account-dismiss").occlude().on_click(move |_, _, _| {});
+    let b = div().id(format!("{}-overlay", self.id)).when(true, |s| s.occlude().on_click(move |_, _, _| {}));
+    let c = v_flex().id("console-root").on_mouse_down(MouseButton::Navigate(Back), move |_, _, _| {});
+}
+"""
+        self.assertEqual([], GATE.check_clickable_accessibility(Path("src/app/mod.rs"), exempt))
+
 
 if __name__ == "__main__":
     unittest.main()
