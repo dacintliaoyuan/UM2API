@@ -2275,8 +2275,7 @@ where
         let button = Button::new(format!("{choice_id}-button"))
             .compact()
             .label(choice_label)
-            .on_click(cx.listener(move |this, _, window, cx| on_click(this, index, window, cx)))
-            .secondary();
+            .on_click(cx.listener(move |this, _, window, cx| on_click(this, index, window, cx)));
         row = row.item(choice_id, choice_label, selected, button);
     }
     setting_row_card(id, icon, label, subtitle, row, cx)

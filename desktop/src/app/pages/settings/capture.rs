@@ -329,8 +329,7 @@ impl SettingsPage {
                         page.capture.minutes = n;
                         cx.notify();
                     }
-                }))
-                .secondary();
+                }));
             choices = choices.item(
                 format!("capture-{n}-control"),
                 format!("{n} 分钟"),

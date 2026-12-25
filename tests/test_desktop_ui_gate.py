@@ -2,6 +2,7 @@
 """回归验证 `scripts/check_desktop_ui.py` 的硬编码颜色与页面根元素护栏。"""
 
 import importlib.util
+import re
 import unittest
 from pathlib import Path
 
@@ -103,13 +104,25 @@ impl Render for ConsoleApp {
     }
 }
 """
-        self.assertEqual([], GATE.check_shell_sidebar_surface(good))
+        good_shell = """
+impl RenderOnce for Sidebar {
+    fn render(self, _window: &mut Window, _cx: &mut App) -> impl IntoElement {
+        v_flex().id("console-sidebar").bg(self.surface)
+    }
+}
+"""
+        self.assertEqual([], GATE.check_shell_sidebar_surface(good, good_shell))
+
+        overridden_shell = good_shell.replace(".bg(self.surface)", ".bg(cx.theme().sidebar)")
+        problems = GATE.check_shell_sidebar_surface(good, overridden_shell)
+        self.assertEqual(1, len(problems))
+        self.assertIn("self.surface", problems[0])
 
         transparent_sidebar = good.replace(
             "Sidebar::new(self.page, collapsed, surface)",
             "Sidebar::new(self.page, collapsed, gpui_kit::transparent_black())",
         )
-        problems = GATE.check_shell_sidebar_surface(transparent_sidebar)
+        problems = GATE.check_shell_sidebar_surface(transparent_sidebar, good_shell)
         self.assertEqual(1, len(problems))
         self.assertIn("Sidebar::new", problems[0])
 
@@ -120,7 +133,7 @@ impl Render for ConsoleApp {
             "Sidebar::new(self.page, collapsed, surface)",
             "Sidebar::new(self.page, collapsed, other)",
         )
-        problems = GATE.check_shell_sidebar_surface(different_var)
+        problems = GATE.check_shell_sidebar_surface(different_var, good_shell)
         self.assertEqual(1, len(problems))
         self.assertIn("同一个表面值来源", problems[0])
 
@@ -137,7 +150,7 @@ typography:
 ---
 ## 动效（设计目标）
 
-分段滑块 180ms，开关 167ms，图表强调 160ms，刷新图标转圈 620ms，图标悬停微动 220ms，数值变化高亮 250ms。
+页面切换淡入 150ms，侧栏收展 180ms，详情抽屉滑入滑出 200ms，登录弹窗淡入并轻微缩放 160ms。选中短竖条用 250ms 滑到目标。分段滑块 180ms，开关 167ms，图表强调 160ms，刷新图标转圈 620ms，图标悬停微动 220ms，数值变化高亮 250ms。
 """
         theme_rs = """
 pub fn apply_palette(cx: &mut App) {
@@ -157,10 +170,17 @@ const LIGHT_PRIMARY: u32 = 0x005fb8;
 """
         sources = {
             Path("src/app/theme.rs"): theme_rs,
+            Path("src/app/mod.rs"): "let opacity = theme::progress(self.page_changed, 150, window, cx);",
+            Path("src/app/shell.rs"): "pub(crate) const RAIL_TRANSITION_MS: u64 = 180;",
+            Path("src/app/components/drawer.rs"): "pub(crate) const EXIT_MS: u64 = 200;",
+            Path("src/app/login.rs"): "let t = super::theme::progress(Some(self.opened), 160, window, cx);",
+            Path("src/app/shell/indicator.rs"): "let t = now.saturating_duration_since(start).as_secs_f32() / 0.250;",
             Path("src/app/components/segmented.rs"): "let t = theme::progress(self.start, 180, window, cx);",
             Path("src/app/components/switch.rs"): "let progress = theme::progress(self.started, 167, window, cx);",
             Path("src/app/components/usage_chart/trace.rs"): "let t = crate::app::theme::progress(state.start, 160, window, cx);",
             Path("src/app/components/action/motion.rs"): "const TURN: Duration = Duration::from_millis(620);\nconst NUDGE: Duration = Duration::from_millis(220);",
+            # 无参 getter window.line_height() 不应被当成 .line_height(...) 样式赋值
+            Path("src/app/components/usage_chart.rs"): "let dy = event.delta.pixel_delta(window.line_height()).y;",
         }
         self.assertEqual([], GATE.check_design_sync(design, sources))
 
@@ -173,7 +193,7 @@ const LIGHT_PRIMARY: u32 = 0x005fb8;
         self.assertEqual(1, len(problems))
         self.assertIn("chart-2-dark", problems[0])
 
-        # 2. 虚假 lineHeight 声明
+        # 2. 虚假 lineHeight 声明（即使源码含无参 window.line_height() 也必须拦截）
         drifted_lh = design.replace('fontSize: "0.875rem"', 'fontSize: "0.875rem"\n    lineHeight: "20px"')
         problems = GATE.check_design_sync(drifted_lh, sources)
         self.assertEqual(1, len(problems))
@@ -187,6 +207,15 @@ const LIGHT_PRIMARY: u32 = 0x005fb8;
         problems = GATE.check_design_sync(design, drifted_motion)
         self.assertEqual(1, len(problems))
         self.assertIn("开关", problems[0])
+
+        # 4. fail-closed：缺少 colors 区块或缺少动效源文件必须报错
+        no_colors = re.sub(r"colors:\n(?:  .*\n)+", "", design)
+        problems = GATE.check_design_sync(no_colors, sources)
+        self.assertTrue(any("colors" in p for p in problems))
+
+        missing_motion_file = {k: v for k, v in sources.items() if k != Path("src/app/components/switch.rs")}
+        problems = GATE.check_design_sync(design, missing_motion_file)
+        self.assertTrue(any("缺少动效源文件" in p and "开关" in p for p in problems))
 
 
 if __name__ == "__main__":

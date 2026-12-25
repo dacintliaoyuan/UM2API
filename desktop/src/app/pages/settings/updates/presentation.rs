@@ -123,8 +123,7 @@ impl SettingsPage {
                     {
                         this.run_update(Action::Channel(item), cx);
                     }
-                }))
-                .secondary();
+                }));
             choices = choices.item(key, label, channel == item, button);
         }
         let mut rows = v_flex()

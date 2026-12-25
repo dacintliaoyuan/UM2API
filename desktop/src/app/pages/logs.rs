@@ -1070,8 +1070,7 @@ impl LogsPage {
                 .label(tab.label())
                 .compact()
                 .accessibility_label(label.clone())
-                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
-                .secondary();
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)));
             tabs = tabs.item(format!("{id}-control"), label, self.tab == tab, button);
         }
         div()

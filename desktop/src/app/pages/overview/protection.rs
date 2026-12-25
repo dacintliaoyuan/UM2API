@@ -91,14 +91,9 @@ impl OverviewPage {
                         ("maintenance-force", "立即中断", Mode::Force),
                     ] {
                         let page = page.clone();
-                        let btn = Button::new(id)
-                            .label(label)
-                            .on_click(move |_, window, cx| {
-                                page.update(cx, |page, cx| {
-                                    page.run_protection(op, mode, window, cx)
-                                });
-                            })
-                            .secondary();
+                        let btn = Button::new(id).label(label).on_click(move |_, window, cx| {
+                            page.update(cx, |page, cx| page.run_protection(op, mode, window, cx));
+                        });
                         actions = actions.child(if matches!(mode, Mode::Wait) {
                             btn.primary()
                         } else {
