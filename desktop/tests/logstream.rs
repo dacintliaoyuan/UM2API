@@ -697,10 +697,13 @@ fn expanded_detail_keeps_the_full_sanitized_text_for_copy() {
     let stream = LogStream::open(&path).expect("open log");
     let line = &stream.lines()[0];
 
-    assert!(line
-        .entry
-        .text
-        .contains("request_summary req-1 chat final=502 tries=3"));
+    assert!(
+        line.entry
+            .text
+            .contains("对话请求失败 · HTTP 502 · 重试 3 次 · req-1"),
+        "{}",
+        line.entry.text
+    );
     assert!(
         line.detail.contains("\"request_id\":\"req-1\""),
         "the expanded text must keep the whole record: {}",

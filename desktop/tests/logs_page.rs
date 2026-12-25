@@ -1512,6 +1512,20 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
             row_without_req.left(),
             "实时日志有无请求链接的行必须左对齐"
         );
+        let live_req_label = w
+            .find("logs-live-row-0")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            live_req_label.contains("对话请求失败")
+                && live_req_label.contains("HTTP 503")
+                && live_req_label.contains("尝试 1 次")
+                && live_req_label.contains("abcdef01…")
+                && !live_req_label.contains("request_summary")
+                && !live_req_label.contains(req_id),
+            "实时 request_summary 应中文化并截断请求 ID：{live_req_label}"
+        );
         let summary_label = w
             .find(format!("logs-live-row-{}", line_with_req.len()))
             .label()
@@ -1530,6 +1544,19 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
         let h1 = w.find("logs-history-row-h1").bounds();
         let h2 = w.find("logs-history-row-h2").bounds();
         assert_eq!(h1.left(), h2.left(), "历史日志有无请求链接的行必须左对齐");
+        let h1_label = w
+            .find("logs-history-row-h1")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            h1_label.contains("对话请求失败")
+                && h1_label.contains("HTTP 503")
+                && h1_label.contains("abcdef01…")
+                && !h1_label.contains("request_summary")
+                && !h1_label.contains(req_id),
+            "历史 request_summary 应中文化并截断请求 ID：{h1_label}"
+        );
         let link = w.find(format!("log-request-{req_id}")).bounds();
         assert!(
             link.right() <= h1.left() + px(1.),
@@ -1544,5 +1571,11 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
             verified_label.contains("UM 凭据核验通过") && verified_label.contains("第 6 轮"),
             "历史 JSON 事件应格式化为中文摘要：{verified_label}"
         );
+    });
+    // 展开历史行后完整请求 ID 与原始脱敏文本仍可获取（#224）。
+    window.update(|w, cx| {
+        w.click("logs-history-row-h1", cx);
+        w.render_frame(cx);
+        assert!(w.find("logs-history-detail-h1").visible());
     });
 }

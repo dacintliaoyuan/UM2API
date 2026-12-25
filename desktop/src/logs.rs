@@ -107,13 +107,121 @@ pub(crate) fn parse_log_record(line: &str) -> ParsedLogRecord {
     }
 }
 
+fn truncate_request_id(id: &str) -> String {
+    let trimmed = id.trim();
+    if trimmed.chars().count() > 12 {
+        let prefix: String = trimmed.chars().take(8).collect();
+        format!("{prefix}…")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_protocol_label(protocol: &str) -> String {
+    match protocol.trim().to_ascii_lowercase().as_str() {
+        "chat" => "对话请求".to_string(),
+        "responses" => "响应请求".to_string(),
+        "messages" => "消息请求".to_string(),
+        "embeddings" => "向量请求".to_string(),
+        "" | "?" => "模型请求".to_string(),
+        _ => format!("{} 请求", protocol.trim()),
+    }
+}
+
+fn format_final_status(raw: &str) -> (bool, Option<String>) {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if matches!(lower.as_str(), "ok" | "200" | "http200") {
+        let code = if lower == "ok" {
+            None
+        } else {
+            Some("HTTP 200".to_string())
+        };
+        return (true, code);
+    }
+    if let Some(code) = trimmed
+        .strip_prefix("HTTP")
+        .or_else(|| trimmed.strip_prefix("http"))
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return (false, Some(format!("HTTP {code}")));
+    }
+    if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return (false, Some(format!("HTTP {trimmed}")));
+    }
+    let detail = match lower.as_str() {
+        "" | "?" | "failed" => None,
+        "timeout" => Some("超时".to_string()),
+        "connect_error" => Some("连接失败".to_string()),
+        "client_disconnect" => Some("客户端断开".to_string()),
+        "cancelled" | "canceled" => Some("已取消".to_string()),
+        _ => Some(trimmed.to_string()),
+    };
+    (false, detail)
+}
+
+fn format_request_summary(
+    request_id: &str,
+    protocol: &str,
+    final_status: &str,
+    tries: u64,
+) -> String {
+    let proto = format_protocol_label(protocol);
+    let (ok, status_detail) = format_final_status(final_status);
+    let headline = if ok {
+        format!("{proto}完成")
+    } else {
+        format!("{proto}失败")
+    };
+    let mut parts = vec![headline];
+    if let Some(detail) = status_detail {
+        parts.push(detail);
+    }
+    if tries > 1 {
+        parts.push(format!("重试 {tries} 次"));
+    } else if tries == 1 {
+        parts.push("尝试 1 次".to_string());
+    }
+    let id = request_id.trim();
+    if !id.is_empty() && id != "?" {
+        parts.push(truncate_request_id(id));
+    }
+    parts.join(" · ")
+}
+
+/// Parses gateway-formatted `request_summary <id> <protocol> final=<status> tries=<n>`
+/// history lines into the same Chinese summary used for live JSON events (#224).
+pub(crate) fn format_request_summary_line(line: &str) -> Option<String> {
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "request_summary" {
+        return None;
+    }
+    let request_id = parts.next()?;
+    let protocol = parts.next()?;
+    let mut final_status = "?";
+    let mut tries = 0u64;
+    for token in parts {
+        if let Some(value) = token.strip_prefix("final=") {
+            final_status = value;
+        } else if let Some(value) = token.strip_prefix("tries=") {
+            tries = value.parse().unwrap_or(0);
+        }
+    }
+    Some(format_request_summary(
+        request_id,
+        protocol,
+        final_status,
+        tries,
+    ))
+}
+
 /// Formats known structured gateway events into concise single-line summaries
 /// for the log list while preserving the full sanitized JSON in row details.
 pub(crate) fn format_json_event_summary(body: &Value) -> Option<String> {
     let event = body.get("event").and_then(Value::as_str)?;
     match event {
-        "request_summary" => Some(format!(
-            "request_summary {} {} final={} tries={}",
+        "request_summary" => Some(format_request_summary(
             body.get("request_id")
                 .and_then(Value::as_str)
                 .unwrap_or("?"),
@@ -148,10 +256,10 @@ pub(crate) fn format_json_event_summary(body: &Value) -> Option<String> {
                 None => parts.push("上游尝试".to_string()),
             }
             if let Some(protocol) = body.get("protocol").and_then(Value::as_str) {
-                parts.push(protocol.to_string());
+                parts.push(format_protocol_label(protocol));
             }
             if let Some(id) = body.get("request_id").and_then(Value::as_str) {
-                parts.push(id.to_string());
+                parts.push(truncate_request_id(id));
             }
             if let Some(reason) = body
                 .get("reason")
