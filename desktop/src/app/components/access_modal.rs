@@ -136,23 +136,27 @@ impl LocalProbeState {
                     .status
                     .map(|status| format!("HTTP {status}"))
                     .unwrap_or_else(|| "无状态码".to_string());
-                format!("连接成功 · {status} · {} ms", report.elapsed_ms)
+                format!(
+                    "连接成功 · {status} · {}",
+                    crate::usage::format_ms_i64(report.elapsed_ms as i64)
+                )
             }
             Self::Done(report) => {
                 let status = report
                     .status
                     .map(|status| format!("HTTP {status}"))
                     .unwrap_or_else(|| "无状态码".to_string());
+                let elapsed = crate::usage::format_ms_i64(report.elapsed_ms as i64);
                 if report.detail.is_empty() {
-                    format!("连接失败 · {status} · {} ms", report.elapsed_ms)
+                    format!("连接失败 · {status} · {elapsed}，请确认网关已运行且账号已登录后重试")
                 } else {
                     format!(
-                        "连接失败 · {} · {status} · {} ms",
-                        report.detail, report.elapsed_ms
+                        "连接失败 · {} · {status} · {elapsed}，请确认网关与登录状态后重试",
+                        report.detail
                     )
                 }
             }
-            Self::Failed(reason) => format!("连接失败：{reason}"),
+            Self::Failed(reason) => format!("连接失败：{reason}，请检查本机网关状态后重试"),
         }
     }
 

@@ -217,7 +217,7 @@ pub struct UsageView {
 impl RequestRow {
     pub fn measure(&self, col: usize) -> String {
         match col {
-            4 => self.duration_ms.map(|v| format!("{v} ms")),
+            4 => self.duration_ms.map(format_ms_i64),
             5 => self.speed_raw.map(|v| format!("{:.1}", v as f64 / 10.)),
             _ => self.tokens_raw.map(exact_grouped),
         }
@@ -361,9 +361,9 @@ impl RequestSummary {
             label: "平均耗时".into(),
             value: self
                 .average_ms
-                .map(|n| format!("{n} ms"))
+                .map(format_ms_i64)
                 .unwrap_or_else(|| "—".into()),
-            detail: format!("{} 条有效耗时", self.duration_samples),
+            detail: format!("{} 条有效耗时", exact_grouped(self.duration_samples as i64)),
             detail_tone: 0,
         };
         vec![
@@ -978,17 +978,8 @@ fn amount(reading: &Value) -> Option<i64> {
     reading["value"].as_i64().filter(|value| *value >= 0)
 }
 
-fn display(reading: &Value) -> String {
-    let Some(value) = amount(reading) else {
-        return "—".to_string();
-    };
-    let prefix = AmountKind::from_reading(reading).prefix();
-    format!("{prefix}{value}")
-}
-
-// The chart axis writes thousands with separators; the token and request totals
-// use the same formatter so "3,240,000,000" always pairs with
-// "500,000,000" instead of a compact "3.24B". Durations stay ungrouped.
+// The chart axis writes thousands with separators; the token, request and
+// millisecond readings all share the same grouping formatter (#234).
 fn amount_display(reading: &Value) -> String {
     let Some(value) = amount(reading) else {
         return "—".to_string();
@@ -1057,10 +1048,29 @@ fn percent_display(reading: &Value) -> String {
     format!("{}{value:.1}%", reading_prefix(reading))
 }
 
-fn first_token_display(reading: &Value) -> String {
+/// Formats an integer millisecond reading with thousands separators (#234).
+pub(crate) fn format_ms_i64(value: i64) -> String {
+    format!("{} ms", exact_grouped(value))
+}
+
+/// Formats a non-negative millisecond reading with thousands separators and
+/// consistent decimal rules (whole numbers stay integral; fractional averages
+/// keep one decimal place) (#234).
+pub(crate) fn format_ms_f64(value: f64) -> String {
+    let rounded = (value * 10.0).round();
+    let tenths = (rounded as i64).abs() % 10;
+    let whole = (rounded / 10.0).trunc() as i64;
+    if tenths == 0 {
+        format!("{} ms", exact_grouped(whole))
+    } else {
+        format!("{}.{tenths} ms", exact_grouped(whole))
+    }
+}
+
+fn ms_reading_display(reading: &Value) -> String {
     // Individual events carry integers, averages may include tenths of a millisecond.
     match float_amount(reading).filter(|value| *value >= 0.) {
-        Some(value) => format!("{}{value} ms", reading_prefix(reading)),
+        Some(value) => format!("{}{}", reading_prefix(reading), format_ms_f64(value)),
         None => "—".to_string(),
     }
 }
@@ -1684,7 +1694,7 @@ pub(crate) fn request_summary(value: &Value, models: &Value) -> RequestSummary {
         cache_hit_rate: percent_display(&value["cache"]["hitRate"]),
         speed: float_display(&value["speed"]["value"]),
         speed_note: text(&value["speed"]["coverage"]["note"], ""),
-        first_token: first_token_display(&value["firstTokenMs"]),
+        first_token: ms_reading_display(&value["firstTokenMs"]),
         token_total_exact: amount(&value["tokens"]["total"]),
         request_total_exact: amount(&value["requests"]["recorded"]),
     }
@@ -1696,7 +1706,7 @@ fn model_speed(row: &Value) -> ModelSpeed {
         requests: amount_display(&row["requests"]),
         output: amount_display(&row["output"]),
         speed: float_display(&row["speed"]),
-        first_token: first_token_display(&row["firstTokenMs"]),
+        first_token: ms_reading_display(&row["firstTokenMs"]),
     }
 }
 
@@ -1741,12 +1751,7 @@ fn request_chart(value: &Value) -> RequestChart {
 }
 
 fn request_row(row: &Value) -> RequestRow {
-    let duration = display(&row["durationMs"]);
-    let duration = if duration == "—" {
-        duration
-    } else {
-        format!("{duration} ms")
-    };
+    let duration = ms_reading_display(&row["durationMs"]);
     let result = match row["result"].as_str() {
         Some("success") => "成功",
         Some("failed") => "失败",
@@ -1761,7 +1766,7 @@ fn request_row(row: &Value) -> RequestRow {
         Some(count) => format!("{note}\n已关联的物理重试 {count} 次"),
         None => note,
     };
-    let first_token = first_token_display(&row["firstTokenMs"]);
+    let first_token = ms_reading_display(&row["firstTokenMs"]);
     let first_token_note = if first_token == "—" {
         reading_note(&row["firstTokenMs"])
     } else {

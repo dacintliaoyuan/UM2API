@@ -335,6 +335,7 @@ pub struct SettingsPage {
     launch_enabled: Option<bool>,
     launch_status: Option<(String, Tone)>,
     preference_status: Option<(String, Tone)>,
+    preference_status_task: Option<gpui_kit::Task<()>>,
     config_warning: Option<String>,
     exporting: Option<crate::usage::ExportCancel>,
     export_status: Option<(String, Tone)>,
@@ -397,6 +398,7 @@ impl SettingsPage {
             launch_enabled: None,
             launch_status: None,
             preference_status: None,
+            preference_status_task: None,
             config_warning: None,
             exporting: None,
             export_status: None,
@@ -781,7 +783,10 @@ impl SettingsPage {
                         (format!("{applied}；本机网关已重启"), Tone::Good)
                     }
                     Ok(_) => (
-                        format!("{applied}；网关重启失败：{}", status.state.detail()),
+                        format!(
+                            "{applied}；网关重启失败：{}，请前往总览手动重启。",
+                            status.state.detail()
+                        ),
                         Tone::Bad,
                     ),
                 });
@@ -825,7 +830,10 @@ impl SettingsPage {
                 self.apply_clear(generation, cx);
             }
             Err(error) => {
-                self.account_message = Some((format!("清除失败：{error}"), Tone::Bad));
+                self.account_message = Some((
+                    format!("清除失败：{error}，请确认配置文件未被占用后重试。"),
+                    Tone::Bad,
+                ));
             }
         }
         cx.notify();
@@ -945,7 +953,10 @@ impl SettingsPage {
                         page.auth = Some(AuthRead::Status(status));
                         ("已打开可见登录窗口".to_string(), Tone::Good)
                     }
-                    Err(reason) => (format!("打开可见登录窗口失败：{reason}"), Tone::Bad),
+                    Err(reason) => (
+                        format!("打开可见登录窗口失败：{reason}，请确认 Edge 可用后重试。"),
+                        Tone::Bad,
+                    ),
                 });
                 cx.notify();
             })
@@ -1232,17 +1243,50 @@ impl SettingsPage {
                 self.launch_status = Some(save_message(label, result));
             }
             Err(reason) => {
-                self.launch_status = Some((format!("更新开机自启失败：{reason}"), Tone::Bad));
+                self.launch_status = Some((
+                    format!("更新开机自启失败：{reason}，请检查系统权限后重试。"),
+                    Tone::Bad,
+                ));
             }
         }
         cx.notify();
+    }
+
+    pub fn clear_preference_status(&mut self, cx: &mut Context<Self>) {
+        self.preference_status_task = None;
+        if self.preference_status.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    pub(super) fn set_preference_status(
+        &mut self,
+        applied: &str,
+        result: Result<(), String>,
+        cx: &mut Context<Self>,
+    ) {
+        const AUTO_DISMISS: Duration = Duration::from_secs(4);
+        let (message, tone) = save_message(applied, result);
+        self.preference_status = Some((message, tone));
+        self.preference_status_task = if tone == Tone::Good {
+            Some(cx.spawn(async move |this, cx| {
+                cx.background_executor().timer(AUTO_DISMISS).await;
+                let _ = this.update(cx, |page, cx| {
+                    page.preference_status = None;
+                    page.preference_status_task = None;
+                    cx.notify();
+                });
+            }))
+        } else {
+            None
+        };
     }
 
     fn set_sidebar(&mut self, mode: SidebarMode, cx: &mut Context<Self>) {
         let mut config = self.services.config_snapshot();
         let result = config::apply_sidebar(self.services.config_path.as_deref(), &mut config, mode);
         self.services.store_config(&config);
-        self.preference_status = Some(save_message("侧栏默认已更新", result));
+        self.set_preference_status("侧栏默认已更新", result, cx);
         cx.emit(SettingsEvent::SidebarMode(mode));
         cx.notify();
     }
@@ -1260,7 +1304,7 @@ impl SettingsPage {
         } else {
             format!("自动刷新已设为 {} 秒", mode.seconds())
         };
-        self.preference_status = Some(save_message(&label, result));
+        self.set_preference_status(&label, result, cx);
         self.services.bump_refresh();
         cx.emit(SettingsEvent::AppearanceChanged);
         cx.notify();
@@ -1520,7 +1564,7 @@ impl SettingsPage {
                 "settings-account-session-row",
                 IconName::Globe,
                 "当前会话",
-                "本机网关当前的 UM 登录状态",
+                "",
                 session,
                 cx,
             ))
@@ -1538,7 +1582,7 @@ impl SettingsPage {
                 "settings-account-storage-row",
                 IconName::User,
                 "UM 账号",
-                "按需登录时使用本机保存的凭据",
+                "",
                 stored,
                 cx,
             ))
@@ -1915,7 +1959,7 @@ impl SettingsPage {
                 "settings-density",
                 IconName::Settings,
                 "信息密度",
-                "紧凑模式可在一屏内显示更多内容。",
+                "",
                 [
                     ("density-standard", "标准", !config.settings.compact),
                     ("density-compact", "紧凑", config.settings.compact),
@@ -1924,10 +1968,8 @@ impl SettingsPage {
                 |this, index, _, cx| {
                     let mut cfg = this.services.config_snapshot();
                     cfg.settings.compact = index == 1;
-                    this.preference_status = Some(save_message(
-                        "信息密度已更新",
-                        this.services.save_config(&cfg),
-                    ));
+                    let result = this.services.save_config(&cfg);
+                    this.set_preference_status("信息密度已更新", result, cx);
                     cx.emit(SettingsEvent::AppearanceChanged);
                     cx.notify();
                 },
@@ -1949,10 +1991,39 @@ impl SettingsPage {
                 |this, index, _, cx| {
                     let mut cfg = this.services.config_snapshot();
                     cfg.settings.zoom = config::Zoom::new(config::ZOOM_LEVELS[index]).unwrap();
-                    this.preference_status = Some(save_message(
-                        "界面缩放已更新",
-                        this.services.save_config(&cfg),
-                    ));
+                    let result = this.services.save_config(&cfg);
+                    this.set_preference_status("界面缩放已更新", result, cx);
+                    cx.emit(SettingsEvent::AppearanceChanged);
+                    cx.notify();
+                },
+            ))
+            .child(choice_row(
+                "settings-reduced-motion",
+                IconName::Settings,
+                "减少动画",
+                "跟随系统仅在启动时读取 Windows 动画开关；始终减少立即关闭过渡动画并保留文字与状态反馈。",
+                [
+                    (
+                        "settings-motion-system",
+                        "跟随系统",
+                        config.settings.reduced_motion == config::MotionPreference::System,
+                    ),
+                    (
+                        "settings-motion-reduced",
+                        "始终减少",
+                        config.settings.reduced_motion == config::MotionPreference::Reduced,
+                    ),
+                ],
+                cx,
+                |this, index, _, cx| {
+                    let mut cfg = this.services.config_snapshot();
+                    cfg.settings.reduced_motion = if index == 1 {
+                        config::MotionPreference::Reduced
+                    } else {
+                        config::MotionPreference::System
+                    };
+                    let result = this.services.save_config(&cfg);
+                    this.set_preference_status("动效偏好已更新", result, cx);
                     cx.emit(SettingsEvent::AppearanceChanged);
                     cx.notify();
                 },
@@ -2151,15 +2222,64 @@ impl Render for SettingsPage {
             })
             .child(self.settings_body(window, cx))
             .when_some(self.preference_status.as_ref(), |this, (message, tone)| {
+                let color = theme::tone_color(*tone, cx.theme());
+                let icon = if *tone == Tone::Good {
+                    IconName::Check
+                } else {
+                    IconName::Info
+                };
                 this.child(
-                    div()
-                        .id("settings-preference-status")
-                        .test_support()
-                        .aria_label(message.clone())
-                        .px_2()
-                        .text_xs()
-                        .text_color(theme::tone_color(*tone, cx.theme()))
-                        .child(message.clone()),
+                    div().px_5().pb_3().child(
+                        h_flex()
+                            .id("settings-preference-status")
+                            .test_support()
+                            .aria_label(message.clone())
+                            .w_full()
+                            .items_center()
+                            .justify_between()
+                            .gap_2()
+                            .rounded_md()
+                            .bg(theme::panel_surface(cx))
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .px_3()
+                            .py_2()
+                            .child(
+                                h_flex()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .items_center()
+                                    .gap_2()
+                                    .child(
+                                        Icon::from(icon)
+                                            .size(px(14.))
+                                            .text_color(color)
+                                            .flex_shrink_0(),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_w_0()
+                                            .text_xs()
+                                            .text_color(color)
+                                            .child(message.clone()),
+                                    ),
+                            )
+                            .when(*tone != Tone::Good, |row| {
+                                row.child(
+                                    crate::app::components::icon_button(
+                                        "settings-preference-status-close",
+                                        IconName::Close,
+                                        "关闭保存提示",
+                                    )
+                                    .on_click(cx.listener(
+                                        |page, _, _, cx| {
+                                            page.clear_preference_status(cx);
+                                        },
+                                    )),
+                                )
+                            }),
+                    ),
                 )
             })
             .when_some(port_audit, |this, modal| this.child(modal))
@@ -2269,11 +2389,45 @@ fn choice_row<F, const N: usize>(
 where
     F: Fn(&mut SettingsPage, usize, &mut Window, &mut Context<SettingsPage>) + Clone + 'static,
 {
+    choice_row_inner(id, icon, label, subtitle, choices, false, cx, on_click)
+}
+
+fn choice_row_disabled<F, const N: usize>(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    subtitle: &'static str,
+    choices: [(&'static str, &'static str, bool); N],
+    disabled: bool,
+    cx: &mut Context<SettingsPage>,
+    on_click: F,
+) -> impl IntoElement
+where
+    F: Fn(&mut SettingsPage, usize, &mut Window, &mut Context<SettingsPage>) + Clone + 'static,
+{
+    choice_row_inner(id, icon, label, subtitle, choices, disabled, cx, on_click)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn choice_row_inner<F, const N: usize>(
+    id: &'static str,
+    icon: IconName,
+    label: &'static str,
+    subtitle: &'static str,
+    choices: [(&'static str, &'static str, bool); N],
+    disabled: bool,
+    cx: &mut Context<SettingsPage>,
+    on_click: F,
+) -> impl IntoElement
+where
+    F: Fn(&mut SettingsPage, usize, &mut Window, &mut Context<SettingsPage>) + Clone + 'static,
+{
     let mut row = crate::app::components::segmented::Segmented::new(format!("{id}-row"));
     for (index, (choice_id, choice_label, selected)) in choices.into_iter().enumerate() {
         let on_click = on_click.clone();
         let button = Button::new(format!("{choice_id}-button"))
             .compact()
+            .disabled(disabled)
             .label(choice_label)
             .on_click(cx.listener(move |this, _, window, cx| on_click(this, index, window, cx)));
         row = row.item(choice_id, choice_label, selected, button);

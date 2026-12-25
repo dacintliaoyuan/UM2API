@@ -200,16 +200,47 @@ fn format_axis_num(n: i64) -> String {
     }
 }
 
+fn nice_y_max(peak: i64) -> i64 {
+    if peak <= 1 {
+        return 1;
+    }
+    // Leave at least ~10% headroom above the peak so the curve never kisses the top edge (#227).
+    let headroom = (peak / 10).max(1);
+    let target = peak.saturating_add(headroom);
+    let mut scale = 1i64;
+    while scale.saturating_mul(10) <= target {
+        scale = scale.saturating_mul(10);
+    }
+    // Even multiples keep `max / 2` an exact integer tick as well.
+    for step in [2i64, 4, 5, 6, 8, 10] {
+        let candidate = scale.saturating_mul(step);
+        if candidate >= target && candidate % 2 == 0 {
+            return candidate;
+        }
+    }
+    scale.saturating_mul(10)
+}
+
 fn x_tick_indices(bucket_count: usize, ticks: usize) -> Vec<usize> {
+    if bucket_count == 0 || ticks == 0 {
+        return Vec::new();
+    }
+    if bucket_count == 1 || ticks == 1 {
+        return vec![0];
+    }
     if bucket_count == 24 {
-        return match ticks {
-            7 => vec![0, 4, 8, 12, 16, 20, 23],
-            5 => vec![0, 6, 12, 18, 23],
-            3 => vec![0, 12, 23],
-            _ => (0..ticks)
-                .map(|tick| (tick * (bucket_count - 1) + (ticks - 1) / 2) / (ticks - 1).max(1))
-                .collect(),
-        };
+        // Choose an even whole-hour step and anchor 00:00 / 23:00 at both ends (#227).
+        let step = ((23 + (ticks - 1) / 2) / (ticks - 1).max(1)).max(1);
+        let mut out = Vec::with_capacity(ticks);
+        let mut h = 0usize;
+        while h < 23 && out.len() + 1 < ticks {
+            out.push(h);
+            h += step;
+        }
+        if *out.last().unwrap_or(&0) != 23 {
+            out.push(23);
+        }
+        return out;
     }
     (0..ticks)
         .map(|tick| (tick * (bucket_count - 1) + (ticks - 1) / 2) / (ticks - 1).max(1))
@@ -294,31 +325,18 @@ impl RenderOnce for UsageChart {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let id = self.id.clone();
         if self.buckets.is_empty() {
-            return div()
-                .id(format!("{id}-empty"))
-                .test_support()
-                .aria_label("暂无用量数据")
-                .h(px(176.))
-                .w_full()
-                .flex()
-                .items_center()
-                .justify_center()
-                .rounded_md()
-                .border_1()
-                .border_color(cx.theme().border)
-                .bg(cx.theme().background.opacity(0.45))
-                .text_sm()
-                .text_color(cx.theme().muted_foreground)
-                .child("暂无用量数据")
-                .into_any_element();
+            return super::state_view::empty_state(
+                format!("{id}-empty"),
+                "暂无用量数据",
+                super::state_view::EmptyKind::NoData,
+                "暂无用量数据",
+                None,
+                cx,
+            );
         }
 
         let peak = self.models.peak(self.mode == ChartMode::Bar).max(1);
-        let max = if peak > 1 {
-            peak.saturating_add(peak % 2)
-        } else {
-            peak
-        };
+        let max = nice_y_max(peak);
         let bucket_count = self.buckets.len();
         let grid_color = cx.theme().chart_grid;
         let muted = cx.theme().muted_foreground;
@@ -816,8 +834,36 @@ mod tests {
     #[test]
     fn x_tick_indices_uses_even_intervals_for_24h() {
         assert_eq!(x_tick_indices(24, 7), vec![0, 4, 8, 12, 16, 20, 23]);
+        assert_eq!(x_tick_indices(24, 6), vec![0, 5, 10, 15, 20, 23]);
         assert_eq!(x_tick_indices(24, 5), vec![0, 6, 12, 18, 23]);
+        assert_eq!(x_tick_indices(24, 4), vec![0, 8, 16, 23]);
         assert_eq!(x_tick_indices(24, 3), vec![0, 12, 23]);
+        assert_eq!(x_tick_indices(24, 2), vec![0, 23]);
+        for ticks in 2..=7 {
+            let indices = x_tick_indices(24, ticks);
+            assert_eq!(indices.first(), Some(&0));
+            assert_eq!(indices.last(), Some(&23));
+            // Every interior step is identical.
+            let interior = &indices[..indices.len() - 1];
+            let diffs: Vec<usize> = interior.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(
+                diffs.windows(2).all(|w| w[0] == w[1]),
+                "24h 刻度数 {ticks} 内部应等间隔，实际 {indices:?}"
+            );
+        }
         assert_eq!(x_tick_indices(7, 7), vec![0, 1, 2, 3, 4, 5, 6]);
+    }
+
+    #[test]
+    fn nice_y_max_leaves_headroom_and_picks_even_round_steps() {
+        assert_eq!(super::nice_y_max(1), 1);
+        assert_eq!(super::nice_y_max(672), 800);
+        assert_eq!(super::nice_y_max(100), 200);
+        assert_eq!(super::nice_y_max(5), 6);
+        for peak in [2, 7, 15, 67, 168, 672, 1_234, 9_500] {
+            let max = super::nice_y_max(peak);
+            assert!(max > peak, "峰值 {peak} 上方应留余量，实际 {max}");
+            assert_eq!(max % 2, 0, "上限 {max} 应为偶数以保证中位刻度为整数");
+        }
     }
 }

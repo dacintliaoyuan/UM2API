@@ -1477,14 +1477,13 @@ impl LogsPage {
                         this.child(control(
                             "logs-history-retry".to_string(),
                             "重试读取历史日志".to_string(),
-                            Button::new("logs-history-retry")
-                                .label("重试")
-                                .compact()
-                                .accessibility_label("重试读取历史日志")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            crate::app::components::retry_button(
+                                "logs-history-retry",
+                                "重试读取历史日志",
+                                cx.listener(|this, _, _, cx| {
                                     this.retry_history(cx);
-                                }))
-                                .secondary(),
+                                }),
+                            ),
                         ))
                     })
                     .when(earlier.is_some() && self.history_ready(), |this| {
@@ -1530,29 +1529,38 @@ impl LogsPage {
                                     .min_w_0()
                                     .gap_1()
                                     .when(empty && !self.history.loading, |this| {
-                                        this.child(
-                                            div()
-                                                .id("logs-history-empty")
-                                                .test_support()
-                                                .aria_label("历史日志空态")
-                                                .py_12()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child("读取范围内没有符合条件的日志"),
-                                        )
+                                        let (kind, message) = if failed {
+                                            (
+                                                crate::app::components::state_view::EmptyKind::Failed,
+                                                "读取历史日志失败，请重试或缩小时间范围",
+                                            )
+                                        } else {
+                                            (
+                                                crate::app::components::state_view::EmptyKind::NoMatch,
+                                                "读取范围内没有符合条件的日志",
+                                            )
+                                        };
+                                        this.child(crate::app::components::state_view::empty_state(
+                                            "logs-history-empty",
+                                            "历史日志空态",
+                                            kind,
+                                            message,
+                                            None,
+                                            cx,
+                                        ))
                                     })
                                     .when(
                                         view_has_rows && rows.is_empty() && !self.history.loading,
                                         |this| {
                                             this.child(
-                                                div()
-                                                    .id("logs-history-filtered-empty")
-                                                    .test_support()
-                                                    .aria_label("关键词无匹配")
-                                                    .py_12()
-                                                    .text_sm()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child("没有匹配关键词的行"),
+                                                crate::app::components::state_view::empty_state(
+                                                    "logs-history-filtered-empty",
+                                                    "关键词无匹配",
+                                                    crate::app::components::state_view::EmptyKind::NoMatch,
+                                                    "没有匹配关键词的行",
+                                                    None,
+                                                    cx,
+                                                ),
                                             )
                                         },
                                     )
@@ -1682,14 +1690,13 @@ impl LogsPage {
                         this.child(control(
                             "logs-rounds-retry".to_string(),
                             "重试读取登录轮次".to_string(),
-                            Button::new("logs-rounds-retry")
-                                .label("重试")
-                                .compact()
-                                .accessibility_label("重试读取登录轮次")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            crate::app::components::retry_button(
+                                "logs-rounds-retry",
+                                "重试读取登录轮次",
+                                cx.listener(|this, _, _, cx| {
                                     this.retry_rounds(cx);
-                                }))
-                                .secondary(),
+                                }),
+                            ),
                         ))
                     }),
             )
@@ -1737,28 +1744,29 @@ impl LogsPage {
                                     .min_w_0()
                                     .gap_1()
                                     .when(view.is_none() && !self.rounds.loading, |this| {
-                                        this.child(
-                                            div()
-                                                .id("logs-rounds-empty")
-                                                .test_support()
-                                                .aria_label("登录轮次空态")
-                                                .py_12()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child("尚未读取登录轮次"),
-                                        )
+                                        this.child(crate::app::components::state_view::empty_state(
+                                            "logs-rounds-empty",
+                                            "登录轮次空态",
+                                            crate::app::components::state_view::EmptyKind::NoData,
+                                            "尚未读取登录轮次",
+                                            None,
+                                            cx,
+                                        ))
                                     })
                                     .when(!empty_text.is_empty(), |this| {
-                                        this.child(
-                                            div()
-                                                .id("logs-rounds-empty")
-                                                .test_support()
-                                                .aria_label("登录轮次空态")
-                                                .py_12()
-                                                .text_sm()
-                                                .text_color(theme.muted_foreground)
-                                                .child(empty_text.clone()),
-                                        )
+                                        let kind = if failed {
+                                            crate::app::components::state_view::EmptyKind::Failed
+                                        } else {
+                                            crate::app::components::state_view::EmptyKind::NoData
+                                        };
+                                        this.child(crate::app::components::state_view::empty_state(
+                                            "logs-rounds-empty",
+                                            "登录轮次空态",
+                                            kind,
+                                            empty_text.clone(),
+                                            None,
+                                            cx,
+                                        ))
                                     })
                                     .children(row_elements),
                             ),
@@ -1842,6 +1850,11 @@ impl Render for LogsPage {
                     .px_5()
                     .pb_3()
                     .flex_shrink_0()
+                    .when(!stacked, |header| {
+                        header
+                            .border_b_1()
+                            .border_color(cx.theme().border.opacity(0.6))
+                    })
                     .child(self.render_tabs(cx)),
             )
             .child(

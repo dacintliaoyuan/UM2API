@@ -15,7 +15,7 @@ pub(super) struct GatewayPollRead {
     pub(super) source: Option<GatewayInstanceIdentity>,
     pub(super) target: Option<GatewayReadTarget>,
     pub(super) auth: Option<Result<AuthStatus, String>>,
-    pub(super) health: Option<Value>,
+    pub(super) health: Option<Result<Value, String>>,
     pub(super) failure: Option<(i64, String)>,
 }
 
@@ -59,9 +59,7 @@ pub(super) fn read(services: &Services, check_failures: bool) -> GatewayPollRead
             failure,
         };
     }
-    let health = crate::overview::HttpProbe::new()
-        .get_json(&format!("{base}/health"))
-        .ok();
+    let health = Some(crate::overview::HttpProbe::new().get_json(&format!("{base}/health")));
     if !services.gateway_read_target_is_current(&target) {
         return GatewayPollRead {
             source,

@@ -879,7 +879,7 @@ impl OverviewPage {
         let weak = cx.entity().downgrade();
         window.open_dialog(cx, move |dialog, _, cx| {
             let Some(this) = weak.upgrade() else {
-                return dialog.title("维护");
+                return dialog.title("网关维护");
             };
             let page = this.read(cx);
             let state = page
@@ -1054,7 +1054,7 @@ impl OverviewPage {
                 }
                 body = body.child(panel);
             }
-            dialog.title("维护").width(px(420.)).child(body)
+            dialog.title("网关维护").width(px(420.)).child(body)
         });
         cx.notify();
     }
@@ -1119,7 +1119,13 @@ impl OverviewPage {
                                         .unwrap_or_else(|| "核验完成".to_string())
                                 });
                             }
-                            let status = guarded.read_status(base, &token).ok();
+                            let (status, status_err) = match guarded.read_status(base, &token) {
+                                Ok(status) => (Some(status), None),
+                                Err(reason) => {
+                                    eprintln!("[um-desktop] 登录前读取认证状态失败：{reason}");
+                                    (None, Some(reason))
+                                }
+                            };
                             if let Some(active) = status
                                 .as_ref()
                                 .filter(|s| s.state == crate::account::AuthState::LoggingIn)
@@ -1134,7 +1140,11 @@ impl OverviewPage {
                             );
                             let (message, tone) = crate::account::on_demand_message(&login);
                             if tone == Tone::Bad {
-                                Err(message)
+                                if let Some(err) = status_err {
+                                    Err(format!("{message}（状态读取失败：{err}）"))
+                                } else {
+                                    Err(message)
+                                }
                             } else {
                                 Ok(message)
                             }
@@ -1908,33 +1918,36 @@ fn restart_controls(state: &RestartState, cx: &mut Context<OverviewPage>) -> Any
             .text_color(cx.theme().warning)
             .child("正在重启…")
             .into_any_element(),
-        RestartState::Failed(reason) => v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .id("overview-restart-failed")
-                    .test_support()
-                    .aria_label(format!("重启失败：{reason}"))
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(format!("重启失败：{reason}")),
-            )
-            .child(
-                div()
-                    .id("overview-restart-gateway")
-                    .test_support()
-                    .aria_label("重启网关")
-                    .child(
-                        Button::new("overview-restart-gateway-button")
-                            .danger()
-                            .compact()
-                            .label("重启网关")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.restart_gateway(window, cx)),
-                            ),
-                    ),
-            )
-            .into_any_element(),
+        RestartState::Failed(reason) => {
+            let message = format!("重启失败：{reason}，请点击下方「重启网关」重试或检查运行日志。");
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .id("overview-restart-failed")
+                        .test_support()
+                        .aria_label(message.clone())
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(message),
+                )
+                .child(
+                    div()
+                        .id("overview-restart-gateway")
+                        .test_support()
+                        .aria_label("重启网关")
+                        .child(
+                            Button::new("overview-restart-gateway-button")
+                                .danger()
+                                .compact()
+                                .label("重启网关")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restart_gateway(window, cx)
+                                })),
+                        ),
+                )
+                .into_any_element()
+        }
     }
 }
 
@@ -2147,7 +2160,7 @@ impl OverviewPage {
             .unwrap_or_else(|| "暂无".into());
         let pulse_first_token = activity("first_token_ms")
             .and_then(Value::as_u64)
-            .map(|n| format!("{n} ms"))
+            .map(|n| crate::usage::format_ms_i64(n as i64))
             .unwrap_or_else(|| "暂无".into());
         let pulse_speed = activity("output_per_second")
             .and_then(Value::as_f64)
@@ -2354,7 +2367,18 @@ impl OverviewPage {
                 Some(div().flex_shrink_0().w_full().child(header_block)),
             )
         } else {
-            (Some(div().px_5().pt_4().pb_2().child(header_block)), None)
+            (
+                Some(
+                    div()
+                        .px_5()
+                        .pt_4()
+                        .pb_2()
+                        .border_b_1()
+                        .border_color(cx.theme().border.opacity(0.6))
+                        .child(header_block),
+                ),
+                None,
+            )
         };
         v_flex()
             .size_full()
@@ -2445,15 +2469,11 @@ impl OverviewPage {
                                     "并发和排队显示当前请求数。最近首字耗时与最近输出速率反映最近一次完成的请求（包括首字等待），与下方所选范围的均值分别统计。",
                                 ))
                                 .when(loading, |this| {
-                                    this.child(
-                                        div()
-                                            .id("overview-pulse-skeleton")
-                                            .test_support()
-                                            .aria_label("正在读取…")
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child("正在读取实时状态…"),
-                                    )
+                                    this.child(crate::app::components::state_view::loading_state(
+                                        "overview-pulse-skeleton",
+                                        "正在读取实时状态…",
+                                        cx,
+                                    ))
                                 })
                                 .when(!loading, |this| {
                                     this.child(
@@ -2566,15 +2586,11 @@ impl OverviewPage {
                                 .header_right(chart_controls)
                                 .child(self.usage_filters(cx))
                                 .when(loading, |this| {
-                                    this.child(
-                                        div()
-                                            .id("overview-chart-skeleton")
-                                            .test_support()
-                                            .aria_label("正在读取…")
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child("正在读取用量…"),
-                                    )
+                                    this.child(crate::app::components::state_view::loading_state(
+                                        "overview-chart-skeleton",
+                                        "正在读取用量…",
+                                        cx,
+                                    ))
                                 })
                                 .when(!loading, |this| {
                                     let readings = h_flex()
@@ -2651,41 +2667,42 @@ impl OverviewPage {
                                 .into_any_element();
                             let issues_card = SectionCard::new("overview-issues-card", "近期问题")
                                 .when(loading, |this| {
-                                    this.child(
-                                        div()
-                                            .id("overview-issues-skeleton")
-                                            .test_support()
-                                            .aria_label("正在读取…")
-                                            .text_sm()
-                                            .text_color(muted)
-                                            .child("正在读取近期问题…"),
-                                    )
+                                    this.child(crate::app::components::state_view::loading_state(
+                                        "overview-issues-skeleton",
+                                        "正在读取近期问题…",
+                                        cx,
+                                    ))
                                 })
                                 .when(!loading, |this| {
-                                    let mut card = this;
                                     if let Some(issues) = issues {
-                                        card = card
-                                            .child(
-                                                div()
-                                                    .id("overview-issues-status")
-                                                    .test_support()
-                                                    .aria_label(issues.status.clone())
-                                                    .text_sm()
-                                                    .text_color(crate::app::theme::tone_color(
-                                                        issues.tone,
-                                                        cx.theme(),
-                                                    ))
-                                                    .child(issues.status.clone()),
-                                            )
-                                            .children(
-                                                issues
-                                                    .rows
-                                                    .iter()
-                                                    .enumerate()
-                                                    .map(|(index, row)| issue_row(index, row, cx)),
-                                            );
+                                        this.child(
+                                            div()
+                                                .id("overview-issues-status")
+                                                .test_support()
+                                                .aria_label(issues.status.clone())
+                                                .text_sm()
+                                                .text_color(crate::app::theme::tone_color(
+                                                    issues.tone,
+                                                    cx.theme(),
+                                                ))
+                                                .child(issues.status.clone()),
+                                        )
+                                        .children(
+                                            issues
+                                                .rows
+                                                .iter()
+                                                .enumerate()
+                                                .map(|(index, row)| issue_row(index, row, cx)),
+                                        )
+                                    } else {
+                                        this.child(crate::app::components::state_view::inline_empty(
+                                            "overview-issues-empty",
+                                            "尚未读取近期问题",
+                                            crate::app::components::state_view::EmptyKind::NoData,
+                                            "尚未读取近期问题，请点刷新重新读取。",
+                                            cx,
+                                        ))
                                     }
-                                    card
                                 })
                                 .into_any_element();
                             if issues_non_empty {
@@ -2717,15 +2734,20 @@ impl OverviewPage {
                                 );
                             }
                             card.when(loading, |this| {
-                                this.child(
-                                    div()
-                                        .id("overview-faults-skeleton")
-                                        .test_support()
-                                        .aria_label("正在读取…")
-                                        .text_sm()
-                                        .text_color(muted)
-                                        .child("正在读取上游故障记录…"),
-                                )
+                                this.child(crate::app::components::state_view::loading_state(
+                                    "overview-faults-skeleton",
+                                    "正在读取上游故障记录…",
+                                    cx,
+                                ))
+                            })
+                            .when(!loading && faults.is_none(), |this| {
+                                this.child(crate::app::components::state_view::inline_empty(
+                                    "overview-faults-empty",
+                                    "尚未读取上游故障记录",
+                                    crate::app::components::state_view::EmptyKind::NoData,
+                                    "尚未读取上游故障记录，请点刷新重新读取。",
+                                    cx,
+                                ))
                             })
                             .when_some(faults, |this, faults| {
                                 let show_history = expanded;

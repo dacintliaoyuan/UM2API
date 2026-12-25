@@ -19,7 +19,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::v_flex;
 use gpui_kit::component::Sizable as _;
@@ -290,23 +290,9 @@ impl TableDelegate for RequestsTableDelegate {
                     )
             }
             3 => {
-                let slow_ms = row
-                    .first_token
-                    .trim_end_matches(" ms")
-                    .trim()
-                    .parse::<f64>()
-                    .ok()
-                    .or_else(|| {
-                        row.first_token
-                            .trim_end_matches(" s")
-                            .trim()
-                            .parse::<f64>()
-                            .ok()
-                            .map(|s| s * 1000.0)
-                    });
-                let heat = match slow_ms {
-                    Some(ms) if ms >= 3000.0 => Some(Tone::Bad),
-                    Some(ms) if ms >= 1000.0 => Some(Tone::Warn),
+                let heat = match row.first_ms {
+                    Some(ms) if ms >= 3000 => Some(Tone::Bad),
+                    Some(ms) if ms >= 1000 => Some(Tone::Warn),
                     _ => None,
                 };
                 let mut cell = div()
@@ -1503,15 +1489,15 @@ impl RequestsPage {
             cx.theme().muted_foreground
         };
         let weak = cx.entity().downgrade();
-        let retry = Button::new("requests-retry")
-            .small()
-            .label("重试")
-            .on_click(move |_, _, cx| {
+        let retry = crate::app::components::retry_button(
+            "requests-retry",
+            "重试读取请求列表",
+            move |_, _, cx| {
                 if let Some(this) = weak.upgrade() {
                     this.update(cx, |this, cx| this.retry_now(cx));
                 }
-            })
-            .secondary();
+            },
+        );
         let scope_summary = {
             let result_label = RequestResult::from_index(self.filters.result).label();
             let mut parts = vec![
@@ -1679,22 +1665,30 @@ impl RequestsPage {
         } else {
             self.view.message.clone()
         };
-        v_flex()
-            .id("requests-empty")
-            .test_support()
-            .aria_label("空态")
-            .w_full()
-            .items_center()
-            .gap_3()
-            .py_6()
-            .child(
-                div()
-                    .text_sm()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(message),
-            )
-            .child(h_flex().gap_2().child(expand).child(refresh))
-            .into_any_element()
+        let kind = if self.query == QueryState::Failed {
+            crate::app::components::state_view::EmptyKind::Failed
+        } else if !self.filters.keyword.trim().is_empty()
+            || !self.filters.model.trim().is_empty()
+            || self.filters.result != RequestResult::All.index()
+        {
+            crate::app::components::state_view::EmptyKind::NoMatch
+        } else {
+            crate::app::components::state_view::EmptyKind::NoData
+        };
+        crate::app::components::state_view::empty_state(
+            "requests-empty",
+            "空态",
+            kind,
+            message,
+            Some(
+                h_flex()
+                    .gap_2()
+                    .child(expand)
+                    .child(refresh)
+                    .into_any_element(),
+            ),
+            cx,
+        )
     }
 
     fn expand_range(&mut self, cx: &mut Context<Self>) {
@@ -2302,47 +2296,50 @@ impl Render for RequestsPage {
             .inset_0()
             .size_full()
         });
-        let mut root =
-            v_flex()
-                .id("page-requests")
-                .children(shield)
-                .test_support()
-                .aria_label("请求诊断")
-                .relative()
-                .size_full()
-                .min_w_0()
-                .min_h_0()
-                .child(
-                    div().px_5().pt_4().pb_2().child(
-                        PageHeader::new("page-requests-header", "请求诊断").actions(actions),
-                    ),
-                )
-                .child(
-                    gpui_kit::component::v_flex()
-                        .relative()
-                        .w_full()
-                        .min_h_0()
-                        .min_w_0()
-                        .flex_1()
-                        .child(
-                            div()
-                                .id("page-requests-scroll")
-                                .test_support()
-                                .size_full()
-                                .min_h_0()
-                                .w_full()
-                                .overflow_y_scroll()
-                                .track_scroll(&self.scroll_handle)
-                                .px_5()
-                                .pb_5()
-                                .pt_2()
-                                .child(body),
-                        )
-                        .child(crate::app::components::scroll_rail(
-                            "page-requests-scroll-rail",
-                            &self.scroll_handle,
-                        )),
-                );
+        let mut root = v_flex()
+            .id("page-requests")
+            .children(shield)
+            .test_support()
+            .aria_label("请求诊断")
+            .relative()
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .px_5()
+                    .pt_4()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .child(PageHeader::new("page-requests-header", "请求诊断").actions(actions)),
+            )
+            .child(
+                gpui_kit::component::v_flex()
+                    .relative()
+                    .w_full()
+                    .min_h_0()
+                    .min_w_0()
+                    .flex_1()
+                    .child(
+                        div()
+                            .id("page-requests-scroll")
+                            .test_support()
+                            .size_full()
+                            .min_h_0()
+                            .w_full()
+                            .overflow_y_scroll()
+                            .track_scroll(&self.scroll_handle)
+                            .px_5()
+                            .pb_5()
+                            .pt_2()
+                            .child(body),
+                    )
+                    .child(crate::app::components::scroll_rail(
+                        "page-requests-scroll-rail",
+                        &self.scroll_handle,
+                    )),
+            );
         if let Some(drawer) = drawer {
             root = root.child(drawer);
         }

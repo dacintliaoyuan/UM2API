@@ -1,12 +1,6 @@
 //! The six console pages and their navigation groups.
 
-use gpui_kit::component::v_flex;
 use gpui_kit::component::IconName;
-use gpui_kit::prelude::*;
-use gpui_kit::TestSupportExt as _;
-use gpui_kit::{div, IntoElement, ParentElement, Styled};
-
-use crate::app::components::{page_header::PageHeader, section_card::SectionCard};
 
 pub mod help;
 pub mod logs;
@@ -106,33 +100,4 @@ impl Page {
             Page::Help => IconName::Info,
         }
     }
-}
-
-/// A placeholder page body: a title, a short reason and a scrollable area.
-pub fn placeholder(page: Page, description: &'static str) -> impl IntoElement {
-    let key = page.key();
-    v_flex()
-        .id(format!("page-{key}"))
-        .test_support()
-        .aria_label(page.label())
-        .size_full()
-        .min_w_0()
-        .min_h_0()
-        .child(div().px_6().pt_6().pb_4().child(
-            PageHeader::new(format!("page-{key}-header"), page.label()).description(description),
-        ))
-        .child(
-            div()
-                .id(format!("page-{key}-scroll"))
-                .test_support()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .overflow_y_scroll()
-                .p_6()
-                .child(
-                    SectionCard::new(format!("page-{key}-placeholder"), "页面建设中")
-                        .description(description),
-                ),
-        )
 }

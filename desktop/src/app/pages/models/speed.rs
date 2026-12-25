@@ -73,8 +73,23 @@ impl Sample {
         match response.status() {
             200 => (),
             status @ 300..=399 => return crate::local_http::redirect_error(status),
-            408 | 504 => return "超时".into(),
-            code => return format!("失败 · HTTP {code}"),
+            401 | 403 => {
+                return format!(
+                    "失败 · HTTP {code}（认证未就绪，请先重新登录 UM 账号）",
+                    code = response.status()
+                );
+            }
+            408 | 504 => {
+                return format!(
+                    "超时 · HTTP {}（上游响应超时，请稍后重试）",
+                    response.status()
+                );
+            }
+            429 => return "失败 · HTTP 429（请求过于频繁，请稍后重试）".into(),
+            code @ 500..=599 => {
+                return format!("失败 · HTTP {code}（上游服务异常，请稍后重试）");
+            }
+            code => return format!("失败 · HTTP {code}（请求被拒绝，请确认模型可用后重试）"),
         }
         let mut event = String::new();
         for line in BufReader::new(response.into_reader().take(4 * 1024 * 1024)).lines() {
@@ -82,10 +97,16 @@ impl Sample {
                 Ok(line) => line,
                 Err(error) => {
                     return match crate::local_http::body_io_error(&error) {
-                        crate::local_http::BodyReadError::Timeout => "超时",
-                        crate::local_http::BodyReadError::Truncated => "失败 · 流读取截断",
+                        crate::local_http::BodyReadError::Timeout => {
+                            "超时（等待流式输出超时，请稍后重试）"
+                        }
+                        crate::local_http::BodyReadError::Truncated => {
+                            "失败 · 流读取截断（响应未完整返回，请重试）"
+                        }
                         crate::local_http::BodyReadError::Interrupted
-                        | crate::local_http::BodyReadError::InvalidJson => "失败 · 流读取中断",
+                        | crate::local_http::BodyReadError::InvalidJson => {
+                            "失败 · 流读取中断（连接中途断开，请检查网络或重试）"
+                        }
                     }
                     .into()
                 }
@@ -101,12 +122,12 @@ impl Sample {
                 return if self.first_ms.is_some() && self.output.is_some_and(|n| n > 0) {
                     "成功"
                 } else {
-                    "样本不足"
+                    "样本不足（未收到有效输出 Token，请重试）"
                 }
                 .into();
             }
             let Ok(chunk) = serde_json::from_str::<Value>(&event) else {
-                return "失败 · 流格式异常".into();
+                return "失败 · 流格式异常（返回内容无法解析，请查看运行日志）".into();
             };
             event.clear();
             if let Some(error) = chunk.get("error").filter(|e| !e.is_null()) {
@@ -118,11 +139,12 @@ impl Sample {
                         | "request_deadline_exceeded"
                         | "request_timeout"
                 ) {
-                    "超时"
+                    format!("超时（{code}，请稍后重试）")
+                } else if !code.is_empty() {
+                    format!("失败 · 流错误（{code}，请查看运行日志或重试）")
                 } else {
-                    "失败 · 流错误"
-                }
-                .into();
+                    "失败 · 流错误（上游返回错误，请查看运行日志或重试）".into()
+                };
             }
             let delta = &chunk["choices"][0]["delta"];
             if self.first_ms.is_none()
@@ -139,7 +161,7 @@ impl Sample {
                 self.output = Some(output);
             }
         }
-        "失败 · 流未完整结束".into()
+        "失败 · 流未完整结束（未收到结束标记，请重试）".into()
     }
 
     pub fn first(&self) -> Option<u64> {
@@ -161,11 +183,16 @@ impl Sample {
                 self.total_ms - first,
             )
         });
+        let first_ms_display = self
+            .first_ms
+            .map(crate::usage::format_ms_f64)
+            .unwrap_or_else(|| "未知".into());
+        let total_ms_display = crate::usage::format_ms_f64(self.total_ms);
         ProbeHistoryRow {
             model:self.model.clone(), time:self.time.clone(),
             result:format!("{} · {}",if self.standard {"标准测速"}else{"快速测速"},self.result),
-            summary:format!("{}首字耗时 {} ms · 生成 {} Token/秒 · 输出速度（整次平均） {} Token/秒 · 总耗时 {:.1} ms · 输出 {} Token · 请求 {}",
-                self.report.as_deref().unwrap_or(""),metric(self.first_ms),metric(generation),metric(rate(self.output,self.total_ms)),self.total_ms,
+            summary:format!("{}首字耗时 {} · 生成 {} Token/秒 · 输出速度（整次平均） {} Token/秒 · 总耗时 {} · 输出 {} Token · 请求 {}",
+                self.report.as_deref().unwrap_or(""),first_ms_display,metric(generation),metric(rate(self.output,self.total_ms)),total_ms_display,
                 self.output.map(|n|n.to_string()).unwrap_or_else(||"未知".into()),
                 self.request_id.as_deref().unwrap_or("未知")),
             tone:if self.result=="成功"{Tone::Good}else{Tone::Bad},
@@ -226,10 +253,16 @@ fn transport_result(error: &ureq::Transport) -> String {
         crate::local_http::TransportError::UnconfirmedInstance => {
             crate::local_http::UnconfirmedInstance.to_string()
         }
-        crate::local_http::TransportError::Timeout => "超时".into(),
-        crate::local_http::TransportError::Refused => "失败 · 连接被拒绝".into(),
-        crate::local_http::TransportError::Interrupted => "失败 · 连接中断".into(),
-        crate::local_http::TransportError::Other => "失败 · 连接异常".into(),
+        crate::local_http::TransportError::Timeout => "超时（连接本机网关超时，请稍后重试）".into(),
+        crate::local_http::TransportError::Refused => {
+            "失败 · 连接被拒绝（本机网关未运行，请先启动网关）".into()
+        }
+        crate::local_http::TransportError::Interrupted => {
+            "失败 · 连接中断（本机连接被断开，请重试）".into()
+        }
+        crate::local_http::TransportError::Other => {
+            "失败 · 连接异常（无法访问本机网关，请检查网关状态后重试）".into()
+        }
     }
 }
 
@@ -251,7 +284,7 @@ impl Speed {
             Ok(file) => file,
             Err(e) if e.kind() == io::ErrorKind::NotFound => return speed,
             Err(e) => {
-                speed.error = Some(format!("测速历史读取失败：{e}"));
+                speed.error = Some(format!("测速历史读取失败：{e}，可重新测速覆盖"));
                 return speed;
             }
         };
@@ -375,14 +408,26 @@ mod tests {
     #[test]
     fn transport_errors_keep_timeout_refusal_interruption_and_ordinary_labels() {
         let timeout = transport_error(io::ErrorKind::TimedOut, "fixture-timeout-secret");
-        assert_eq!(transport_result(&timeout), "超时");
+        assert_eq!(
+            transport_result(&timeout),
+            "超时（连接本机网关超时，请稍后重试）"
+        );
         let would_block = transport_error(io::ErrorKind::WouldBlock, "fixture-would-block-secret");
-        assert_eq!(transport_result(&would_block), "超时");
+        assert_eq!(
+            transport_result(&would_block),
+            "超时（连接本机网关超时，请稍后重试）"
+        );
         let permission =
             transport_error(io::ErrorKind::PermissionDenied, "fixture-permission-secret");
-        assert_eq!(transport_result(&permission), "失败 · 连接异常");
+        assert_eq!(
+            transport_result(&permission),
+            "失败 · 连接异常（无法访问本机网关，请检查网关状态后重试）"
+        );
         let refused = transport_error(io::ErrorKind::ConnectionRefused, "fixture-refused-secret");
-        assert_eq!(transport_result(&refused), "失败 · 连接被拒绝");
+        assert_eq!(
+            transport_result(&refused),
+            "失败 · 连接被拒绝（本机网关未运行，请先启动网关）"
+        );
         for kind in [
             io::ErrorKind::ConnectionReset,
             io::ErrorKind::ConnectionAborted,
@@ -390,7 +435,11 @@ mod tests {
             io::ErrorKind::BrokenPipe,
         ] {
             let error = transport_error(kind, "fixture-interrupted-secret");
-            assert_eq!(transport_result(&error), "失败 · 连接中断", "{kind:?}");
+            assert_eq!(
+                transport_result(&error),
+                "失败 · 连接中断（本机连接被断开，请重试）",
+                "{kind:?}"
+            );
         }
     }
 
@@ -438,7 +487,11 @@ mod tests {
             let mut sample = sample();
             let body = format!("data: {{\"error\":{{\"code\":\"{code}\"}}}}\n\n");
             let response = ureq::Response::new(200, "OK", body.as_str()).unwrap();
-            assert_eq!(sample.consume(response, Instant::now()), "超时", "{code}");
+            assert_eq!(
+                sample.consume(response, Instant::now()),
+                format!("超时（{code}，请稍后重试）"),
+                "{code}"
+            );
         }
         for code in [
             "upstream_stream_error",
@@ -451,7 +504,7 @@ mod tests {
             let response = ureq::Response::new(200, "OK", body.as_str()).unwrap();
             assert_eq!(
                 sample.consume(response, Instant::now()),
-                "失败 · 流错误",
+                format!("失败 · 流错误（{code}，请查看运行日志或重试）"),
                 "{code}"
             );
         }

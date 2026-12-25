@@ -6,6 +6,7 @@
 
 mod speed;
 
+use std::collections::HashMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
@@ -16,8 +17,9 @@ use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::{div, Context, Entity, IntoElement, ParentElement, Render, Styled, Task, Window};
+use gpui_kit::{div, Context, Entity, IntoElement, ParentElement, Render, Styled, Window};
 
+use crate::app::components::copy_button::CopyButton;
 use crate::app::components::model_table::{
     table_header, Column, ModelTableDelegate, ModelTableEntry,
 };
@@ -26,7 +28,6 @@ use crate::app::components::picker::picker;
 use crate::app::components::probe_panel::ProbePanel;
 use crate::app::components::refresh_button;
 use crate::app::services::Services;
-use crate::clipboard;
 use crate::models::{
     catalog_failure, refresh_catalog, CatalogReader, CatalogView, HttpCatalogReader,
 };
@@ -58,9 +59,8 @@ pub struct ModelsPage {
     selection: Vec<String>,
     catalog_loading: bool,
     manual_catalog_refresh: bool,
-    copied_model: Option<String>,
+    copy_buttons: HashMap<String, Entity<CopyButton>>,
     copy_error: Option<String>,
-    copied_reset: Option<Task<()>>,
     history_expanded: bool,
     sort: Option<Column>,
     descending: bool,
@@ -93,9 +93,8 @@ impl ModelsPage {
             selection: Vec::new(),
             catalog_loading: false,
             manual_catalog_refresh: false,
-            copied_model: None,
+            copy_buttons: HashMap::new(),
             copy_error: None,
-            copied_reset: None,
             history_expanded: false,
             sort: None,
             descending: false,
@@ -313,39 +312,29 @@ impl ModelsPage {
         cx.notify();
     }
 
-    fn model_copy_finished(
-        &mut self,
-        id: &str,
-        result: Result<(), String>,
-        cx: &mut Context<Self>,
-    ) {
-        match result {
-            Ok(()) => {
-                self.copy_error = None;
-                self.copied_model = Some(id.to_string());
-                let copied = id.to_string();
-                self.copied_reset = Some(cx.spawn(async move |this, cx| {
-                    cx.background_executor()
-                        .timer(Duration::from_millis(1500))
-                        .await;
-                    this.update(cx, |this, cx| {
-                        if this.copied_model.as_deref() == Some(copied.as_str()) {
-                            this.copied_model = None;
-                            this.sync_table(cx);
-                            cx.notify();
-                        }
-                    })
-                    .ok();
-                }));
-            }
-            Err(error) => {
-                self.copied_model = None;
-                self.copied_reset = None;
-                self.copy_error = Some(format!("复制模型 ID 失败：{error}"));
-            }
+    fn copy_button_for(&mut self, id: &str, cx: &mut Context<Self>) -> Entity<CopyButton> {
+        if let Some(button) = self.copy_buttons.get(id) {
+            return button.clone();
         }
-        self.sync_table(cx);
-        cx.notify();
+        let weak = cx.entity().downgrade();
+        let button_id = format!("model-copy-{id}");
+        let name = format!("复制模型 ID · {id}");
+        let text = id.to_string();
+        let button = cx.new(|cx| {
+            CopyButton::new(button_id, text, cx)
+                .named(name)
+                .copied_named("已复制模型 ID")
+                .on_error(move |error, cx| {
+                    if let Some(page) = weak.upgrade() {
+                        page.update(cx, |page, cx| {
+                            page.copy_error = error;
+                            cx.notify();
+                        });
+                    }
+                })
+        });
+        self.copy_buttons.insert(id.to_string(), button.clone());
+        button
     }
 
     fn has_catalog_model(&self, id: &str) -> bool {
@@ -361,27 +350,40 @@ impl ModelsPage {
         });
     }
 
-    fn table_entries(&self) -> Vec<ModelTableEntry> {
+    fn table_entries(&mut self, cx: &mut Context<Self>) -> Vec<ModelTableEntry> {
         let mut entries = Vec::new();
-        if let Some(catalog) = &self.catalog {
-            for model in &catalog.models {
-                let last = self
-                    .speed
-                    .samples
+        let models: Vec<_> = self
+            .catalog
+            .as_ref()
+            .map(|c| {
+                c.models
                     .iter()
-                    .rev()
-                    .find(|sample| sample.model == model.id);
-                entries.push(ModelTableEntry {
-                    first: last.and_then(|s| s.first()),
-                    rate: last.and_then(|s| s.rate()),
-                    id: model.id.clone(),
-                    name: model.name.clone(),
-                    context: model.context.clone(),
-                    selected: self.selection.iter().any(|id| id == &model.id),
-                    testing: self.testing(),
-                    copied: self.copied_model.as_deref() == Some(model.id.as_str()),
-                });
-            }
+                    .map(|m| (m.id.clone(), m.name.clone(), m.context.clone()))
+                    .collect()
+            })
+            .unwrap_or_default();
+        let testing = self.testing();
+        for (id, name, context) in models {
+            let last = self
+                .speed
+                .samples
+                .iter()
+                .rev()
+                .find(|sample| sample.model == id);
+            let first = last.and_then(|s| s.first());
+            let rate = last.and_then(|s| s.rate());
+            let selected = self.selection.iter().any(|selected| selected == &id);
+            let copy = self.copy_button_for(&id, cx);
+            entries.push(ModelTableEntry {
+                first,
+                rate,
+                id,
+                name,
+                context,
+                selected,
+                testing,
+                copy,
+            });
         }
         if let Some(column) = self.sort {
             column.sort(&mut entries, self.descending);
@@ -400,6 +402,14 @@ impl ModelsPage {
         }
     }
 
+    fn empty_table_kind(&self) -> crate::app::components::state_view::EmptyKind {
+        if self.catalog.as_ref().is_some_and(|c| c.tone == Tone::Bad) {
+            crate::app::components::state_view::EmptyKind::Failed
+        } else {
+            crate::app::components::state_view::EmptyKind::NoData
+        }
+    }
+
     fn ensure_list_state(
         &mut self,
         window: &mut Window,
@@ -408,8 +418,9 @@ impl ModelsPage {
         if let Some(state) = &self.list_state {
             return state.clone();
         }
-        let entries = self.table_entries();
+        let entries = self.table_entries(cx);
         let empty_label = self.empty_table_label();
+        let empty_kind = self.empty_table_kind();
         let weak = cx.entity().downgrade();
         let on_toggle: Rc<dyn Fn(&str, &mut Window, &mut gpui_kit::App)> =
             Rc::new(move |id, _window, cx| {
@@ -417,31 +428,28 @@ impl ModelsPage {
                     page.update(cx, |page, cx| page.toggle_model(id, cx));
                 }
             });
-        let weak = cx.entity().downgrade();
-        let on_copy: Rc<dyn Fn(&str, &mut Window, &mut gpui_kit::App)> =
-            Rc::new(move |id, _window, cx| {
-                if let Some(page) = weak.upgrade() {
-                    let result = clipboard::write_in_app(id, cx);
-                    page.update(cx, |page, cx| page.model_copy_finished(id, result, cx));
-                }
-            });
-        let delegate =
-            ModelTableDelegate::new(entries, empty_label, Some(on_toggle), Some(on_copy));
+        let delegate = ModelTableDelegate::new(entries, empty_label, empty_kind, Some(on_toggle));
         let state = cx.new(|cx| ListState::new(delegate, window, cx));
         self.list_state = Some(state.clone());
         state
     }
 
     fn sync_table(&mut self, cx: &mut Context<Self>) {
-        let entries = self.table_entries();
+        let entries = self.table_entries(cx);
         let empty_label = self.empty_table_label();
+        let empty_kind = self.empty_table_kind();
         let Some(list) = self.list_state.clone() else {
             return;
         };
         list.update(cx, |state, cx| {
-            if state.delegate().entries() != entries.as_slice() {
+            let entries_changed = state.delegate().entries() != entries.as_slice();
+            if entries_changed {
                 state.delegate_mut().set_entries(entries);
-                state.delegate_mut().set_empty_label(empty_label);
+            }
+            state
+                .delegate_mut()
+                .set_empty_state(empty_label, empty_kind);
+            if entries_changed {
                 cx.notify();
             }
         });
@@ -631,17 +639,23 @@ impl Render for ModelsPage {
             .min_w_0()
             .min_h_0()
             .child(
-                div().px_4().pt_3().pb_1().child(
-                    PageHeader::new("page-models-header", "模型目录").actions(
-                        refresh_button(
-                            "models-refresh",
-                            "模型目录",
-                            self.manual_catalog_refresh,
-                            cx,
-                        )
-                        .on_click(move |_, window, cx| refresh(window, cx)),
+                div()
+                    .px_4()
+                    .pt_3()
+                    .pb_2()
+                    .border_b_1()
+                    .border_color(cx.theme().border.opacity(0.6))
+                    .child(
+                        PageHeader::new("page-models-header", "模型目录").actions(
+                            refresh_button(
+                                "models-refresh",
+                                "模型目录",
+                                self.manual_catalog_refresh,
+                                cx,
+                            )
+                            .on_click(move |_, window, cx| refresh(window, cx)),
+                        ),
                     ),
-                ),
             )
             .child(
                 gpui_kit::component::v_flex()
@@ -777,8 +791,9 @@ mod tests {
             w.render_frame(cx);
             let catalog = w.find("models-catalog-warning").label().unwrap().to_owned();
             assert!(catalog.contains("目录暂时不可用"));
-            page.update(cx, |page, cx| {
-                page.model_copy_finished("atlas", Err("剪贴板被占用".into()), cx);
+            let copy = page.update(cx, |page, cx| page.copy_button_for("atlas", cx));
+            copy.update(cx, |button, cx| {
+                button.complete(Err("剪贴板被占用".into()), cx);
             });
             w.render_frame(cx);
             assert_eq!(
@@ -787,7 +802,7 @@ mod tests {
             );
             assert_eq!(
                 w.find("models-copy-error").label(),
-                Some("复制模型 ID 失败：剪贴板被占用")
+                Some("复制失败：剪贴板被占用，请重试或手动选中复制")
             );
             assert!(cx.is_test());
             w.click("model-copy-atlas", cx);

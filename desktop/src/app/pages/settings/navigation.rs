@@ -144,6 +144,7 @@ impl SettingsPage {
                 .on_click(cx.listener(move |this, _, window, cx| {
                     if this.navigation.active.unwrap_or(General) != category {
                         this.navigation.scroll.set_offset(Default::default());
+                        this.clear_preference_status(cx);
                     }
                     this.navigation.active = Some(category);
                     if category == About {
@@ -210,10 +211,8 @@ impl SettingsPage {
                             .on_change(cx.listener(move |page, value, _, cx| {
                                 let mut cfg = page.services.config_snapshot();
                                 cfg.settings.notifications.0[index] = *value;
-                                page.preference_status = Some(save_message(
-                                    "通知偏好已更新",
-                                    page.services.save_config(&cfg),
-                                ));
+                                let result = page.services.save_config(&cfg);
+                                page.set_preference_status("通知偏好已更新", result, cx);
                                 cx.notify();
                             })),
                         cx,
@@ -233,7 +232,7 @@ impl SettingsPage {
                     "settings-about-row",
                     IconName::Info,
                     "UM2API",
-                    "当前版本",
+                    "",
                     div()
                         .id("settings-version")
                         .test_support()
@@ -268,6 +267,7 @@ impl SettingsPage {
 
     fn back_to_categories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.cancel_purge();
+        self.clear_preference_status(cx);
         self.navigation.scroll.set_offset(Default::default());
         if let Some(category) = self.navigation.active.take() {
             self.navigation.buttons[category as usize].focus(window, cx);
@@ -293,6 +293,8 @@ impl SettingsPage {
             .w_full()
             .items_stretch()
             .gap_4()
+            .border_t_1()
+            .border_color(cx.theme().border.opacity(0.6))
             .px_5()
             .pb_5()
             .pt_2();

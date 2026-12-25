@@ -424,6 +424,10 @@ impl ConsoleApp {
 
     fn set_page_inner(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
+            if self.page == Page::Settings {
+                self.settings
+                    .update(cx, |settings, cx| settings.clear_preference_status(cx));
+            }
             self.page_changed = Some(std::time::Instant::now());
         }
         self.hide_request_body(cx);
@@ -816,7 +820,11 @@ impl ConsoleApp {
                 }
                 let target = gateway_poll::current_target(&services, &read).cloned();
                 let auth = target.as_ref().and_then(|_| read.auth.as_ref());
-                let health = target.as_ref().and_then(|_| read.health.as_ref());
+                let health_read = target.as_ref().and_then(|_| read.health.as_ref());
+                if let Some(Err(reason)) = health_read {
+                    eprintln!("[um-desktop] 后台健康探测失败：{reason}");
+                }
+                let health = health_read.and_then(|r| r.as_ref().ok());
                 // A foreground login owns its own form and messages. The tray
                 // still needs current status when that form is hidden.
                 #[cfg(windows)]
@@ -939,7 +947,8 @@ impl ConsoleApp {
                         let url = app.services.base_url();
                         if let Err(reason) = crate::clipboard::write_in_app(&url, cx) {
                             app.handle_shell_event(ShellEvent::TrayShow, window, cx);
-                            app.login_result = Some(format!("复制失败：{reason}"));
+                            app.login_result =
+                                Some(components::copy_button::copy_error_message(&reason));
                             cx.notify();
                         }
                     });

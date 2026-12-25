@@ -4,6 +4,7 @@
 //! through a large UM catalog without drawing every row. Selection and copy state
 //! are owned by the page; the delegate only renders them and calls back.
 
+use crate::app::components::copy_button::CopyButton;
 use crate::app::theme::metric;
 use std::rc::Rc;
 
@@ -13,7 +14,7 @@ use gpui_kit::component::list::{ListDelegate, ListItem};
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _, Disableable as _, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::{div, App, IntoElement, ParentElement, Styled, Window};
+use gpui_kit::{div, App, Entity, IntoElement, ParentElement, Styled, Window};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Column {
@@ -58,7 +59,7 @@ pub struct ModelTableEntry {
     pub rate: Option<u64>,
     pub selected: bool,
     pub testing: bool,
-    pub copied: bool,
+    pub copy: Entity<CopyButton>,
 }
 
 type Callback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
@@ -68,23 +69,23 @@ pub struct ModelTableDelegate {
     entries: Vec<ModelTableEntry>,
     two_lines: bool,
     empty_label: gpui_kit::SharedString,
+    empty_kind: super::state_view::EmptyKind,
     on_toggle: Option<Callback>,
-    on_copy: Option<Callback>,
 }
 
 impl ModelTableDelegate {
-    pub fn new(
+    pub(crate) fn new(
         entries: Vec<ModelTableEntry>,
         empty_label: impl Into<gpui_kit::SharedString>,
+        empty_kind: super::state_view::EmptyKind,
         on_toggle: Option<Callback>,
-        on_copy: Option<Callback>,
     ) -> Self {
         Self {
             two_lines: entries.iter().any(|row| row.name != row.id),
             entries,
             empty_label: empty_label.into(),
+            empty_kind,
             on_toggle,
-            on_copy,
         }
     }
 
@@ -98,8 +99,13 @@ impl ModelTableDelegate {
         self.entries = entries;
     }
 
-    pub fn set_empty_label(&mut self, label: impl Into<gpui_kit::SharedString>) {
+    pub(crate) fn set_empty_state(
+        &mut self,
+        label: impl Into<gpui_kit::SharedString>,
+        kind: super::state_view::EmptyKind,
+    ) {
         self.empty_label = label.into();
+        self.empty_kind = kind;
     }
 }
 
@@ -121,9 +127,7 @@ impl ListDelegate for ModelTableDelegate {
         let muted = cx.theme().muted_foreground;
 
         let toggle = self.on_toggle.clone();
-        let copy = self.on_copy.clone();
         let toggle_id = entry.id.clone();
-        let copy_id = entry.id.clone();
         let name = entry.name.clone();
 
         Some(
@@ -190,28 +194,7 @@ impl ListDelegate for ModelTableDelegate {
                                                 .child(entry.id.clone()),
                                         ),
                                 )
-                                .child(
-                                    super::icon_button(
-                                        format!("model-copy-{}", entry.id),
-                                        if entry.copied {
-                                            IconName::Check
-                                        } else {
-                                            IconName::Copy
-                                        },
-                                        if entry.copied {
-                                            "已复制模型 ID".to_string()
-                                        } else {
-                                            format!("复制模型 ID · {}", entry.id)
-                                        },
-                                    )
-                                    .on_click(
-                                        move |_, window, cx| {
-                                            if let Some(copy) = &copy {
-                                                copy(&copy_id, window, cx);
-                                            }
-                                        },
-                                    ),
-                                ),
+                                .child(entry.copy.clone()),
                         )
                         .child(value_cell("context", &entry.id, "声明", entry.context, cx))
                         .child(value_cell(
@@ -220,7 +203,7 @@ impl ListDelegate for ModelTableDelegate {
                             "首字耗时",
                             entry
                                 .first
-                                .map(|v| format!("{v} ms"))
+                                .map(|v| crate::usage::format_ms_i64(v as i64))
                                 .unwrap_or_else(|| "未知".into()),
                             cx,
                         ))
@@ -241,16 +224,16 @@ impl ListDelegate for ModelTableDelegate {
     fn render_empty(
         &mut self,
         _window: &mut Window,
-        _cx: &mut Context<gpui_kit::component::list::ListState<Self>>,
+        cx: &mut Context<gpui_kit::component::list::ListState<Self>>,
     ) -> impl IntoElement {
-        div()
-            .id("models-table-empty")
-            .test_support()
-            .aria_label(self.empty_label.clone())
-            .size_full()
-            .p_4()
-            .text_sm()
-            .child(self.empty_label.clone())
+        super::state_view::empty_state(
+            "models-table-empty",
+            self.empty_label.clone(),
+            self.empty_kind,
+            self.empty_label.clone(),
+            None,
+            cx,
+        )
     }
 
     fn set_selected_index(

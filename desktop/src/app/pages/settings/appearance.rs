@@ -221,7 +221,7 @@ impl SettingsPage {
     ) {
         let result = self.services.save_config(cfg);
         theme::apply_appearance(cfg, window, cx);
-        self.preference_status = Some(save_message(message, result));
+        self.set_preference_status(message, result, cx);
         cx.emit(SettingsEvent::AppearanceChanged);
         cx.notify();
     }
@@ -487,13 +487,14 @@ impl SettingsPage {
                         });
                     })),
             );
+        let dark_active = cx.theme().mode.is_dark();
         v_flex()
             .w_full()
             .min_w_0()
             .gap(px(6.))
             .child(header)
             .child(self.theme_previews(cfg, cx))
-            .child(choice_row(
+            .child(choice_row_disabled(
                 "look-dark",
                 IconName::Moon,
                 "深色样式",
@@ -502,6 +503,7 @@ impl SettingsPage {
                     ("look-dark-gray", "深灰", dark == DarkStyle::Gray),
                     ("look-dark-black", "近黑", dark == DarkStyle::Black),
                 ],
+                !dark_active,
                 cx,
                 |page, i, w, cx| {
                     page.update_look("深色样式已切换", w, cx, |cfg| {

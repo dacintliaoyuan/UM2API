@@ -1,9 +1,8 @@
-//! A compact page title row with an optional concise subtitle and aligned
-//! right-side actions.
+//! A compact page title row with aligned right-side actions.
 
 use gpui_kit::base::StyledExt as _;
+use gpui_kit::component::h_flex;
 use gpui_kit::component::ActiveTheme as _;
-use gpui_kit::component::{h_flex, v_flex};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
@@ -14,7 +13,6 @@ use gpui_kit::{
 pub struct PageHeader {
     id: SharedString,
     title: SharedString,
-    description: Option<SharedString>,
     actions: Option<AnyElement>,
 }
 
@@ -23,14 +21,8 @@ impl PageHeader {
         Self {
             id: id.into(),
             title: title.into(),
-            description: None,
             actions: None,
         }
-    }
-
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
-        self
     }
 
     pub fn actions(mut self, actions: impl IntoElement) -> Self {
@@ -53,29 +45,13 @@ impl RenderOnce for PageHeader {
             .gap_3()
             .flex_wrap()
             .child(
-                v_flex()
+                div()
                     .min_w_0()
-                    .gap(px_gap())
-                    .child(
-                        div()
-                            .text_xl()
-                            .font_semibold()
-                            .text_color(cx.theme().foreground)
-                            .child(title),
-                    )
-                    .when_some(self.description, |this, description| {
-                        this.child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child(description),
-                        )
-                    }),
+                    .text_xl()
+                    .font_semibold()
+                    .text_color(cx.theme().foreground)
+                    .child(title),
             )
             .when_some(self.actions, |this, actions| this.child(actions))
     }
-}
-
-fn px_gap() -> gpui_kit::Pixels {
-    gpui_kit::px(2.)
 }

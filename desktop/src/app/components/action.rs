@@ -372,6 +372,21 @@ fn desktop_source_has_toolbar_and_default_component_icons() {
     }
 }
 
+/// Shared retry action button with consistent compact secondary styling and
+/// accessible name across pages (#230).
+pub(crate) fn retry_button(
+    id: impl Into<gpui_kit::ElementId>,
+    accessible_name: impl Into<SharedString>,
+    handler: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+) -> impl IntoElement {
+    Button::new(id)
+        .compact()
+        .label("重试")
+        .accessibility_label(accessible_name)
+        .on_click(handler)
+        .secondary()
+}
+
 /// Keep the keyboard path and clear operation identical in every search field.
 pub(crate) fn search_input(
     id: &'static str,

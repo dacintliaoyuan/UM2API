@@ -44,7 +44,7 @@ impl OverviewPage {
                         Button::new("overview-maintenance-toggle-button")
                             .ghost()
                             .w_full()
-                            .label("维护")
+                            .label("网关维护")
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);
                                 maintenance
@@ -99,11 +99,11 @@ impl OverviewPage {
                     div()
                         .id("overview-maintenance")
                         .test_support()
-                        .aria_label("维护")
+                        .aria_label("网关维护")
                         .child(
                             Button::new("overview-maintenance-toggle-button")
                                 .compact()
-                                .label("维护")
+                                .label("网关维护")
                                 .on_click(cx.listener(|page, _, window, cx| {
                                     page.toggle_maintenance(window, cx)
                                 }))

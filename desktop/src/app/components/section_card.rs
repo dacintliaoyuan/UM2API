@@ -6,14 +6,13 @@ use gpui_kit::component::{h_flex, v_flex, ActiveTheme as _};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
-    div, px, AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
+    div, AnyElement, App, IntoElement, ParentElement, RenderOnce, SharedString, Styled, Window,
 };
 
 #[derive(IntoElement)]
 pub struct SectionCard {
     id: SharedString,
     title: SharedString,
-    description: Option<SharedString>,
     header_right: Option<AnyElement>,
     children: Vec<gpui_kit::AnyElement>,
 }
@@ -23,15 +22,9 @@ impl SectionCard {
         Self {
             id: id.into(),
             title: title.into(),
-            description: None,
             header_right: None,
             children: Vec::new(),
         }
-    }
-
-    pub fn description(mut self, description: impl Into<SharedString>) -> Self {
-        self.description = Some(description.into());
-        self
     }
 
     pub fn header_right(mut self, actions: impl IntoElement) -> Self {
@@ -68,24 +61,12 @@ impl RenderOnce for SectionCard {
                     .gap_2()
                     .flex_wrap()
                     .child(
-                        v_flex()
+                        div()
                             .min_w_0()
-                            .gap(px(2.))
-                            .child(
-                                div()
-                                    .text_sm()
-                                    .font_semibold()
-                                    .text_color(cx.theme().foreground)
-                                    .child(title),
-                            )
-                            .when_some(self.description, |this, description| {
-                                this.child(
-                                    div()
-                                        .text_xs()
-                                        .text_color(cx.theme().muted_foreground)
-                                        .child(description),
-                                )
-                            }),
+                            .text_sm()
+                            .font_semibold()
+                            .text_color(cx.theme().foreground)
+                            .child(title),
                     )
                     .when_some(self.header_right, |this, right| this.child(right)),
             )
