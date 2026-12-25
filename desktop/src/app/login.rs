@@ -835,9 +835,22 @@ impl ConsoleApp {
         cx.notify();
     }
 
+    fn activate_sidebar_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.account_state {
+            None => {}
+            Some(AuthState::Valid) => {
+                self.account_menu = !self.account_menu;
+                self.account_focus.focus(w, cx);
+                cx.notify();
+            }
+            Some(_) => self.open_login(false, w, cx),
+        }
+    }
+
     pub(super) fn account_entry(
         &self,
         collapsed: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (name, status) = match self.account_state {
@@ -857,6 +870,8 @@ impl ConsoleApp {
         } else {
             px(44.)
         };
+        let keyboard_focused = !self.account_menu
+            && super::components::is_keyboard_focused(&self.account_focus, window);
         let row = h_flex()
             .id("sidebar-account")
             .test_support()
@@ -871,35 +886,14 @@ impl ConsoleApp {
             .h(height)
             .flex_shrink_0()
             .rounded_md()
+            .when(keyboard_focused, |row| row.bg(cx.theme().secondary_hover))
             .when(self.account_state.is_some(), |row| {
                 row.cursor_pointer()
                     .hover(|s| s.bg(cx.theme().secondary_hover))
             })
             .when(collapsed, |s| s.justify_center())
             .tooltip(move |w, c| Tooltip::new(label.clone()).build(w, c))
-            .on_click(cx.listener(|this, _, w, cx| match this.account_state {
-                None => {}
-                Some(AuthState::Valid) => {
-                    this.account_menu = !this.account_menu;
-                    this.account_focus.focus(w, cx);
-                    cx.notify();
-                }
-                Some(_) => this.open_login(false, w, cx),
-            }))
-            .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, w, cx| {
-                if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                    cx.stop_propagation();
-                    match this.account_state {
-                        None => {}
-                        Some(AuthState::Valid) => {
-                            this.account_menu = !this.account_menu;
-                            this.account_focus.focus(w, cx);
-                            cx.notify();
-                        }
-                        Some(_) => this.open_login(false, w, cx),
-                    }
-                }
-            }));
+            .on_click(cx.listener(|this, _, w, cx| this.activate_sidebar_account(w, cx)));
         let muted = cx.theme().muted_foreground;
         super::components::inline_action("sidebar-account", IconName::User, move |glyph| {
             row.child(glyph.size(px(18.)).flex_shrink_0())

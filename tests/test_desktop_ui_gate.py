@@ -256,15 +256,41 @@ fn ok() {
 """
         self.assertEqual([], GATE.check_clickable_accessibility(Path("src/app/pages/settings.rs"), native_button))
 
-        # 非交互关闭遮罩与鼠标侧键后退监听显式豁免
+        # 非交互关闭遮罩、滚轮捕获 canvas 与鼠标侧键后退监听显式豁免
         exempt = """
 fn overlays() {
     let a = div().id("account-dismiss").occlude().on_click(move |_, _, _| {});
     let b = div().id(format!("{}-overlay", self.id)).when(true, |s| s.occlude().on_click(move |_, _, _| {}));
     let c = v_flex().id("console-root").on_mouse_down(MouseButton::Navigate(Back), move |_, _, _| {});
+    let d = canvas(|bounds, _, _| bounds, |_, _, _, _| {}).on_mouse_down(MouseButton::Left, |_, _, _| {});
 }
 """
         self.assertEqual([], GATE.check_clickable_accessibility(Path("src/app/mod.rs"), exempt))
+
+        # 注释中的逗号/分号不得截断链式分析导致漏检
+        comment_bypass = """
+fn sneaky() {
+    div()
+        .id("sneaky-btn")
+        // click to open, not toggle; keep going
+        .on_click(move |_, _, _| {})
+}
+"""
+        findings = GATE.check_clickable_accessibility(Path("src/app/pages/overview.rs"), comment_bypass)
+        self.assertEqual(1, len(findings))
+        self.assertIn("sneaky-btn", findings[0])
+
+        # 多语句局部变量赋值绑定 on_click 也不得绕过
+        multi_stmt = """
+fn split_binding() {
+    let mut card = div().id("split-btn");
+    card = card.on_click(move |_, _, _| {});
+    card
+}
+"""
+        findings = GATE.check_clickable_accessibility(Path("src/app/pages/overview.rs"), multi_stmt)
+        self.assertEqual(1, len(findings))
+        self.assertIn("split-btn", findings[0])
 
     def test_deprecated_metric_terms_and_units_are_blocked(self):
         bad_term = 'header("rate", "整次速度", Column::Rate)'
@@ -273,12 +299,12 @@ fn overlays() {
         self.assertIn("整次速度", problems[0])
 
         bad_unit = 'format!("{:.1} Token/s", v)'
-        problems = GATE.check_metric_terminology(Path("src/app/components/model_table.rs"), bad_unit)
+        problems = GATE.check_metric_terminology(Path("src/usage.rs"), bad_unit)
         self.assertEqual(1, len(problems))
         self.assertIn("Token/s", problems[0])
 
         good = 'format!("输出速度（整次平均） {:.1} Token/秒", v)'
-        self.assertEqual([], GATE.check_metric_terminology(Path("src/app/components/model_table.rs"), good))
+        self.assertEqual([], GATE.check_metric_terminology(Path("src/usage.rs"), good))
 
 
 if __name__ == "__main__":

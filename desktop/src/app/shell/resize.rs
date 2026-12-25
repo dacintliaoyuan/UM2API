@@ -23,12 +23,16 @@ pub(crate) fn grip(
         .use_keyed_state("sidebar-resize-focus", cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone();
+    let keyboard_focused = crate::app::components::is_keyboard_focused(&focus, window);
+    let highlight = dragging || keyboard_focused;
+    let focus_bg = cx.theme().secondary_hover;
     div()
         .id("sidebar-resize")
         .test_support()
         .role(gpui_kit::Role::Splitter)
         .aria_label("调整侧栏宽度（左右方向键微调，双击或回车恢复默认）")
         .track_focus(&focus.tab_index(0).tab_stop(true))
+        .when(keyboard_focused, |d| d.bg(focus_bg))
         .group("sidebar-grip")
         .absolute()
         .top_0()
@@ -45,13 +49,16 @@ pub(crate) fn grip(
                 .w(px(2.))
                 .h(px(32.))
                 .rounded_full()
-                .when(dragging, |bar| bar.bg(active))
-                .when(!dragging, |bar| {
+                .when(highlight, |bar| bar.bg(active))
+                .when(!highlight, |bar| {
                     bar.group_hover("sidebar-grip", |h| h.bg(ink))
                 }),
         )
         .on_key_down(
             cx.listener(move |app, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if crate::app::components::has_shortcut_modifier(event) {
+                    return;
+                }
                 const STEP: f32 = 12.;
                 match event.keystroke.key.as_str() {
                     "left" => {

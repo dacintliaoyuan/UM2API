@@ -27,7 +27,7 @@
 
 - 图标用 `gpui_kit::component::IconName`（Lucide，ISC；资产随 gpui-kit 提供）；不手绘 `Path`，不用 Unicode 字符或 emoji 代替图标。
 - 侧栏导航展开态为图标 + 文字；仅图标态提供 tooltip；图标动作按钮带可访问名称。
-- 可交互点击元素必须具备无障碍角色（`.role(...)`）或焦点句柄（`.track_focus(...)`）；仅非交互关闭遮罩（带 `.occlude()` 的 `dismiss`/`-overlay` 遮罩）、滚轮捕获 `canvas`、窗口侧键后退监听与由外层原生组件托管无障碍身份的内部微动效包装豁免。
+- 可交互点击元素必须具备无障碍角色（`.role(...)`）或焦点句柄（`.track_focus(...)`）；仅非交互关闭遮罩（带 `.occlude()` 的 `dismiss`/`-overlay` 遮罩）、滚轮捕获 `canvas` 与窗口侧键后退监听豁免。
 - 键盘焦点用背景或主题 ring/`edge-strong` 表达；不用蓝色描边，不用 2px 焦点边框。
 - 数字、地址、请求 ID 与日志用主题等宽字体（`theme.mono_font_family`）；标题与说明用系统 UI 字体。
 - 每个页面根元素有稳定 id 与 `test_support()`；窗口测试按 id 查找并断言可见性与状态。

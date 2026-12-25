@@ -164,7 +164,9 @@ impl TableDelegate for RequestsTableDelegate {
             2 => Column::new("result", "结果").width(px(92.)),
             3 => Column::new("first_token", "首字耗时").width(px(112.)),
             4 => Column::new("duration", "耗时").width(px(100.)).text_right(),
-            5 => Column::new("rate", "速度").width(px(86.)).text_right(),
+            5 => Column::new("rate", "输出速度（整次平均）")
+                .width(px(148.))
+                .text_right(),
             6 => Column::new("tokens", "Token").width(px(106.)).text_right(),
             _ => Column::new("request_id", "请求 ID").width(px(300.)),
         };
@@ -185,12 +187,14 @@ impl TableDelegate for RequestsTableDelegate {
             })
             .read(cx)
             .clone();
+        let keyboard_focused = crate::app::components::is_keyboard_focused(&focus, window);
         div()
             .id(format!("requests-sort-{col_ix}"))
             .test_support()
             .role(gpui_kit::Role::Button)
             .aria_label(column.name.clone())
             .track_focus(&focus.tab_index(0).tab_stop(true))
+            .when(keyboard_focused, |d| d.bg(cx.theme().secondary_hover))
             .cursor_pointer()
             .on_click(cx.listener(move |table, _, _, cx| {
                 let d = table.delegate_mut();
@@ -199,18 +203,6 @@ impl TableDelegate for RequestsTableDelegate {
                 table.clear_selection(cx);
                 cx.notify();
             }))
-            .on_key_down(
-                cx.listener(move |table, event: &gpui_kit::KeyDownEvent, _, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        let d = table.delegate_mut();
-                        d.order = Some((col_ix, d.order == Some((col_ix, false))));
-                        d.sort();
-                        table.clear_selection(cx);
-                        cx.notify();
-                    }
-                }),
-            )
             .w_full()
             .h_full()
             .flex()
@@ -1392,9 +1384,14 @@ impl RequestsPage {
         } else if narrow {
             for (index, speed) in speeds.into_iter().enumerate() {
                 let totals = format!("请求 {} · 输出 {} Token", speed.requests, speed.output);
+                let speed_text = if matches!(speed.speed.as_str(), "暂无" | "—" | "-") {
+                    speed.speed.clone()
+                } else {
+                    format!("{} Token/秒", speed.speed)
+                };
                 let rate = format!(
-                    "输出速度（整次平均） {} Token/秒 · 首字耗时 {}",
-                    speed.speed, speed.first_token
+                    "输出速度（整次平均） {speed_text} · 首字耗时 {}",
+                    speed.first_token
                 );
                 section = section.child(
                     v_flex()
@@ -1516,17 +1513,21 @@ impl RequestsPage {
             })
             .secondary();
         let scope_summary = {
-            let result_label = match self.filters.result {
-                1 => "成功",
-                2 => "失败",
-                _ => "全部",
-            };
-            format!(
-                "{} · {} · {}",
-                self.filters.range.label(),
-                self.filters.source.label(),
-                result_label
-            )
+            let result_label = RequestResult::from_index(self.filters.result).label();
+            let mut parts = vec![
+                self.filters.range.label().to_string(),
+                self.filters.source.label().to_string(),
+                result_label.to_string(),
+            ];
+            let model = self.filters.model.trim();
+            if !model.is_empty() {
+                parts.push(format!("模型 {model}"));
+            }
+            let keyword = self.filters.keyword.trim();
+            if !keyword.is_empty() {
+                parts.push(format!("关键词「{keyword}」"));
+            }
+            parts.join(" · ")
         };
         let table_header_right = h_flex()
             .gap_3()

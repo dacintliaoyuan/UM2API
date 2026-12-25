@@ -228,19 +228,24 @@ fn window_buttons(
             } else {
                 t.foreground
             };
+            let focus_key = match area {
+                WindowControlArea::Min => "window-btn-focus-min",
+                WindowControlArea::Max => "window-btn-focus-max",
+                WindowControlArea::Close => "window-btn-focus-close",
+                _ => "window-btn-focus-other",
+            };
             let focus = window
-                .use_keyed_state(format!("window-btn-focus-{id}"), cx, |_, cx| {
-                    cx.focus_handle()
-                })
+                .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
                 .read(cx)
                 .clone();
-            let on_close_key = on_close.clone();
+            let keyboard_focused = super::components::is_keyboard_focused(&focus, window);
             let button = h_flex()
                 .id(id)
                 .test_support()
                 .role(gpui_kit::Role::Button)
                 .aria_label(label)
                 .track_focus(&focus.tab_index(0).tab_stop(true))
+                .when(keyboard_focused, |s| s.bg(bg).text_color(fg))
                 .h_full()
                 .w(px(34.))
                 .justify_center()
@@ -260,16 +265,17 @@ fn window_buttons(
                             on_close(window, cx);
                         })
                 })
-                .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
-                    if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                        cx.stop_propagation();
-                        match area {
-                            WindowControlArea::Min => window.minimize_window(),
-                            WindowControlArea::Max => window.zoom_window(),
-                            WindowControlArea::Close => on_close_key(window, cx),
-                            _ => {}
+                .when(!close, |button| {
+                    button.on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if super::components::is_activate_key(event) {
+                            cx.stop_propagation();
+                            match area {
+                                WindowControlArea::Min => window.minimize_window(),
+                                WindowControlArea::Max => window.zoom_window(),
+                                _ => {}
+                            }
                         }
-                    }
+                    })
                 })
                 .hover(move |s| s.bg(bg).text_color(fg))
                 .tooltip(move |w, cx| Tooltip::new(label).build(w, cx));
@@ -375,7 +381,6 @@ fn nav_item(
     cx: &mut App,
 ) -> impl IntoElement {
     let handler = on_select.clone();
-    let key_handler = on_select.clone();
     let label = page.label();
     let acrylic = theme::is_acrylic(cx);
     let selected_bg = if acrylic {
@@ -399,6 +404,7 @@ fn nav_item(
         })
         .read(cx)
         .clone();
+    let keyboard_focused = super::components::is_keyboard_focused(&focus, window);
 
     let row = h_flex()
         .id(format!("nav-{}", page.key()))
@@ -421,20 +427,13 @@ fn nav_item(
         } else {
             gpui_kit::transparent_black()
         })
+        .when(keyboard_focused, |style| style.bg(hover_bg).text_color(ink))
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg).text_color(ink))
         .active(move |style| style.bg(pressed))
         .on_click(move |_, window, cx| {
             if let Some(handler) = handler.as_ref() {
                 handler(page, window, cx);
-            }
-        })
-        .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
-            if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-                cx.stop_propagation();
-                if let Some(handler) = key_handler.as_ref() {
-                    handler(page, window, cx);
-                }
             }
         })
         .when(collapsed, |this| {

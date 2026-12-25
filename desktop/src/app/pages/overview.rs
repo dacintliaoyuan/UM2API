@@ -2555,11 +2555,13 @@ impl OverviewPage {
                                             .child(summary),
                                     )
                                 })
-                                .child(self.scope_panel(narrow, cx)),
+                                .when(!loading, |this| this.child(self.scope_panel(narrow, cx))),
                         )
                         .children({
-                            let issues_non_empty =
-                                !loading && issues.as_ref().is_some_and(|i| !i.rows.is_empty());
+                            let issues_non_empty = !loading
+                                && issues.as_ref().is_some_and(|i| {
+                                    i.total > 0 || i.rows.iter().any(|r| r.tone != Tone::Neutral)
+                                });
                             let usage_card = SectionCard::new("overview-usage-card", "用量趋势")
                                 .header_right(chart_controls)
                                 .child(self.usage_filters(cx))

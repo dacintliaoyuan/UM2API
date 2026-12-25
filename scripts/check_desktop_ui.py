@@ -22,9 +22,8 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 DESKTOP = ROOT / "desktop"
-APP = DESKTOP / "src" / "app"
-# Strict mode enabled after #217 completed fixing all reported clickable elements.
-CLICKABLE_A11Y_STRICT = True
+SRC = DESKTOP / "src"
+APP = SRC / "app"
 
 
 def read(path: Path) -> str:
@@ -359,13 +358,81 @@ def check_design_sync(design_md: str, sources: dict[Path, str]) -> list[str]:
 
 _CLICKABLE_HOST_RE = re.compile(r"\b(?:div|h_flex|v_flex)\s*\(\s*\)|\brow_shell\s*\(")
 _CHILD_CALL_RE = re.compile(r"\.(?:child|children)\s*\(")
-_A11Y_INTERNAL_WRAPPER_FILES = {
-    Path("src/app/components/action/motion.rs"),
-    Path("src/app/components/switch.rs"),
-}
+_LET_BINDING_RE = re.compile(r"\blet\s+(?:mut\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*=\s*$")
 
 
-def _extract_chain_expr(source: str, start: int) -> str:
+def _strip_rust_comments(source: str) -> str:
+    """Replace Rust line/block comments with spaces while preserving newlines
+    (and thus line numbers) and leaving string literals intact."""
+    out: list[str] = []
+    i = 0
+    n = len(source)
+    while i < n:
+        ch = source[i]
+        # Raw string literal: r"...", r#"..."#, br#"..."#
+        if ch in ("r", "b"):
+            k = i + 1 if ch == "r" else (i + 2 if i + 1 < n and source[i + 1] == "r" else -1)
+            if k != -1 and (i == 0 or not (source[i - 1].isalnum() or source[i - 1] == "_")):
+                hashes = 0
+                while k + hashes < n and source[k + hashes] == "#":
+                    hashes += 1
+                if k + hashes < n and source[k + hashes] == '"':
+                    closing = '"' + ("#" * hashes)
+                    end = source.find(closing, k + hashes + 1)
+                    if end == -1:
+                        out.append(source[i:])
+                        break
+                    end += len(closing)
+                    out.append(source[i:end])
+                    i = end
+                    continue
+        if ch == '"':
+            j = i + 1
+            esc = False
+            while j < n:
+                c = source[j]
+                if esc:
+                    esc = False
+                elif c == "\\":
+                    esc = True
+                elif c == '"':
+                    j += 1
+                    break
+                j += 1
+            out.append(source[i:j])
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "/":
+            j = i + 2
+            while j < n and source[j] != "\n":
+                j += 1
+            out.append(" " * (j - i))
+            i = j
+            continue
+        if ch == "/" and i + 1 < n and source[i + 1] == "*":
+            depth = 1
+            j = i + 2
+            while j < n and depth > 0:
+                if source[j] == "/" and j + 1 < n and source[j + 1] == "*":
+                    depth += 1
+                    out.append("  ")
+                    j += 2
+                elif source[j] == "*" and j + 1 < n and source[j + 1] == "/":
+                    depth -= 1
+                    out.append("  ")
+                    j += 2
+                else:
+                    out.append("\n" if source[j] == "\n" else " ")
+                    j += 1
+            out.insert(len(out) - (j - i - 2), "  ")
+            i = j
+            continue
+        out.append(ch)
+        i += 1
+    return "".join(out)
+
+
+def _extract_chain_expr(source: str, start: int) -> tuple[str, int]:
     depth_p = depth_b = depth_k = 0
     in_str = False
     esc = False
@@ -404,7 +471,46 @@ def _extract_chain_expr(source: str, start: int) -> str:
         elif depth_p == 0 and depth_b == 0 and depth_k == 0 and ch in ";,":
             break
         i += 1
-    return source[start:i]
+    return source[start:i], i
+
+
+def _extract_var_followups(source: str, var_name: str, after_semi: int) -> str:
+    """Collect subsequent `<var> = <var>....;` or `<var>....;` chains in the same
+    enclosing brace scope so multi-statement host construction cannot bypass a11y checks."""
+    # Find the end of the current brace scope.
+    depth = 0
+    in_str = False
+    esc = False
+    end = after_semi
+    while end < len(source):
+        ch = source[end]
+        if in_str:
+            if esc:
+                esc = False
+            elif ch == "\\":
+                esc = True
+            elif ch == '"':
+                in_str = False
+        elif ch == '"':
+            in_str = True
+        elif ch == "{":
+            depth += 1
+        elif ch == "}":
+            if depth == 0:
+                break
+            depth -= 1
+        end += 1
+    tail = source[after_semi:end]
+    # Stop if the variable name is shadowed by a new `let [mut] <var>` binding.
+    shadow = re.search(rf"\blet\s+(?:mut\s+)?{re.escape(var_name)}\b", tail)
+    if shadow is not None:
+        tail = tail[: shadow.start()]
+    parts: list[str] = []
+    pat = re.compile(rf"\b{re.escape(var_name)}\s*\.")
+    for m in pat.finditer(tail):
+        expr, _ = _extract_chain_expr(tail, m.start())
+        parts.append(expr)
+    return "\n".join(parts)
 
 
 def _strip_child_subtrees(chain: str) -> str:
@@ -455,13 +561,12 @@ def check_clickable_accessibility(relative: Path, source: str) -> list[str]:
 
     Explicit exemptions:
     - non-interactive dismiss/overlay scrims (`.occlude()` + id containing `dismiss` or `-overlay`);
-    - window-level navigation back button listeners (`MouseButton::Navigate(` without `.on_click(`);
-    - internal animation/switch wrappers whose outer widget owns a11y identity.
+    - wheel-capture `canvas(...)` elements (not matched as clickable hosts);
+    - window-level navigation back button listeners (`MouseButton::Navigate(` without `.on_click(`).
     """
-    if relative in _A11Y_INTERNAL_WRAPPER_FILES:
-        return []
     test_pos = source.find("#[cfg(test)]")
-    prod = source[:test_pos] if test_pos != -1 else source
+    raw_prod = source[:test_pos] if test_pos != -1 else source
+    prod = _strip_rust_comments(raw_prod)
 
     row_shell_has_identity = False
     rs_match = re.search(r"fn\s+row_shell\b", prod)
@@ -471,7 +576,15 @@ def check_clickable_accessibility(relative: Path, source: str) -> list[str]:
 
     findings: list[str] = []
     for match in _CLICKABLE_HOST_RE.finditer(prod):
-        chain = _extract_chain_expr(prod, match.start())
+        chain, chain_end = _extract_chain_expr(prod, match.start())
+        # If bound to a local variable (`let [mut] el = div()...;`), also inspect
+        # subsequent chains on `el` in the same scope.
+        line_start = prod.rfind("\n", 0, match.start()) + 1
+        let_match = _LET_BINDING_RE.search(prod[line_start : match.start()])
+        if let_match is not None and chain_end < len(prod) and prod[chain_end] == ";":
+            followups = _extract_var_followups(prod, let_match.group(1), chain_end + 1)
+            if followups:
+                chain = chain + "\n" + followups
         surface = _strip_child_subtrees(chain)
         has_click = ".on_click(" in surface
         has_mouse_down = ".on_mouse_down(" in surface
@@ -532,12 +645,20 @@ def main() -> int:
     if not re.search(r"^\s*gpui-kit\s*=", cargo, re.MULTILINE):
         problems.append("desktop/Cargo.toml: 缺少 gpui-kit 依赖")
 
-    sources = {
+    all_src = {
         path.relative_to(DESKTOP): read(path)
-        for path in sorted(APP.rglob("*.rs"))
+        for path in sorted(SRC.rglob("*.rs"))
+    }
+    sources = {
+        relative: source
+        for relative, source in all_src.items()
+        if relative.parts[:2] == ("src", "app")
     }
     if not sources:
         problems.append("desktop/src/app: 没有 GPUI 源文件")
+
+    for relative, source in all_src.items():
+        problems.extend(check_metric_terminology(relative, source))
 
     for relative, source in sources.items():
         if re.search(r"\bslint\b|i_slint", source):
@@ -547,7 +668,6 @@ def main() -> int:
         if re.search(r"\bblue\b|#0078d4|0x0078d4|rgb\(0,\s*120,\s*212\)", source):
             problems.append(f"{relative}: 键盘焦点不要用蓝色描边")
         problems.extend(check_hardcoded_colors(relative, source))
-        problems.extend(check_metric_terminology(relative, source))
 
     shell = sources.get(Path("src/app/shell.rs"), "")
     if "IconName::" not in shell:
@@ -628,19 +748,8 @@ def main() -> int:
     else:
         problems.extend(check_design_sync(read(design_path), sources))
 
-    a11y_findings: list[str] = []
     for relative, source in sources.items():
-        a11y_findings.extend(check_clickable_accessibility(relative, source))
-    if a11y_findings:
-        if CLICKABLE_A11Y_STRICT:
-            problems.extend(a11y_findings)
-        else:
-            print(
-                f"desktop UI clickable a11y report ({len(a11y_findings)} findings, report-only until #217):",
-                file=sys.stderr,
-            )
-            for item in a11y_findings:
-                print(f"  {item}", file=sys.stderr)
+        problems.extend(check_clickable_accessibility(relative, source))
 
     if problems:
         print("desktop UI rules violated:", file=sys.stderr)

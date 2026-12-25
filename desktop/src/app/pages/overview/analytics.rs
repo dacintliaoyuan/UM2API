@@ -187,8 +187,13 @@ impl OverviewPage {
             format!("结果未知 {} 条 · ", summary.unknown_count)
         };
         let performance = format!(
-            "{unknown}首字耗时 {} · 输出速度（整次平均） {} Token/秒 · 缓存读取 {} · 命中率 {}",
-            summary.first_token, summary.speed, summary.cached, summary.cache_hit_rate
+            "{unknown}首字耗时 {} · 输出速度（整次平均） {speed_display} · 缓存读取 {} · 命中率 {}",
+            summary.first_token, summary.cached, summary.cache_hit_rate
+        );
+        let scope_caption = format!(
+            "所选范围 · {} · {}",
+            self.range.label(),
+            self.source.label()
         );
         v_flex()
             .id("usage-panel")
@@ -199,6 +204,17 @@ impl OverviewPage {
             .pt(px(6.))
             .border_t_1()
             .border_color(cx.theme().border)
+            .child(
+                div()
+                    .id("usage-scope-header")
+                    .test_support()
+                    .aria_label(scope_caption.clone())
+                    .px(px(8.))
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope_caption),
+            )
             .child(row)
             .child(
                 div()

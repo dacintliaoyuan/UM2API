@@ -2999,8 +2999,6 @@ fn active_filters_survive_collapsing_and_can_be_removed_one_at_a_time(cx: &mut T
     );
     let (mut window, page, _) = open_page(cx, services(&dir), data);
     refresh(&mut window, &page);
-    // 按模型表默认收起，需点击展开后再核对窄窗行布局（#222）。
-    click(&mut window, "requests-model-speeds-toggle");
     render(&mut window);
     window.update(|w, _| {
         assert!(w.try_find("requests-result-failed").is_none());
@@ -3135,4 +3133,83 @@ fn requests_first_screen_shows_rows_and_persists_chart_and_model_table_independe
     let saved = svc.config_snapshot().settings;
     assert_eq!(saved.request_chart_collapsed, Some(true));
     assert_eq!(saved.request_model_speeds_collapsed, Some(false));
+
+    // 验证全部 8 种结果筛选、模型与关键词都会准确反映在卡头筛选范围摘要中（#222）。
+    click(&mut window, "requests-result-menu");
+    click(&mut window, "requests-result-retried");
+    render(&mut window);
+    click(&mut window, "requests-filter");
+    click(&mut window, "requests-model-menu");
+    click(&mut window, "requests-model-0");
+    render(&mut window);
+    click(&mut window, "requests-search");
+    window.update(|w, cx| w.input("model", cx));
+    render(&mut window);
+    window.update(|w, _| {
+        let scope = w
+            .find("requests-table-scope")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            scope.contains("有重试")
+                && scope.contains("模型 model-a")
+                && scope.contains("关键词「model」"),
+            "卡头范围摘要应准确反映结果、模型与关键词筛选：{scope}"
+        );
+    });
+
+    // 清空筛选后，验证请求表头列 5 术语统一与 Tab + Enter/Space 键盘排序可达（#223 / #217）。
+    click(&mut window, "requests-clear-filters");
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(1060.), px(900.)));
+    render(&mut window);
+    window.update(|w, cx| {
+        assert_eq!(
+            w.find("requests-sort-5").label(),
+            Some("输出速度（整次平均）")
+        );
+        let mut reached_sort = false;
+        for _ in 0..80 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            if w.find("requests-sort-1").focused() == Some(true) {
+                reached_sort = true;
+                break;
+            }
+        }
+        assert!(reached_sort, "Tab 应能聚焦到请求表头排序列 requests-sort-1");
+        w.press("enter", cx);
+        w.render_frame(cx);
+    });
+    render(&mut window);
+    click(&mut window, "requests-row-0");
+    render(&mut window);
+    let first_after_enter =
+        window.update(|_, cx| page.read(cx).detail_request_id().map(str::to_string));
+    click(&mut window, "requests-drawer-close");
+    render(&mut window);
+
+    window.update(|w, cx| {
+        let mut reached_again = false;
+        for _ in 0..80 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            if w.find("requests-sort-1").focused() == Some(true) {
+                reached_again = true;
+                break;
+            }
+        }
+        assert!(reached_again, "关闭详情抽屉后 Tab 仍能聚焦到表头排序列");
+        w.press("space", cx);
+        w.render_frame(cx);
+    });
+    render(&mut window);
+    click(&mut window, "requests-row-0");
+    render(&mut window);
+    let first_after_space =
+        window.update(|_, cx| page.read(cx).detail_request_id().map(str::to_string));
+    assert_eq!(first_after_enter.as_deref(), Some(REQUEST_A));
+    assert_eq!(first_after_space.as_deref(), Some(REQUEST_B));
 }

@@ -181,6 +181,19 @@ impl RequestResult {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Success => "成功",
+            Self::Failed => "失败",
+            Self::Truncated => "截断",
+            Self::ClientDisconnected => "客户端断开",
+            Self::Cancelled => "已取消",
+            Self::Unknown => "未知",
+            Self::Retried => "有重试",
+        }
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "all" => Some(Self::All),

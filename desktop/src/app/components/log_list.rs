@@ -64,25 +64,33 @@ fn level_label(level: &str) -> &'static str {
     crate::log_history::level_label(level)
 }
 
-fn row_shell(
+fn row_shell<F>(
     id: SharedString,
     height: Option<f32>,
+    theme: &Theme,
     window: &mut Window,
     cx: &mut App,
-) -> Stateful<Div> {
+    on_activate: F,
+) -> Stateful<Div>
+where
+    F: Fn(&mut Window, &mut App) + 'static,
+{
     let focus = window
         .use_keyed_state(format!("{id}-focus"), cx, |_, cx| cx.focus_handle())
         .read(cx)
         .clone();
+    let keyboard_focused = super::is_keyboard_focused(&focus, window);
     let row = div()
         .id(id)
         .role(gpui_kit::Role::Button)
         .track_focus(&focus.tab_index(0).tab_stop(true))
+        .when(keyboard_focused, |d| d.bg(theme.secondary_hover))
         .flex()
         .flex_col()
         .w_full()
         .min_w_0()
-        .cursor_pointer();
+        .cursor_pointer()
+        .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx));
     match height {
         Some(height) => row.h(px(height)),
         None => row,
@@ -168,7 +176,7 @@ fn detail_body(
     div()
         .id(id)
         .test_support()
-        .aria_label("日志详情")
+        .aria_label(detail.clone())
         .h(px(layout.detail))
         .w_full()
         .min_w_0()
@@ -202,20 +210,14 @@ where
     let level = level_label(&line.entry.level);
     let label = SharedString::from(format!("{} {} {}", time.label, level, line.entry.text));
     let offset = line.id.offset;
-    let on_key = on_activate.clone();
     let mut row = row_shell(
         format!("logs-live-row-{offset}").into(),
         Some(layout.height(expanded)),
+        theme,
         window,
         cx,
+        on_activate,
     )
-    .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
-    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
-        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-            cx.stop_propagation();
-            on_key(window, cx);
-        }
-    })
     .child(summary_row(
         layout,
         time.label,
@@ -258,20 +260,14 @@ where
         "{} {} {} {}",
         time.label, row.level, row.source, row.text
     ));
-    let on_key = on_activate.clone();
     let mut shell = row_shell(
         format!("logs-history-row-{}", row.key).into(),
         None,
+        theme,
         window,
         cx,
+        on_activate,
     )
-    .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
-    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
-        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-            cx.stop_propagation();
-            on_key(window, cx);
-        }
-    })
     .child(summary_row(
         layout,
         time.label,
@@ -287,7 +283,7 @@ where
             div()
                 .id(format!("logs-history-detail-{}", row.key))
                 .test_support()
-                .aria_label("日志详情")
+                .aria_label(row.detail.clone())
                 .w_full()
                 .min_w_0()
                 .px_3()
@@ -324,20 +320,14 @@ where
         "第 {} 轮 {} {} {} {}",
         row.round, row.state, row.trigger, row.outcome, row.reason
     ));
-    let on_key = on_activate.clone();
     let mut shell = row_shell(
         format!("logs-rounds-row-{}", row.key).into(),
         None,
+        theme,
         window,
         cx,
+        on_activate,
     )
-    .on_click(move |_: &ClickEvent, window, cx| on_activate(window, cx))
-    .on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
-        if matches!(event.keystroke.key.as_str(), "enter" | "space") {
-            cx.stop_propagation();
-            on_key(window, cx);
-        }
-    })
     .child(
         div()
             .flex()

@@ -543,19 +543,17 @@ impl RenderOnce for UsageChart {
             let mut hit = div()
                 .id(hit_id)
                 .test_support()
-                .role(gpui_kit::Role::Button)
                 .aria_label(label.clone())
                 .absolute()
                 .top_0()
                 .bottom_0()
                 .left(relative(left))
                 .w(relative(right - left))
-                .when(observed, |d| d.cursor_pointer())
                 .on_hover(move |inside, window, cx| on_hover(&(index, *inside), window, cx))
-                .on_click(move |_, window, cx| {
-                    if observed {
-                        on_select(&index, window, cx)
-                    }
+                .when(observed, |d| {
+                    d.role(gpui_kit::Role::Button)
+                        .cursor_pointer()
+                        .on_click(move |_, window, cx| on_select(&index, window, cx))
                 });
             if self.mode == ChartMode::Bar {
                 let active = pinned || hovered == Some(index);

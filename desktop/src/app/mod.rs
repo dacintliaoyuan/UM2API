@@ -1185,7 +1185,7 @@ impl Render for ConsoleApp {
                                     .expanded_width(rail_width)
                                     .when(!forced, |sidebar| sidebar.on_toggle(on_toggle))
                                     .on_select(on_select)
-                                    .account(self.account_entry(collapsed, cx)),
+                                    .account(self.account_entry(collapsed, window, cx)),
                             )
                             .child(
                                 div()

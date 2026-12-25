@@ -128,37 +128,60 @@ fn format_protocol_label(protocol: &str) -> String {
     }
 }
 
-fn format_final_status(raw: &str) -> (bool, Option<String>) {
+enum FinalOutcome {
+    Succeeded(Option<String>),
+    Failed(Option<String>),
+    Cancelled,
+    ClientDisconnected,
+}
+
+fn format_final_status(raw: &str) -> FinalOutcome {
     let trimmed = raw.trim();
     let lower = trimmed.to_ascii_lowercase();
-    if matches!(lower.as_str(), "ok" | "200" | "http200") {
-        let code = if lower == "ok" {
-            None
-        } else {
-            Some("HTTP 200".to_string())
-        };
-        return (true, code);
+    if lower == "ok" {
+        return FinalOutcome::Succeeded(None);
     }
-    if let Some(code) = trimmed
-        .strip_prefix("HTTP")
-        .or_else(|| trimmed.strip_prefix("http"))
+    if let Some(code) = lower
+        .strip_prefix("http")
         .map(str::trim)
         .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))
     {
-        return (false, Some(format!("HTTP {code}")));
+        return if code == "200" {
+            FinalOutcome::Succeeded(Some("HTTP 200".to_string()))
+        } else {
+            FinalOutcome::Failed(Some(format!("HTTP {code}")))
+        };
     }
     if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
-        return (false, Some(format!("HTTP {trimmed}")));
+        return if trimmed == "200" {
+            FinalOutcome::Succeeded(Some("HTTP 200".to_string()))
+        } else {
+            FinalOutcome::Failed(Some(format!("HTTP {trimmed}")))
+        };
     }
-    let detail = match lower.as_str() {
-        "" | "?" | "failed" => None,
-        "timeout" => Some("超时".to_string()),
-        "connect_error" => Some("连接失败".to_string()),
-        "client_disconnect" => Some("客户端断开".to_string()),
-        "cancelled" | "canceled" => Some("已取消".to_string()),
-        _ => Some(trimmed.to_string()),
-    };
-    (false, detail)
+    match lower.as_str() {
+        "" | "?" | "failed" => FinalOutcome::Failed(None),
+        "timeout" | "idle_timeout" => FinalOutcome::Failed(Some("超时".to_string())),
+        "connect_error" => FinalOutcome::Failed(Some("连接失败".to_string())),
+        "stream_error" => FinalOutcome::Failed(Some("流式响应中断".to_string())),
+        "client_disconnect" | "client_disconnected" => FinalOutcome::ClientDisconnected,
+        "cancelled" | "canceled" => FinalOutcome::Cancelled,
+        _ => FinalOutcome::Failed(Some(trimmed.to_string())),
+    }
+}
+
+fn format_attempt_reason(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "upstream_unavailable" => "上游不可用".to_string(),
+        "timeout" | "idle_timeout" => "超时".to_string(),
+        "connect_error" => "连接失败".to_string(),
+        "stream_error" => "流式响应中断".to_string(),
+        "auth_rejected" | "unauthorized" => "鉴权被拒".to_string(),
+        "rate_limited" => "触发限流".to_string(),
+        "bad_status" | "http_5xx" => "上游异常响应".to_string(),
+        _ => trimmed.to_string(),
+    }
 }
 
 fn format_request_summary(
@@ -168,11 +191,11 @@ fn format_request_summary(
     tries: u64,
 ) -> String {
     let proto = format_protocol_label(protocol);
-    let (ok, status_detail) = format_final_status(final_status);
-    let headline = if ok {
-        format!("{proto}完成")
-    } else {
-        format!("{proto}失败")
+    let (headline, status_detail) = match format_final_status(final_status) {
+        FinalOutcome::Succeeded(detail) => (format!("{proto}完成"), detail),
+        FinalOutcome::Failed(detail) => (format!("{proto}失败"), detail),
+        FinalOutcome::Cancelled => (format!("{proto}已取消"), None),
+        FinalOutcome::ClientDisconnected => (format!("{proto}客户端断开"), None),
     };
     let mut parts = vec![headline];
     if let Some(detail) = status_detail {
@@ -266,7 +289,7 @@ pub(crate) fn format_json_event_summary(body: &Value) -> Option<String> {
                 .and_then(Value::as_str)
                 .filter(|r| !r.is_empty() && *r != "unknown")
             {
-                parts.push(reason.to_string());
+                parts.push(format_attempt_reason(reason));
             }
             Some(parts.join(" · "))
         }

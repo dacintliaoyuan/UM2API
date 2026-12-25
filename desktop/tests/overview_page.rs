@@ -4445,6 +4445,13 @@ fn overview_first_screen_merges_metrics_and_promotes_non_empty_recent_issues(
             usage_band.top() >= pulse.top() && usage_band.bottom() <= pulse.bottom(),
             "实时脉搏区与所选范围用量应合并在同一张紧凑卡片内：pulse={pulse:?} usage={usage_band:?}"
         );
+        assert!(
+            w.find("usage-scope-header")
+                .label()
+                .unwrap_or_default()
+                .contains("所选范围"),
+            "合并指标卡内必须视觉区分实时与所选范围口径"
+        );
         for id in [
             "overview-pulse-inflight",
             "overview-pulse-first-token",
@@ -4466,6 +4473,39 @@ fn overview_first_screen_merges_metrics_and_promotes_non_empty_recent_issues(
         assert!(
             issues.top() < px(663.),
             "1075x727 视口首屏应可见近期问题：issues={issues:?}"
+        );
+    });
+
+    // 近期问题为空时保持在用量趋势之后（#222）。
+    let empty_dir = TempDir::new("overview-first-screen-empty-issues");
+    write_ledger(
+        &empty_dir,
+        &[ledger_row(
+            &beijing(now),
+            "ok",
+            "today",
+            &format!("{:032x}", 9),
+        )],
+    );
+    let empty_services = services(&empty_dir, LoadOutcome::Missing);
+    ensure_control_token(&empty_services.paths.control_token).expect("control token");
+    let (mut empty_window, empty_page) = open_page(
+        cx,
+        empty_services,
+        sources(Ok(health(
+            json!({"state":"valid"}),
+            json!({"state":"idle"}),
+            json!({"rounds":0}),
+        ))),
+    );
+    read(cx, &empty_page);
+    render(&mut empty_window);
+    empty_window.update(|w, _| {
+        let issues = w.find("overview-issues-card").bounds();
+        let trend = w.find("overview-usage-card").bounds();
+        assert!(
+            issues.top() > trend.top(),
+            "无活跃问题时（含仅提示尚未读取模型目录）近期问题应保持在用量趋势之后：issues={issues:?} trend={trend:?}"
         );
     });
 }
