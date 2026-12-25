@@ -1823,29 +1823,30 @@ fn pulse_metric(
         .id(id)
         .test_support()
         .aria_label(value.clone())
-        .flex_1()
-        .min_w(px(140.))
-        .gap(px(4.))
+        .min_w_0()
+        .gap(px(2.))
         .rounded_md()
         .when(changed, |cell| cell.bg(highlight_color.opacity(0.09)))
         .px(px(8.))
-        .py(px(4.))
+        .py(px(2.))
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
+                .truncate()
                 .child(label),
         )
         .child(
             div()
                 .font_family(mono)
-                .text_size(px(if muted_val { 15. } else { 19. }))
+                .text_size(px(if muted_val { 14. } else { 18. }))
                 .font_semibold()
                 .text_color(if muted_val {
                     cx.theme().muted_foreground
                 } else {
                     cx.theme().foreground
                 })
+                .truncate()
                 .child(value),
         )
 }
@@ -2458,12 +2459,13 @@ impl OverviewPage {
                                     this.child(
                                         v_flex()
                                             .w_full()
-                                            .gap_2()
+                                            .gap(px(6.))
                                             .child(
-                                                h_flex()
+                                                div()
+                                                    .grid()
+                                                    .grid_cols(if narrow { 2 } else { 4 })
+                                                    .gap(px(if narrow { 6. } else { 8. }))
                                                     .w_full()
-                                                    .gap_2()
-                                                    .flex_wrap()
                                                     .child(pulse_metric(
                                                         window,
                                                         "overview-pulse-inflight",
@@ -2552,11 +2554,13 @@ impl OverviewPage {
                                             })
                                             .child(summary),
                                     )
-                                }),
+                                })
+                                .child(self.scope_panel(narrow, cx)),
                         )
-                        .child(self.scope_panel(narrow, cx))
-                        .child(
-                            SectionCard::new("overview-usage-card", "用量趋势")
+                        .children({
+                            let issues_non_empty =
+                                !loading && issues.as_ref().is_some_and(|i| !i.rows.is_empty());
+                            let usage_card = SectionCard::new("overview-usage-card", "用量趋势")
                                 .header_right(chart_controls)
                                 .child(self.usage_filters(cx))
                                 .when(loading, |this| {
@@ -2620,11 +2624,16 @@ impl OverviewPage {
                                                     .child(chart_readout),
                                             )
                                         });
-                                    this.child(v_flex().gap_2().min_w_0().w_full()
-                                        .child(chart)
-                                        .child(readings)
-                                        .children(self.pinned_models(&models,cx))
-                                        .child(self.model_legend(&models,cx)))
+                                    this.child(
+                                        v_flex()
+                                            .gap_2()
+                                            .min_w_0()
+                                            .w_full()
+                                            .child(chart)
+                                            .child(readings)
+                                            .children(self.pinned_models(&models, cx))
+                                            .child(self.model_legend(&models, cx)),
+                                    )
                                 })
                                 .when_some(usage_message, |this, message| {
                                     this.child(
@@ -2636,10 +2645,9 @@ impl OverviewPage {
                                             .text_color(cx.theme().warning)
                                             .child(message),
                                     )
-                                }),
-                        )
-                        .child(
-                            SectionCard::new("overview-issues-card", "近期问题")
+                                })
+                                .into_any_element();
+                            let issues_card = SectionCard::new("overview-issues-card", "近期问题")
                                 .when(loading, |this| {
                                     this.child(
                                         div()
@@ -2676,8 +2684,14 @@ impl OverviewPage {
                                             );
                                     }
                                     card
-                                }),
-                        )
+                                })
+                                .into_any_element();
+                            if issues_non_empty {
+                                vec![issues_card, usage_card]
+                            } else {
+                                vec![usage_card, issues_card]
+                            }
+                        })
                         .child({
                             let history_count =
                                 faults.as_ref().map_or(0, |f| f.history.len());

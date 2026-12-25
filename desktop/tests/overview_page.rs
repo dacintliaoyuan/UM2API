@@ -4400,3 +4400,72 @@ fn crowded_tooltip_scrolls_every_model_without_pinning_or_moving_the_plot(cx: &m
         assert_eq!(w.find("overview-chart").bounds(), plot);
     });
 }
+
+#[gpui_kit::test]
+fn overview_first_screen_merges_metrics_and_promotes_non_empty_recent_issues(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let dir = TempDir::new("overview-first-screen");
+    let svc = services(&dir, LoadOutcome::Missing);
+    let now = noon_ms();
+    write_ledger(
+        &dir,
+        &[
+            ledger_row(&beijing(now), "ok", "today", &format!("{:032x}", 1)),
+            ledger_row(
+                &beijing(now),
+                "upstream_unavailable",
+                "today",
+                &format!("{:032x}", 2),
+            ),
+        ],
+    );
+    let (mut window, page) = open_page(
+        cx,
+        svc,
+        sources(Ok(health(
+            json!({"state":"valid"}),
+            json!({"state":"idle"}),
+            json!({"rounds":1}),
+        ))),
+    );
+    let handle = window.update(|w, _| w.window_handle());
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(895.), px(663.)));
+    read(cx, &page);
+    render(&mut window);
+
+    window.update(|w, _| {
+        let pulse = w.find("overview-pulse-card").bounds();
+        let usage_band = w.find("usage-panel").bounds();
+        assert!(
+            usage_band.top() >= pulse.top() && usage_band.bottom() <= pulse.bottom(),
+            "实时脉搏区与所选范围用量应合并在同一张紧凑卡片内：pulse={pulse:?} usage={usage_band:?}"
+        );
+        for id in [
+            "overview-pulse-inflight",
+            "overview-pulse-first-token",
+            "overview-pulse-speed",
+            "overview-pulse-queue",
+            "usage-requests",
+            "usage-input",
+            "usage-output",
+            "usage-speed",
+        ] {
+            assert!(w.find(id).visible(), "{id} 读数不能丢失");
+        }
+        let issues = w.find("overview-issues-card").bounds();
+        let trend = w.find("overview-usage-card").bounds();
+        assert!(
+            issues.top() < trend.top(),
+            "近期问题非空时必须排在用量趋势之前：issues={issues:?} trend={trend:?}"
+        );
+        assert!(
+            issues.top() < px(663.),
+            "1075x727 视口首屏应可见近期问题：issues={issues:?}"
+        );
+    });
+}

@@ -42,6 +42,7 @@ const SETTINGS_FIELDS: &[&str] = &[
     "retention",
     "auto_recovery",
     "request_chart_collapsed",
+    "request_model_speeds_collapsed",
 ];
 
 /// One actual value difference shown before an import is applied.
@@ -325,6 +326,7 @@ fn exported_settings(config: &DesktopConfig) -> Value {
         "auto_recovery": !settings.disable_recovery,
         "retention": config::retention_values(&config.retention),
         "request_chart_collapsed": settings.request_chart_collapsed,
+        "request_model_speeds_collapsed": settings.request_model_speeds_collapsed,
     })
 }
 
@@ -450,6 +452,17 @@ fn parse_settings(
             Value::Null => None,
             Value::Bool(value) => Some(*value),
             _ => return Err("settings.request_chart_collapsed 必须是布尔值或 null".to_string()),
+        };
+    }
+    if let Some(value) = body.get("request_model_speeds_collapsed") {
+        settings.request_model_speeds_collapsed = match value {
+            Value::Null => None,
+            Value::Bool(value) => Some(*value),
+            _ => {
+                return Err(
+                    "settings.request_model_speeds_collapsed 必须是布尔值或 null".to_string(),
+                )
+            }
         };
     }
     Ok(candidate)
@@ -724,7 +737,20 @@ fn differences(current: &DesktopConfig, candidate: &DesktopConfig) -> Vec<Change
         format_chart(current.settings.request_chart_collapsed),
         format_chart(candidate.settings.request_chart_collapsed),
     );
+    push(
+        "按模型速度表",
+        format_model_speeds(current.settings.request_model_speeds_collapsed),
+        format_model_speeds(candidate.settings.request_model_speeds_collapsed),
+    );
     changes
+}
+
+fn format_model_speeds(value: Option<bool>) -> String {
+    match value {
+        None => "默认收起".to_string(),
+        Some(true) => "收起".to_string(),
+        Some(false) => "展开".to_string(),
+    }
 }
 
 fn format_bool(value: bool) -> String {

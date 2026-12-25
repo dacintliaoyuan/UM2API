@@ -67,6 +67,7 @@ fn non_default_settings() -> Settings {
         launch_at_login: true,
         export_dir: Some(PathBuf::from("D:/exports")),
         request_chart_collapsed: Some(true),
+        request_model_speeds_collapsed: Some(false),
     }
 }
 

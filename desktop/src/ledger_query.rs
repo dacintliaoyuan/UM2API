@@ -2651,6 +2651,13 @@ impl RequestSource {
         (Self::Test, "test", "测试用量"),
     ];
 
+    pub fn label(self) -> &'static str {
+        Self::CHOICES
+            .iter()
+            .find(|(choice, _, _)| *choice == self)
+            .map_or("全部用量", |(_, _, label)| *label)
+    }
+
     pub(crate) fn matches(self, event: &Event) -> bool {
         match self {
             Self::All => true,

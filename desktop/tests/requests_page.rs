@@ -304,7 +304,7 @@ fn open_table_page(
 fn request_table_hands_vertical_wheel_to_the_page_at_its_bottom_edge(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-bottom");
-    let (mut window, _page) = open_table_page(cx, &dir, 900., 60);
+    let (mut window, _page) = open_table_page(cx, &dir, 680., 60);
 
     let initial_top = table_top(&mut window);
     let center = table_body_center(&mut window);
@@ -352,7 +352,7 @@ fn request_table_hands_vertical_wheel_to_the_page_at_its_bottom_edge(cx: &mut Te
 fn request_table_hands_vertical_wheel_to_the_page_at_its_top_edge(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-top");
-    let (mut window, _page) = open_table_page(cx, &dir, 900., 60);
+    let (mut window, _page) = open_table_page(cx, &dir, 680., 60);
 
     let initial_top = table_top(&mut window);
     let center = table_body_center(&mut window);
@@ -413,7 +413,7 @@ fn request_table_keeps_a_large_wheel_step_inside_until_it_reaches_the_edge(
 ) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-large");
-    let (mut window, _page) = open_table_page(cx, &dir, 900., 60);
+    let (mut window, _page) = open_table_page(cx, &dir, 680., 60);
 
     let initial_top = table_top(&mut window);
     let summary = window.update(|window, _| window.find("requests-summary").bounds().center());
@@ -517,7 +517,7 @@ fn request_table_header_tracks_body_alignment_and_horizontal_scroll(cx: &mut Tes
 fn request_table_keeps_horizontal_and_zero_vertical_wheel_out_of_the_page(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-horizontal");
-    let (mut window, _page) = open_table_page(cx, &dir, 900., 60);
+    let (mut window, _page) = open_table_page(cx, &dir, 680., 60);
 
     let table_bounds = window.update(|window, _| window.find("requests-table").bounds());
     let header = point(table_bounds.center().x, table_bounds.top() + px(16.));
@@ -587,7 +587,7 @@ fn request_table_keeps_horizontal_and_zero_vertical_wheel_out_of_the_page(cx: &m
 fn request_table_does_not_hand_off_when_the_page_cannot_move(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-immobile");
-    let (mut window, _page) = open_table_page(cx, &dir, 900., 60);
+    let (mut window, _page) = open_table_page(cx, &dir, 680., 60);
 
     let initial_top = table_top(&mut window);
     let center = table_body_center(&mut window);
@@ -637,7 +637,7 @@ fn request_table_does_not_hand_off_when_the_page_cannot_move(cx: &mut TestAppCon
 fn request_table_does_not_hijack_wheel_over_the_header_or_outside_it(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-outside");
-    let (mut window, _page) = open_table_page(cx, &dir, 900., 60);
+    let (mut window, _page) = open_table_page(cx, &dir, 680., 60);
 
     let center = table_body_center(&mut window);
     scroll_at(
@@ -680,7 +680,7 @@ fn request_table_does_not_hijack_wheel_over_the_header_or_outside_it(cx: &mut Te
 fn request_table_does_not_hijack_wheel_under_the_detail_drawer(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-drawer");
-    let (mut window, _page) = open_table_page(cx, &dir, 900., 60);
+    let (mut window, _page) = open_table_page(cx, &dir, 680., 60);
 
     let table_bounds = window.update(|window, _| window.find("requests-table").bounds());
     let header = point(table_bounds.center().x, table_bounds.top() + px(16.));
@@ -833,7 +833,7 @@ fn drawer_keeps_its_own_wheel_while_leaving_without_scrolling_the_background(
 fn short_table_stays_in_place_below_the_drawer_and_its_exit(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-short-table-drawer");
-    let (mut window, _) = open_table_page(cx, &dir, 900., 3);
+    let (mut window, _) = open_table_page(cx, &dir, 680., 3);
     let table = window.update(|w, _| w.find("requests-table").bounds());
     let header = point(table.center().x, table.top() + px(16.));
     scroll_at(
@@ -918,7 +918,7 @@ fn request_table_empty_state_leaves_the_page_scrolling(cx: &mut TestAppContext) 
 fn request_table_without_inner_overflow_still_scrolls_the_page(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-short");
-    let (mut window, _page) = open_table_page(cx, &dir, 900., 3);
+    let (mut window, _page) = open_table_page(cx, &dir, 680., 3);
     assert!(window.update(|window, _| window.find("requests-table").visible()));
 
     let initial_top = table_top(&mut window);
@@ -2602,6 +2602,9 @@ fn narrow_diagnostics_keep_per_model_readings_under_their_own_label(cx: &mut Tes
         .cx
         .simulate_window_resize(handle, size(px(540.), px(1600.)));
     refresh(&mut window, &page);
+    // 按模型表默认收起，需点击展开后再核对窄窗行布局（#222）。
+    click(&mut window, "requests-model-speeds-toggle");
+    render(&mut window);
     window.update(|w, _| {
         let total = w.find("requests-kpi-requests").bounds();
         let latency = w.find("requests-kpi-duration").bounds();
@@ -2728,7 +2731,8 @@ fn diagnostics_metrics_cover_the_whole_filter_and_ignore_missing_durations(
             window.find("requests-kpi-duration").label(),
             Some("平均耗时")
         );
-        assert!(window.find("requests-model-speeds").visible());
+        // 趋势图默认展开，按模型表默认收起（#222）。
+        assert!(window.try_find("requests-model-speeds").is_none());
         assert_eq!(
             window.find("requests-trend-title").label(),
             Some("请求趋势")
@@ -2995,6 +2999,9 @@ fn active_filters_survive_collapsing_and_can_be_removed_one_at_a_time(cx: &mut T
     );
     let (mut window, page, _) = open_page(cx, services(&dir), data);
     refresh(&mut window, &page);
+    // 按模型表默认收起，需点击展开后再核对窄窗行布局（#222）。
+    click(&mut window, "requests-model-speeds-toggle");
+    render(&mut window);
     window.update(|w, _| {
         assert!(w.try_find("requests-result-failed").is_none());
         assert!(w.try_find("requests-keyword").is_none());
@@ -3070,4 +3077,62 @@ fn active_filters_survive_collapsing_and_can_be_removed_one_at_a_time(cx: &mut T
     });
     render(&mut window);
     window.update(|w, _| assert_eq!(w.find("requests-refresh").label(), Some("刷新请求列表")));
+}
+
+#[gpui_kit::test]
+fn requests_first_screen_shows_rows_and_persists_chart_and_model_table_independently(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let dir = TempDir::new("requests-above-the-fold");
+    let data = sources(&dir);
+    write_rows(
+        &data.ledger,
+        &[
+            ledger_row(&beijing(noon_ms(), 1), "model-a", "ok", REQUEST_A),
+            ledger_row(&beijing(noon_ms(), 2), "model-b", "error", REQUEST_B),
+        ],
+    );
+    let svc = services(&dir);
+    let (mut window, page, handle) = open_page(cx, svc.clone(), data);
+    // 1075x727 整窗去掉 180px 侧栏、标题栏和状态栏后的页面可视区约 895x663。
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(895.), px(663.)));
+    refresh(&mut window, &page);
+
+    window.update(|w, cx| {
+        assert!(page.read(cx).chart_open(), "趋势图首次应默认展开");
+        assert!(!page.read(cx).model_speeds_open(), "按模型表首次应默认收起");
+        assert!(w.find("requests-chart-chart").visible());
+        assert!(w.try_find("requests-model-speeds").is_none());
+        assert!(
+            w.find("requests-table-scope")
+                .label()
+                .unwrap_or_default()
+                .contains("今天"),
+            "列表卡头应持续显示当前筛选范围"
+        );
+        let first_row = w.find("requests-cell-0-0").bounds();
+        assert!(
+            first_row.top() < px(663.) && first_row.bottom() <= px(663.),
+            "1075x727 视口首屏应可见至少一行请求数据：{first_row:?}"
+        );
+    });
+
+    // 展开按模型表、收起趋势图：两者独立生效且各自持久化（#222）。
+    click(&mut window, "requests-model-speeds-toggle");
+    render(&mut window);
+    click(&mut window, "requests-chart-toggle");
+    render(&mut window);
+    window.update(|w, cx| {
+        assert!(!page.read(cx).chart_open());
+        assert!(page.read(cx).model_speeds_open());
+        assert!(w.try_find("requests-chart-chart").is_none());
+        assert!(w.find("requests-model-speeds").visible());
+    });
+    let saved = svc.config_snapshot().settings;
+    assert_eq!(saved.request_chart_collapsed, Some(true));
+    assert_eq!(saved.request_model_speeds_collapsed, Some(false));
 }

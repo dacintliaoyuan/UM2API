@@ -476,6 +476,7 @@ pub struct RequestsPage {
     detail: Option<DetailState>,
     leaving: Option<(std::time::Instant, DetailState)>,
     chart_open: bool,
+    model_speeds_open: bool,
     notice: Option<String>,
     locate: Option<String>,
     exporting: Option<crate::usage::ExportCancel>,
@@ -530,6 +531,10 @@ impl RequestsPage {
             detail: None,
             leaving: None,
             chart_open: !config.settings.request_chart_collapsed.unwrap_or(false),
+            model_speeds_open: !config
+                .settings
+                .request_model_speeds_collapsed
+                .unwrap_or(true),
             notice: None,
             locate: None,
             exporting: None,
@@ -711,6 +716,7 @@ impl RequestsPage {
     pub(crate) fn apply_import(&mut self, filters: bool, cx: &mut Context<Self>) {
         let settings = self.services.config_snapshot().settings;
         self.chart_open = !settings.request_chart_collapsed.unwrap_or(false);
+        self.model_speeds_open = !settings.request_model_speeds_collapsed.unwrap_or(true);
         if filters {
             self.filters.range = Range::from_index(settings.request_range.index());
             self.filters.result = settings.request_result.index();
@@ -725,12 +731,26 @@ impl RequestsPage {
         self.chart_open
     }
 
+    pub fn model_speeds_open(&self) -> bool {
+        self.model_speeds_open
+    }
+
     pub fn toggle_chart(&mut self, cx: &mut Context<Self>) {
         self.chart_open = !self.chart_open;
         let mut config = self.services.config_snapshot();
         config.settings.request_chart_collapsed = Some(!self.chart_open);
         if let Err(error) = self.services.save_config(&config) {
             self.notice = Some(format!("图表已切换，本次选择未保存。{error}"));
+        }
+        cx.notify();
+    }
+
+    pub fn toggle_model_speeds(&mut self, cx: &mut Context<Self>) {
+        self.model_speeds_open = !self.model_speeds_open;
+        let mut config = self.services.config_snapshot();
+        config.settings.request_model_speeds_collapsed = Some(!self.model_speeds_open);
+        if let Err(error) = self.services.save_config(&config) {
+            self.notice = Some(format!("按模型表已切换，本次选择未保存。{error}"));
         }
         cx.notify();
     }
@@ -1193,8 +1213,14 @@ impl RequestsPage {
 
     fn analysis_card(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let chart_open = self.chart_open;
+        let speeds_open = self.model_speeds_open;
         let state_label = if chart_open { "已展开" } else { "已收起" };
-        let toggle = icon_button(
+        let speeds_state_label = if speeds_open {
+            "已展开"
+        } else {
+            "已收起"
+        };
+        let chart_toggle = icon_button(
             "requests-chart-toggle",
             if chart_open {
                 IconName::ChevronUp
@@ -1202,23 +1228,45 @@ impl RequestsPage {
                 IconName::ChevronDown
             },
             if chart_open {
-                "收起请求分析"
+                "收起请求趋势图"
             } else {
-                "展开请求分析"
+                "展开请求趋势图"
             },
         )
         .on_click(cx.listener(|page, _, _, cx| page.toggle_chart(cx)));
-        let header_controls = div()
-            .id("requests-chart-state")
-            .test_support()
-            .aria_label(state_label)
-            .child(toggle);
+        let speeds_toggle = Button::new("requests-model-speeds-toggle")
+            .ghost()
+            .compact()
+            .label(if speeds_open {
+                "收起按模型表"
+            } else {
+                "展开按模型表"
+            })
+            .on_click(cx.listener(|page, _, _, cx| page.toggle_model_speeds(cx)));
+        let header_controls = h_flex()
+            .items_center()
+            .gap_1()
+            .child(
+                div()
+                    .id("requests-model-speeds-state")
+                    .test_support()
+                    .aria_label(speeds_state_label)
+                    .child(speeds_toggle),
+            )
+            .child(
+                div()
+                    .id("requests-chart-state")
+                    .test_support()
+                    .aria_label(state_label)
+                    .child(chart_toggle),
+            );
         let mut card =
             SectionCard::new("requests-analysis", "请求分析").header_right(header_controls);
         if chart_open {
-            card = card
-                .child(self.chart_body(narrow, cx))
-                .child(self.model_speeds(narrow, cx));
+            card = card.child(self.chart_body(narrow, cx));
+        }
+        if speeds_open {
+            card = card.child(self.model_speeds(narrow, cx));
         }
         card.into_any_element()
     }
@@ -1281,7 +1329,7 @@ impl RequestsPage {
                     .id("requests-chart-chart")
                     .test_support()
                     .aria_label(format!("请求数，0 到 {upper}，每格 {step} 次"))
-                    .h(px(176.))
+                    .h(px(120.))
                     .w_full()
                     .rounded_md()
                     .border_1()
@@ -1467,9 +1515,31 @@ impl RequestsPage {
                 }
             })
             .secondary();
+        let scope_summary = {
+            let result_label = match self.filters.result {
+                1 => "成功",
+                2 => "失败",
+                _ => "全部",
+            };
+            format!(
+                "{} · {} · {}",
+                self.filters.range.label(),
+                self.filters.source.label(),
+                result_label
+            )
+        };
         let table_header_right = h_flex()
             .gap_3()
             .items_center()
+            .child(
+                div()
+                    .id("requests-table-scope")
+                    .test_support()
+                    .aria_label(format!("当前筛选范围：{scope_summary}"))
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope_summary),
+            )
             .child(
                 div()
                     .id("requests-status")
