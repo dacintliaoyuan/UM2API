@@ -161,7 +161,9 @@ Invoke-RestMethod -Uri "$baseUrl/chat/completions" `
 
 ## 开发运维
 
-普通用户无需本节。桌面程序、既有本机源码路线和云端路线彼此独立；源码开发与验收不替代最终候选包的实机验收。
+普通用户无需本节。源码开发与验收不替代最终候选包的实机验收。
+
+> **2026-12-25 起云端功能已迁往私有仓库 `UM2API-Cloud`（#214）**：云端控制台 8002、分享网关 8003、broker、`um-cloud-deploy/`、`share/`、`web/` 与 `um-store`/`um-ops` crate 均不在本仓库。
 
 ### 桌面开发
 
@@ -176,19 +178,18 @@ $env:UM_DESKTOP_GATEWAY_BIN = (Resolve-Path 'rust/target/debug/um-gateway-candid
 .\desktop\target\debug\um-desktop.exe
 ```
 
-桌面程序管理自己的回环实例，不接管本机 `8000/8001` 或云端 `8002/8003`。开发构建会读取本机配置；隔离演练请使用 [desktop/README.md](desktop/README.md) 中的脚本。
+桌面程序管理自己的回环实例，不接管本机 `8000/8001`。开发构建会读取本机配置；隔离演练请使用 [desktop/README.md](desktop/README.md) 中的脚本。
 
-### 既有本机与云端路线
+### 架构与规划
 
-- 云端 `8002/8003` 控制台与分享 API：[um-cloud-deploy/README.md](um-cloud-deploy/README.md)、[SHARING.md](SHARING.md)、[云端 onboarding](docs/agents/cloud-onboarding.md)。旧 Windows 本机分享链与本机 `8000/8001` 网页控制台部署均已退役。
 - 架构、产品与设计边界：[GLOSSARY.md](GLOSSARY.md)、[PRODUCT.md](PRODUCT.md)、[DESIGN.md](DESIGN.md)、[ADR 0016](docs/adr/0016-retire-local-web-console.md)、[ADR 0018](docs/adr/0018-desktop-gpui-kit-and-six-page-architecture.md)、[ADR 0019](docs/adr/0019-desktop-um-account-change-and-sign-out.md)、[ADR 0020](docs/adr/0020-desktop-temporary-content-capture.md)、[ADR 0021](docs/adr/0021-desktop-gateway-maintenance.md)。
 - 规划、进度与发行说明：[UM2API v1.0.0 总体规划](docs/um2api-v1/README.md)、[决策记录](docs/um2api-v1/decisions.md)、[进度记录](docs/um2api-v1/progress.md)、[RC.2 发行说明](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.2)。
 
 ### 仓库与验证
 
-- `desktop/` 为独立桌面程序；`rust/` 为网关与云端控制台生产实现；`web/` 为云端 TypeScript/Vite 前端；`scripts/` 为核验和检查脚本；`share/` 与 `um-cloud-deploy/` 为云端分享链与 Linux 部署工具；`docs/`、`tests/`、`assets/` 分别为文档、回归测试和图标源文件。
+- `desktop/` 为独立桌面程序；`rust/` 为本机网关生产实现（`um-gateway` 内核保留 `Role::Cloud` 能力供 `UM2API-Cloud` 使用）；`scripts/` 为核验和检查脚本；`docs/`、`tests/`、`assets/` 分别为文档、回归测试和图标源文件。
 - 文档与行尾检查（仓库根）：`python scripts/check_line_endings.py`、`python scripts/check_docs_references.py`、`git -c core.whitespace=cr-at-eol diff --check`。
-- 完整门禁入口为 `scripts/check.sh`，首次使用可先运行 `bash scripts/install-hooks.sh`。桌面测试入口与前端、Python、Rust 单项检查见 [desktop/README.md](desktop/README.md)、[web/README.md](web/README.md) 与 [scripts/check.sh](scripts/check.sh)；真实 UM、干净机和正式发行仍需单独验收。
+- 完整门禁入口为 `scripts/check.sh`，首次使用可先运行 `bash scripts/install-hooks.sh`。桌面测试入口与 Python、Rust 单项检查见 [desktop/README.md](desktop/README.md) 与 [scripts/check.sh](scripts/check.sh)；真实 UM、干净机和正式发行仍需单独验收。
 
 ## 致谢与许可
 
@@ -196,12 +197,12 @@ $env:UM_DESKTOP_GATEWAY_BIN = (Resolve-Path 'rust/target/debug/um-gateway-candid
 
 第三方代码、字体和图标的许可证与声明保留在各自目录。
 
-- [web/LICENSE](web/LICENSE)
 - [第三方组件与归属说明](THIRD_PARTY_NOTICES.md)
-- [字体与第三方声明](web/public/fonts/NOTICE.txt)、[MiSans 许可证](web/public/fonts/MiSans-license.pdf)、[JetBrains Mono 许可证](web/public/fonts/jetbrains-mono/OFL.txt)
-- [rolling-number 许可证原文](web/public/licenses/rolling-number.txt)
-- [控制台图标源说明](assets/console-icon-source/README.md)、[云端图标源说明](assets/cloud-console-icon-source/README.md)
+- [控制台图标源说明](assets/console-icon-source/README.md)
 - [桌面图标来源与许可证说明](desktop/README.md#图标)
+
+云端侧许可（`web/LICENSE`、字体与 `web/public/licenses/`）已随云端功能迁往 `UM2API-Cloud`。
+`THIRD_PARTY_NOTICES.md` 是许可核查历史记录，其中对已迁出路径的引用按历史原样保留。
 
 ### 第三方与许可范围
 

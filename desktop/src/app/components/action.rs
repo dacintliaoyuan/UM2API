@@ -328,7 +328,8 @@ pub(crate) fn export_button(
                         "取消导出"
                     })
                     .disabled(stopping)
-                    .on_click(handler),
+                    .on_click(handler)
+                    .secondary(),
             )
             .into_any_element();
     }

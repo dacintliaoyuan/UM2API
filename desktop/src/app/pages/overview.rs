@@ -446,7 +446,7 @@ impl OverviewPage {
             hidden_models: Default::default(),
             scope_error: None,
             issues: None,
-            model_issues: ModelIssues::new(None, None),
+            model_issues: ModelIssues::new(None),
             faults: None,
             fault_history_expanded: false,
             range: Range::Today,
@@ -915,7 +915,8 @@ impl OverviewPage {
                 let mut button = Button::new(format!("overview-maintenance-action-{index}-button"))
                     .compact()
                     .label(item.label.clone())
-                    .disabled(!item.enabled);
+                    .disabled(!item.enabled)
+                    .secondary();
                 if action.danger() {
                     button = button.danger();
                 }
@@ -1326,7 +1327,7 @@ fn health_field<'a>(health: Option<&'a Value>, path: &[&str]) -> Option<&'a Valu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::models::{CatalogView, ModelRow, ProbeHistoryRow, ProbeRow, ProbeView};
+    use crate::models::{CatalogView, ModelRow};
     use crate::recent_issues::read_issue_sources;
     use crate::recent_issues::test_status::{login_ok, running_service};
     use crate::usage::ledger_fixture::{ledger_row, sample_time, write_rows};
@@ -1359,19 +1360,6 @@ mod tests {
         }
     }
 
-    fn clean_probe() -> ProbeView {
-        ProbeView {
-            status: "尚未执行上下文探测".to_string(),
-            tone: Tone::Neutral,
-            running: false,
-            stop_requested: false,
-            progress: String::new(),
-            budget: "请求预算：不可用".to_string(),
-            rows: Vec::<ProbeRow>::new(),
-            history: Vec::<ProbeHistoryRow>::new(),
-        }
-    }
-
     fn assert_snapshot_matches_legacy(
         ledger: &std::path::Path,
         range: Range,
@@ -1400,12 +1388,9 @@ mod tests {
             "scope mismatch for {range:?}/{source:?}"
         );
         let catalog = clean_catalog();
-        let probe = clean_probe();
         let expected = read_issue_sources(ledger, now, login, Some(service))
-            .summarize(&ModelIssues::new(Some(&catalog), Some(&probe)));
-        let actual = snapshot
-            .issues
-            .summarize(&ModelIssues::new(Some(&catalog), Some(&probe)));
+            .summarize(&ModelIssues::new(Some(&catalog)));
+        let actual = snapshot.issues.summarize(&ModelIssues::new(Some(&catalog)));
         assert_eq!(actual, expected, "issues mismatch for {range:?}/{source:?}");
         (snapshot, actual)
     }
@@ -1553,9 +1538,9 @@ mod tests {
                     assert_eq!(issues.rows[2].title, "客户端断开");
                 }
                 if range == Range::Today && source == RequestSource::Test {
-                    assert_eq!(snapshot.scope.request_total, "4");
-                    assert_eq!(snapshot.scope.token_total, "102");
-                    assert_eq!(snapshot.scope.request_failed, "≥ 1");
+                    assert_eq!(snapshot.scope.request_total, "2");
+                    assert_eq!(snapshot.scope.token_total, "65");
+                    assert_eq!(snapshot.scope.request_failed, "1");
                     assert_eq!(issues.failure_count, Some(1));
                     assert!(issues.rows.iter().any(|row| row.title == "请求失败"));
                 }
@@ -1735,10 +1720,9 @@ mod tests {
         assert_eq!(snapshot.scope, RequestSummary::default());
         assert_eq!(snapshot.scope.request_total, "—");
         assert_eq!(snapshot.scope.request_failed_count, None);
-        let issues = snapshot.issues.summarize(&ModelIssues::new(
-            Some(&clean_catalog()),
-            Some(&clean_probe()),
-        ));
+        let issues = snapshot
+            .issues
+            .summarize(&ModelIssues::new(Some(&clean_catalog())));
         assert_eq!(issues.failure_count, None);
         let failed = issues
             .rows
@@ -1839,29 +1823,30 @@ fn pulse_metric(
         .id(id)
         .test_support()
         .aria_label(value.clone())
-        .flex_1()
-        .min_w(px(140.))
-        .gap(px(4.))
+        .min_w_0()
+        .gap(px(2.))
         .rounded_md()
         .when(changed, |cell| cell.bg(highlight_color.opacity(0.09)))
         .px(px(8.))
-        .py(px(4.))
+        .py(px(2.))
         .child(
             div()
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
+                .truncate()
                 .child(label),
         )
         .child(
             div()
                 .font_family(mono)
-                .text_size(px(if muted_val { 15. } else { 19. }))
+                .text_size(px(if muted_val { 14. } else { 18. }))
                 .font_semibold()
                 .text_color(if muted_val {
                     cx.theme().muted_foreground
                 } else {
                     cx.theme().foreground
                 })
+                .truncate()
                 .child(value),
         )
 }
@@ -1970,7 +1955,8 @@ fn fault_diagnose_button(id: String, cx: &mut Context<OverviewPage>) -> impl Int
                         result: RequestResult::Failed,
                         range: TimeRange::Today,
                     }));
-                })),
+                }))
+                .secondary(),
         )
 }
 
@@ -1995,7 +1981,8 @@ fn issue_row(
                                 result: evidence.result,
                                 range: evidence.window,
                             }));
-                        })),
+                        }))
+                        .secondary(),
                 )
                 .into_any_element(),
         )
@@ -2009,7 +1996,8 @@ fn issue_row(
                         .label("查看登录记录")
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(PageEvent::OpenLogin(login.clone()));
-                        })),
+                        }))
+                        .secondary(),
                 )
                 .into_any_element(),
         )
@@ -2067,8 +2055,6 @@ fn issue_row(
         .justify_between()
         .gap_3()
         .rounded_md()
-        .border_1()
-        .border_color(crate::app::theme::panel_border(cx))
         .px_3()
         .py_2()
         .child(info)
@@ -2473,12 +2459,13 @@ impl OverviewPage {
                                     this.child(
                                         v_flex()
                                             .w_full()
-                                            .gap_2()
+                                            .gap(px(6.))
                                             .child(
-                                                h_flex()
+                                                div()
+                                                    .grid()
+                                                    .grid_cols(if narrow { 2 } else { 4 })
+                                                    .gap(px(if narrow { 6. } else { 8. }))
                                                     .w_full()
-                                                    .gap_2()
-                                                    .flex_wrap()
                                                     .child(pulse_metric(
                                                         window,
                                                         "overview-pulse-inflight",
@@ -2567,11 +2554,15 @@ impl OverviewPage {
                                             })
                                             .child(summary),
                                     )
-                                }),
+                                })
+                                .when(!loading, |this| this.child(self.scope_panel(narrow, cx))),
                         )
-                        .child(self.scope_panel(narrow, cx))
-                        .child(
-                            SectionCard::new("overview-usage-card", "用量趋势")
+                        .children({
+                            let issues_non_empty = !loading
+                                && issues.as_ref().is_some_and(|i| {
+                                    i.total > 0 || i.rows.iter().any(|r| r.tone != Tone::Neutral)
+                                });
+                            let usage_card = SectionCard::new("overview-usage-card", "用量趋势")
                                 .header_right(chart_controls)
                                 .child(self.usage_filters(cx))
                                 .when(loading, |this| {
@@ -2635,11 +2626,16 @@ impl OverviewPage {
                                                     .child(chart_readout),
                                             )
                                         });
-                                    this.child(v_flex().gap_2().min_w_0().w_full()
-                                        .child(chart)
-                                        .child(readings)
-                                        .children(self.pinned_models(&models,cx))
-                                        .child(self.model_legend(&models,cx)))
+                                    this.child(
+                                        v_flex()
+                                            .gap_2()
+                                            .min_w_0()
+                                            .w_full()
+                                            .child(chart)
+                                            .child(readings)
+                                            .children(self.pinned_models(&models, cx))
+                                            .child(self.model_legend(&models, cx)),
+                                    )
                                 })
                                 .when_some(usage_message, |this, message| {
                                     this.child(
@@ -2651,10 +2647,9 @@ impl OverviewPage {
                                             .text_color(cx.theme().warning)
                                             .child(message),
                                     )
-                                }),
-                        )
-                        .child(
-                            SectionCard::new("overview-issues-card", "近期问题")
+                                })
+                                .into_any_element();
+                            let issues_card = SectionCard::new("overview-issues-card", "近期问题")
                                 .when(loading, |this| {
                                     this.child(
                                         div()
@@ -2691,8 +2686,14 @@ impl OverviewPage {
                                             );
                                     }
                                     card
-                                }),
-                        )
+                                })
+                                .into_any_element();
+                            if issues_non_empty {
+                                vec![issues_card, usage_card]
+                            } else {
+                                vec![usage_card, issues_card]
+                            }
+                        })
                         .child({
                             let history_count =
                                 faults.as_ref().map_or(0, |f| f.history.len());
@@ -2770,8 +2771,6 @@ impl OverviewPage {
                                             .justify_between()
                                             .gap_3()
                                             .rounded_md()
-                                            .border_1()
-                                            .border_color(cx.theme().danger.opacity(0.35))
                                             .bg(crate::app::theme::heat_tint(Tone::Bad, cx.theme()))
                                             .px_3()
                                             .py_2()
@@ -2812,8 +2811,6 @@ impl OverviewPage {
                                                 .justify_between()
                                                 .gap_3()
                                                 .rounded_md()
-                                                .border_1()
-                                                .border_color(crate::app::theme::panel_border(cx))
                                                 .px_3()
                                                 .py_2()
                                                 .child(

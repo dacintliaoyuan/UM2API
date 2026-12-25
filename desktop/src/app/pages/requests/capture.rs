@@ -166,7 +166,8 @@ impl RequestsPage {
                     Button::new("request-show-body")
                         .compact()
                         .label("查看临时记录的正文")
-                        .on_click(cx.listener(|p, _, _, cx| p.load_capture(false, cx))),
+                        .on_click(cx.listener(|p, _, _, cx| p.load_capture(false, cx)))
+                        .secondary(),
                 );
                 if let Detail::Message(text) = &detail.captured {
                     group = group.child(
@@ -228,7 +229,8 @@ impl RequestsPage {
                                     .label("删除正文")
                                     .on_click(cx.listener(|p, _, _, cx| {
                                         p.confirm_capture_deletion(true, cx)
-                                    })),
+                                    }))
+                                    .secondary(),
                             )
                         }),
                 );
@@ -247,7 +249,8 @@ impl RequestsPage {
                                         .label("取消")
                                         .on_click(cx.listener(|p, _, _, cx| {
                                             p.confirm_capture_deletion(false, cx)
-                                        })),
+                                        }))
+                                        .secondary(),
                                 )
                                 .child(
                                     Button::new("request-confirm-delete")
@@ -273,7 +276,8 @@ impl RequestsPage {
                                     .disabled(*index == 0)
                                     .on_click(
                                         cx.listener(|p, _, _, cx| p.change_body_page(false, cx)),
-                                    ),
+                                    )
+                                    .secondary(),
                             )
                             .child(
                                 div()
@@ -288,7 +292,8 @@ impl RequestsPage {
                                     .disabled(*index + 2 >= pages.len())
                                     .on_click(
                                         cx.listener(|p, _, _, cx| p.change_body_page(true, cx)),
-                                    ),
+                                    )
+                                    .secondary(),
                             ),
                     );
                 }

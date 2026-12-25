@@ -962,7 +962,6 @@ fn allowed_methods(path: &str) -> Option<&'static str> {
         | "/admin/shutdown" => Some("POST"),
         "/admin/auth/status" | "/admin/auth/verify" => Some("GET"),
         "/admin/models" => Some("GET"),
-        "/admin/model-context/probes" => Some("GET, POST, DELETE"),
         "/admin/um/services" => Some("GET"),
         "/admin/um/services/start" => Some("POST"),
         "/admin/um/login-rounds" => Some("GET"),
@@ -1525,12 +1524,6 @@ fn handle_get(state: &AppState, request: &Request) -> Response {
                 Err(error) => error.response(),
             }
         }
-        "/admin/model-context/probes" => {
-            if let Err(error) = control_allowed(state, request) {
-                return error.response();
-            }
-            Response::json(200, &state.proxy.admin_state().probes_snapshot())
-        }
         "/admin/um/services" => {
             if let Err(error) = control_allowed(state, request) {
                 return error.response();
@@ -1803,27 +1796,6 @@ fn handle_post(state: &AppState, request: &Request) -> Response {
                 None => GatewayError::not_implemented("login_unassembled").response(),
             }
         }
-        "/admin/model-context/probes" => {
-            if let Err(error) = control_allowed(state, request) {
-                return error.response();
-            }
-            let body = match read_json_body(request, body_policy_for(state, state.gate.is_some())) {
-                Ok(Some(body)) => body,
-                Ok(None) => {
-                    return GatewayError::invalid_request("Request body must be a JSON object")
-                        .response()
-                }
-                Err(error) => return error.response(),
-            };
-            match state
-                .proxy
-                .admin_state()
-                .start_probes_from_body(Arc::clone(&state.proxy), &body)
-            {
-                Ok(payload) => Response::json(202, &payload),
-                Err(error) => error.response(),
-            }
-        }
         "/admin/um/services/start" => {
             if let Err(error) = control_allowed(state, request) {
                 return error.response();
@@ -1875,12 +1847,6 @@ fn handle_post(state: &AppState, request: &Request) -> Response {
 fn handle_delete(state: &AppState, request: &Request) -> Response {
     match request.path() {
         path if capture_request_id(path).is_some() => handle_capture_delete(state, request),
-        "/admin/model-context/probes" => {
-            if let Err(error) = control_allowed(state, request) {
-                return error.response();
-            }
-            Response::json(200, &state.proxy.admin_state().stop_probes())
-        }
         _ => GatewayError::unknown_path(request.path()).response(),
     }
 }

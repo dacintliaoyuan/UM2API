@@ -52,7 +52,7 @@ def verify_previous(folder):
     for name, expected in PREVIOUS_FILES.items():
         if build.digest(folder / name) != expected:
             raise ValueError(f"上版 {name} 摘要与记录不符")
-    verify.verify_portable(folder / ARCHIVE, PREVIOUS)
+    verify.verify_portable(folder / ARCHIVE, PREVIOUS, allow_legacy_jetbrains_mono=True)
 
 
 def download_previous(folder):

@@ -455,7 +455,7 @@ fn overview_matches_legacy_across_sources_ranges_and_anchors() {
     assert_eq!(test_all.trend["buckets"][0]["label"], json!("2026-11-15"));
     assert_eq!(all_all.trend["buckets"][0]["label"], json!("2026-11-14"));
     assert_eq!(daily_all.summary["requests"]["recorded"]["value"], json!(5));
-    assert_eq!(test_all.summary["requests"]["recorded"]["value"], json!(1));
+    assert_eq!(test_all.summary["requests"]["recorded"]["value"], json!(0));
 }
 
 #[test]

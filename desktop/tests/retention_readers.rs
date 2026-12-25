@@ -178,8 +178,8 @@ fn request_readers_exclude_usage_only_rows_and_keep_real_missing_readings() {
         RequestSource::Test,
     )
     .expect("test requests");
-    assert_eq!(test["page"]["rows"].as_array().map(Vec::len), Some(1));
-    assert_eq!(test["models"], json!(["requests-only"]));
+    assert_eq!(test["page"]["rows"].as_array().map(Vec::len), Some(0));
+    assert_eq!(test["models"], json!([]));
 
     let desktop = desktop_requests(&ledger, "today", None, "all", "", None, 100, now)
         .expect("desktop request page");

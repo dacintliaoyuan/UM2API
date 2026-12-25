@@ -285,8 +285,6 @@ impl SettingsPage {
             .gap_2()
             .p_3()
             .rounded_lg()
-            .border_1()
-            .border_color(theme::panel_border(cx))
             .bg(theme::panel_surface(cx))
             .child(
                 h_flex()
@@ -330,14 +328,16 @@ impl SettingsPage {
                                 .compact()
                                 .label("选择文件")
                                 .disabled(busy)
-                                .on_click(cx.listener(|page, _, w, cx| page.choose_file(w, cx))),
+                                .on_click(cx.listener(|page, _, w, cx| page.choose_file(w, cx)))
+                                .secondary(),
                         )
                         .child(
                             Button::new("migration-preview")
                                 .compact()
                                 .label("预览差异")
                                 .disabled(busy)
-                                .on_click(cx.listener(|page, _, _, cx| page.preview_settings(cx))),
+                                .on_click(cx.listener(|page, _, _, cx| page.preview_settings(cx)))
+                                .secondary(),
                         ),
                 )
             });

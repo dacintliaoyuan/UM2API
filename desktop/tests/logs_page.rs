@@ -1498,7 +1498,12 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
     let (mut window, page) = open_logs_window(
         cx,
         services,
-        sources(history, Arc::new(FakeRounds::new(Vec::new()))),
+        sources(
+            history,
+            Arc::new(FakeRounds::new(vec![Ok(rounds_payload(vec![round(
+                "run-1:1", 1,
+            )]))])),
+        ),
     );
     page.update(cx, |p, cx| p.refresh_now(cx));
     window.update(|w, cx| {
@@ -1511,6 +1516,20 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
             row_with_req.left(),
             row_without_req.left(),
             "实时日志有无请求链接的行必须左对齐"
+        );
+        let live_req_label = w
+            .find("logs-live-row-0")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            live_req_label.contains("对话请求失败")
+                && live_req_label.contains("HTTP 503")
+                && live_req_label.contains("尝试 1 次")
+                && live_req_label.contains("abcdef01…")
+                && !live_req_label.contains("request_summary")
+                && !live_req_label.contains(req_id),
+            "实时 request_summary 应中文化并截断请求 ID：{live_req_label}"
         );
         let summary_label = w
             .find(format!("logs-live-row-{}", line_with_req.len()))
@@ -1530,6 +1549,19 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
         let h1 = w.find("logs-history-row-h1").bounds();
         let h2 = w.find("logs-history-row-h2").bounds();
         assert_eq!(h1.left(), h2.left(), "历史日志有无请求链接的行必须左对齐");
+        let h1_label = w
+            .find("logs-history-row-h1")
+            .label()
+            .unwrap_or_default()
+            .to_string();
+        assert!(
+            h1_label.contains("对话请求失败")
+                && h1_label.contains("HTTP 503")
+                && h1_label.contains("abcdef01…")
+                && !h1_label.contains("request_summary")
+                && !h1_label.contains(req_id),
+            "历史 request_summary 应中文化并截断请求 ID：{h1_label}"
+        );
         let link = w.find(format!("log-request-{req_id}")).bounds();
         assert!(
             link.right() <= h1.left() + px(1.),
@@ -1545,4 +1577,72 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
             "历史 JSON 事件应格式化为中文摘要：{verified_label}"
         );
     });
+    // 展开历史行后完整请求 ID 与原始脱敏文本仍可获取（#224），且实时/历史/登录轮次三类日志行均暴露 Button 角色与名称（#217）。
+    window.update(|w, cx| {
+        assert_eq!(
+            w.find("logs-history-row-h1").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        w.click("logs-history-row-h1", cx);
+        w.render_frame(cx);
+        let detail = w.find("logs-history-detail-h1");
+        assert!(detail.visible());
+        assert!(
+            detail.label().unwrap_or_default().contains(req_id),
+            "展开历史日志详情后应保留完整请求 ID：{:?}",
+            detail.label()
+        );
+        w.click("logs-tab-live", cx);
+    });
+    cx.run_until_parked();
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("logs-live-row-0").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        assert!(w.find("logs-live-row-0").label().is_some());
+        w.click("logs-tab-rounds", cx);
+    });
+    cx.run_until_parked();
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("logs-rounds-row-run-1:1").role(),
+            Some(gpui_kit::Role::Button)
+        );
+        assert!(w.find("logs-rounds-row-run-1:1").label().is_some());
+    });
+}
+
+#[gpui_kit::test]
+fn eleven_independent_failures_stay_as_eleven_rows_without_aggregation(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("logs-no-aggregation");
+    let services = services(&dir);
+    let lines: String = (1..=11)
+        .map(|i| {
+            format!(
+                "{{\"time\":\"2026-11-20T10:00:{i:02}+08:00\",\"event\":\"request_summary\",\"request_id\":\"{i:032x}\",\"protocol\":\"chat\",\"final\":\"HTTP504\",\"tries\":3}}\n"
+            )
+        })
+        .collect();
+    let log = services.paths.service_log.clone();
+    fs::create_dir_all(log.parent().unwrap()).expect("log dir");
+    fs::write(&log, lines).unwrap();
+    let (mut window, page) = open_logs_window(
+        cx,
+        services,
+        sources(
+            Arc::new(FakeHistory::new(Vec::new())),
+            Arc::new(FakeRounds::new(Vec::new())),
+        ),
+    );
+    page.update(cx, |p, cx| p.refresh_now(cx));
+    window.update(|w, cx| w.render_frame(cx));
+    assert_eq!(
+        with_page(cx, &page, |p| p.live_rows().len()),
+        11,
+        "11 次独立失败不做聚合，应保留为 11 行（#224）"
+    );
 }

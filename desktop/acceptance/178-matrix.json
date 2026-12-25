@@ -213,10 +213,9 @@
       "id": 19,
       "title": "模型表格排序、复制、多选与历史",
       "automation": [
-        "models_page::catalog_sorts_numeric_declarations_separately_from_verified_floors",
+        "models_page::manual_refresh_shows_a_busy_action_then_the_failure_and_keeps_rows",
+        "models_page::catalog_uses_the_remaining_height_and_reflows_with_history",
         "models_page::copying_a_model_id_shows_the_copied_feedback",
-        "models_page::selecting_models_runs_a_batch_and_stops_it",
-        "models_page::a_failed_probe_read_keeps_the_reason_and_retry_recovers",
         "models_page::zoomed_catalog_keeps_model_identity_inside_its_row",
         "models_page::vertical_wheel_over_the_catalog_does_not_hide_the_model_ids"
       ],
@@ -250,7 +249,7 @@
       "id": 22,
       "title": "筛选并排序请求以定位异常",
       "automation": [
-        "requests_page::an_interleaved_filter_keeps_the_old_list_and_pauses_paging",
+        "requests_page::an_interleaved_filter_keeps_the_old_list_and_pauses_loading_earlier",
         "requests_page::diagnostics_retry_filter_includes_successful_retries_across_pages",
         "requests_page::a_failed_read_keeps_the_last_result_and_retry_recovers",
         "requests_page::narrow_diagnostics_keep_per_model_readings_under_their_own_label",

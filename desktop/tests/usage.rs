@@ -517,20 +517,17 @@ fn usage_by_model_respects_request_source_and_retention_filters() {
     assert_eq!(daily.request_total, "2");
 
     let test = scoped_usage(&ledger, Range::Today, now, RequestSource::Test);
-    assert_eq!(test.scanned, 2);
-    assert_eq!(test.by_model[9].len(), 2);
+    assert_eq!(test.scanned, 1);
+    assert_eq!(test.by_model[9].len(), 1);
     assert_eq!(
         test.by_model[9]
             .iter()
             .map(|model| (model.model.as_str(), model.token_count, model.request_count))
             .collect::<Vec<_>>(),
-        vec![
-            ("probe-model", Some(35), Some(1)),
-            ("speed-model", Some(25), Some(1))
-        ]
+        vec![("speed-model", Some(25), Some(1))]
     );
-    assert_eq!(test.token_total, "60");
-    assert_eq!(test.request_total, "2");
+    assert_eq!(test.token_total, "25");
+    assert_eq!(test.request_total, "1");
 }
 
 #[test]
@@ -895,6 +892,42 @@ fn request_page_with_cursor(cursor: Option<&str>) -> um_desktop::usage::RequestP
     }
 }
 
+fn request_page_with_row(cursor: Option<&str>) -> um_desktop::usage::RequestPage {
+    let row = um_desktop::usage::RequestRow {
+        source: String::new(),
+        timeline: Vec::new(),
+        stream: None,
+        at_ms: None,
+        first_ms: None,
+        duration_ms: None,
+        speed_raw: None,
+        tokens_raw: None,
+        key: format!("row-{}", cursor.unwrap_or("first")),
+        request_id: None,
+        at: String::new(),
+        model: String::new(),
+        result: String::new(),
+        input: Default::default(),
+        output: Default::default(),
+        duration: String::new(),
+        first_token: String::new(),
+        detail: String::new(),
+        http_status: None,
+        error_code: None,
+        error_message: None,
+        cache_read: Default::default(),
+        reasoning: Default::default(),
+        first_token_note: None,
+        speed: Default::default(),
+        speed_basis: String::new(),
+        retries: None,
+    };
+    um_desktop::usage::RequestPage {
+        rows: vec![row],
+        ..request_page_with_cursor(cursor)
+    }
+}
+
 #[test]
 fn only_a_successfully_applied_filter_can_be_exported() {
     let mut nav = RequestNav::default();
@@ -947,42 +980,38 @@ fn refreshing_the_first_request_page_still_issues_a_request() {
     assert_eq!(refresh.snapshot().filters, first.snapshot().filters);
     nav.finish(&refresh, request_page_with_cursor(None))
         .unwrap();
-    assert!(nav.page(-1).is_none());
+    assert!(!nav.can_append());
 }
 
 #[test]
-fn paging_and_refresh_keep_the_page_stack_at_a_fresh_snapshot_time() {
+fn refresh_and_append_keep_the_fresh_snapshot_time() {
     let mut nav = RequestNav::default();
     let query = nav.query(request_filters(Range::All), 1000);
-    nav.finish(&query, request_page_with_cursor(Some("cursor-1")))
+    nav.finish(&query, request_page_with_row(Some("cursor-1")))
         .unwrap();
-    let next = nav.page(1).unwrap();
-    assert_eq!(next.snapshot().cursor.as_deref(), Some("cursor-1"));
-    nav.finish(&next, request_page_with_cursor(Some("cursor-2")))
+    let append = nav.append().unwrap();
+    assert_eq!(append.snapshot().cursor.as_deref(), Some("cursor-1"));
+    assert_eq!(append.snapshot().now, 1000);
+    nav.finish(&append, request_page_with_row(Some("cursor-2")))
         .unwrap();
-    let next = nav.page(1).unwrap();
-    assert_eq!(next.snapshot().cursor.as_deref(), Some("cursor-2"));
-    nav.finish(&next, request_page_with_cursor(None)).unwrap();
+    let append = nav.append().unwrap();
+    assert_eq!(append.snapshot().cursor.as_deref(), Some("cursor-2"));
+    assert_eq!(append.snapshot().now, 1000);
+    nav.finish(&append, request_page_with_row(None)).unwrap();
 
     let refresh = nav.refresh(2000).unwrap();
-    assert_eq!(refresh.snapshot().cursor.as_deref(), Some("cursor-2"));
+    assert_eq!(refresh.snapshot().cursor, None);
     assert_eq!(refresh.snapshot().now, 2000);
-    nav.finish(&refresh, request_page_with_cursor(None))
+    nav.finish(&refresh, request_page_with_row(Some("refreshed-cursor")))
         .unwrap();
-    let previous = nav.page(-1).unwrap();
-    assert_eq!(previous.snapshot().cursor.as_deref(), Some("cursor-1"));
-    assert_eq!(previous.snapshot().now, 2000);
-    nav.finish(&previous, request_page_with_cursor(Some("cursor-2")))
-        .unwrap();
-    let previous = nav.page(-1).unwrap();
+    let append = nav.append().unwrap();
     assert_eq!(
-        previous.snapshot().cursor,
-        None,
-        "the first page has no cursor"
+        append.snapshot().cursor.as_deref(),
+        Some("refreshed-cursor")
     );
-    nav.finish(&previous, request_page_with_cursor(Some("cursor-1")))
-        .unwrap();
-    assert!(nav.page(-1).is_none(), "the first page has no newer page");
+    assert_eq!(append.snapshot().now, 2000);
+    nav.finish(&append, request_page_with_row(None)).unwrap();
+    assert!(!nav.can_append());
 }
 
 #[test]
@@ -994,8 +1023,6 @@ fn refresh_today_across_beijing_midnight_uses_the_new_day() {
     );
     nav.finish(&query, request_page_with_cursor(Some("previous-day")))
         .unwrap();
-    let next = nav.page(1).unwrap();
-    nav.finish(&next, request_page_with_cursor(None)).unwrap();
 
     let midnight = time("2026-11-18T00:00:00+08:00");
     let refresh = nav.refresh(midnight).unwrap();
@@ -1003,7 +1030,7 @@ fn refresh_today_across_beijing_midnight_uses_the_new_day() {
     assert_eq!(refresh.snapshot().now, midnight);
     nav.finish(&refresh, request_page_with_cursor(None))
         .unwrap();
-    assert!(nav.page(-1).is_none());
+    assert!(!nav.can_append());
 }
 
 #[test]
@@ -1855,7 +1882,13 @@ fn request_detail_shows_ledger_fields_and_only_sanitized_events_for_this_request
     assert!(detail.body.contains("输入  8 Token"));
     assert!(detail.body.contains("输出  2 Token"));
     assert!(detail.log_label.contains("原始日志"));
-    assert!(detail.log_text.contains("request_summary"));
+    assert!(
+        detail.log_text.contains("对话请求完成")
+            && detail.log_text.contains("尝试 1 次")
+            && !detail.log_text.contains("request_summary"),
+        "{}",
+        detail.log_text
+    );
     assert!(!detail.log_text.contains("secret-must-not-escape"));
     assert!(!detail.log_text.contains("hunter2"));
     assert!(!detail.log_text.contains("sk-secret"));

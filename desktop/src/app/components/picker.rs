@@ -32,7 +32,8 @@ pub(crate) fn picker<T: Clone + PartialEq + 'static>(
                 .max_w(px(230.))
                 .label(selected.to_owned())
                 .dropdown_caret(true)
-                .accessibility_label(format!("{title}，{selected}")),
+                .accessibility_label(format!("{title}，{selected}"))
+                .secondary(),
         )
         .content(move |_, window, cx| {
             let mut body = v_flex()

@@ -15,10 +15,15 @@ pub(super) enum Popup {
 }
 
 impl ConsoleApp {
+    fn open_status_popup(&mut self, popup: Popup, cx: &mut Context<Self>) {
+        self.popup = Some(popup);
+        cx.notify();
+    }
+
     pub(super) fn status_bar(
         &self,
         interval: AutoRefresh,
-        window: &Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let gw = self
@@ -90,19 +95,27 @@ impl ConsoleApp {
                 h_flex()
                     .items_center()
                     .gap_2()
-                    .child(
+                    .child({
+                        let gateway_focus = window
+                            .use_keyed_state("status-gateway-focus", cx, |_, cx| cx.focus_handle())
+                            .read(cx)
+                            .clone();
+                        let gateway_focused =
+                            super::components::is_keyboard_focused(&gateway_focus, window);
                         h_flex()
                             .id("status-gateway")
                             .test_support()
+                            .role(gpui_kit::Role::Button)
                             .aria_label(format!("{state}，查看详情"))
+                            .track_focus(&gateway_focus.tab_index(0).tab_stop(true))
+                            .when(gateway_focused, |s| s.bg(cx.theme().secondary_hover))
                             .cursor_pointer()
                             .gap_1()
                             .items_center()
                             .rounded_sm()
                             .hover(|s| s.bg(cx.theme().secondary_hover))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.popup = Some(Popup::Details);
-                                cx.notify()
+                                this.open_status_popup(Popup::Details, cx)
                             }))
                             .child(
                                 div()
@@ -110,8 +123,8 @@ impl ConsoleApp {
                                     .rounded_full()
                                     .bg(theme::tone_color(gw.state.tone(), cx.theme())),
                             )
-                            .child(div().text_color(cx.theme().foreground).child(state)),
-                    )
+                            .child(div().text_color(cx.theme().foreground).child(state))
+                    })
                     .child(
                         div()
                             .id("status-port")
@@ -138,17 +151,25 @@ impl ConsoleApp {
                             }),
                     )
                     .child({
+                        let refresh_focus = window
+                            .use_keyed_state("status-refresh-focus", cx, |_, cx| cx.focus_handle())
+                            .read(cx)
+                            .clone();
+                        let refresh_focused =
+                            super::components::is_keyboard_focused(&refresh_focus, window);
                         let item = h_flex()
                             .id("status-bar-refresh-toggle")
                             .test_support()
+                            .role(gpui_kit::Role::Button)
                             .aria_label(label.clone())
+                            .track_focus(&refresh_focus.tab_index(0).tab_stop(true))
+                            .when(refresh_focused, |s| s.bg(cx.theme().secondary_hover))
                             .cursor_pointer()
                             .rounded_sm()
                             .px_1()
                             .hover(|s| s.bg(cx.theme().secondary_hover))
                             .on_click(cx.listener(|this, _, _, cx| {
-                                this.popup = Some(Popup::Interval);
-                                cx.notify()
+                                this.open_status_popup(Popup::Interval, cx)
                             }))
                             .font_family(mono)
                             .child(
@@ -192,7 +213,8 @@ impl ConsoleApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_error = None;
                                 cx.notify()
-                            })),
+                            }))
+                            .secondary(),
                     )
                     .into_any_element(),
             );
@@ -236,7 +258,8 @@ impl ConsoleApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.popup = None;
                                 cx.notify()
-                            })),
+                            }))
+                            .secondary(),
                     )
             }
             Popup::Interval => {
@@ -265,7 +288,8 @@ impl ConsoleApp {
                                 this.popup = None;
                                 this.persist_preferences(config, cx);
                                 this.services.bump_refresh();
-                            })),
+                            }))
+                            .secondary(),
                     );
                 }
                 choices

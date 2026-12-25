@@ -166,7 +166,7 @@ class PackageTests(unittest.TestCase):
             with zipfile.ZipFile(io.BytesIO(archive.read("UM2API/ThirdParty.zip"))) as notices:
                 self.assertEqual(json.loads(notices.read("manifest.json")), self.manifest)
                 self.assertEqual(notices.read(self.record["path"]), b"sample license")
-                self.assertIn("JetBrainsMono/OFL.txt", notices.namelist())
+                self.assertIn("THIRD_PARTY_NOTICES.md", notices.namelist())
 
     def test_third_party_archive_includes_root_license_verbatim(self):
         self.build()
@@ -181,7 +181,6 @@ class PackageTests(unittest.TestCase):
                         [
                             "LICENSE",
                             "manifest.json",
-                            "JetBrainsMono/OFL.txt",
                             "THIRD_PARTY_NOTICES.md",
                             *[entry["path"] for entry in verify.inventory_files(self.manifest)],
                         ]

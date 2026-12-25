@@ -25,7 +25,7 @@
 
 - App 只使用隔离 `LOCALAPPDATA`，不读取真实 `%LOCALAPPDATA%\Chat2API`。
 - 假网关由 App 以 `UM_DESKTOP_GATEWAY_BIN` 拉起，监听 `127.0.0.1:7998`，与 8000/8001 分离。
-- 假网关实现 `/health`、`/admin/models`、`/admin/connection`、`/admin/um/services`、`/admin/um/login-rounds`、`/admin/um/logs`、`/admin/model-context/probes`、`/admin/auth/status`、`/admin/auth/verify`、`/admin/um/maintenance`、`/v1/models`、`/v1/chat/completions`、`POST /admin/shutdown`。
+- 假网关实现 `/health`、`/admin/models`、`/admin/connection`、`/admin/um/services`、`/admin/um/login-rounds`、`/admin/um/logs`、`/admin/auth/status`、`/admin/auth/verify`、`/admin/um/maintenance`、`/v1/models`、`/v1/chat/completions`、`POST /admin/shutdown`。
 - 本轮只停止记录的 App PID 与假网关 PID；未按进程名停止真实 `um-gateway-candidate`。
 - 端口审计（`17-port-audit.png`）：`127.0.0.1:7998` 测试实例使用中；`7999` 本实例默认空闲；`8000` 本机网关已占用；`8001` 本机控制台空闲；`8002` 云端控制台空闲；`8003` 云端分享网关空闲。
 - 验收结束时只读检查：`8001` 连接被拒绝（未运行）；`8002` 连接被拒绝（未运行）；`8000` `/health` 返回 200。未删除或修改 `web/`、`usagesrv.py`、`console/`、`share/`；`git status` 只显示 `desktop/` 内本轮修改。

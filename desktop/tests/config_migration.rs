@@ -40,6 +40,7 @@ fn ordinary_config() -> DesktopConfig {
             accent: AccentMode::System,
             export_dir: None,
             request_chart_collapsed: Some(true),
+            request_model_speeds_collapsed: Some(false),
             ..Settings::default()
         },
     }

@@ -107,13 +107,144 @@ pub(crate) fn parse_log_record(line: &str) -> ParsedLogRecord {
     }
 }
 
+fn truncate_request_id(id: &str) -> String {
+    let trimmed = id.trim();
+    if trimmed.chars().count() > 12 {
+        let prefix: String = trimmed.chars().take(8).collect();
+        format!("{prefix}…")
+    } else {
+        trimmed.to_string()
+    }
+}
+
+fn format_protocol_label(protocol: &str) -> String {
+    match protocol.trim().to_ascii_lowercase().as_str() {
+        "chat" => "对话请求".to_string(),
+        "responses" => "响应请求".to_string(),
+        "messages" => "消息请求".to_string(),
+        "embeddings" => "向量请求".to_string(),
+        "" | "?" => "模型请求".to_string(),
+        _ => format!("{} 请求", protocol.trim()),
+    }
+}
+
+enum FinalOutcome {
+    Succeeded(Option<String>),
+    Failed(Option<String>),
+    Cancelled,
+    ClientDisconnected,
+}
+
+fn format_final_status(raw: &str) -> FinalOutcome {
+    let trimmed = raw.trim();
+    let lower = trimmed.to_ascii_lowercase();
+    if lower == "ok" {
+        return FinalOutcome::Succeeded(None);
+    }
+    if let Some(code) = lower
+        .strip_prefix("http")
+        .map(str::trim)
+        .filter(|c| !c.is_empty() && c.bytes().all(|b| b.is_ascii_digit()))
+    {
+        return if code == "200" {
+            FinalOutcome::Succeeded(Some("HTTP 200".to_string()))
+        } else {
+            FinalOutcome::Failed(Some(format!("HTTP {code}")))
+        };
+    }
+    if trimmed.len() == 3 && trimmed.bytes().all(|b| b.is_ascii_digit()) {
+        return if trimmed == "200" {
+            FinalOutcome::Succeeded(Some("HTTP 200".to_string()))
+        } else {
+            FinalOutcome::Failed(Some(format!("HTTP {trimmed}")))
+        };
+    }
+    match lower.as_str() {
+        "" | "?" | "failed" => FinalOutcome::Failed(None),
+        "timeout" | "idle_timeout" => FinalOutcome::Failed(Some("超时".to_string())),
+        "connect_error" => FinalOutcome::Failed(Some("连接失败".to_string())),
+        "stream_error" => FinalOutcome::Failed(Some("流式响应中断".to_string())),
+        "client_disconnect" | "client_disconnected" => FinalOutcome::ClientDisconnected,
+        "cancelled" | "canceled" => FinalOutcome::Cancelled,
+        _ => FinalOutcome::Failed(Some(trimmed.to_string())),
+    }
+}
+
+fn format_attempt_reason(raw: &str) -> String {
+    let trimmed = raw.trim();
+    match trimmed.to_ascii_lowercase().as_str() {
+        "upstream_unavailable" => "上游不可用".to_string(),
+        "timeout" | "idle_timeout" => "超时".to_string(),
+        "connect_error" => "连接失败".to_string(),
+        "stream_error" => "流式响应中断".to_string(),
+        "auth_rejected" | "unauthorized" => "鉴权被拒".to_string(),
+        "rate_limited" => "触发限流".to_string(),
+        "bad_status" | "http_5xx" => "上游异常响应".to_string(),
+        _ => trimmed.to_string(),
+    }
+}
+
+fn format_request_summary(
+    request_id: &str,
+    protocol: &str,
+    final_status: &str,
+    tries: u64,
+) -> String {
+    let proto = format_protocol_label(protocol);
+    let (headline, status_detail) = match format_final_status(final_status) {
+        FinalOutcome::Succeeded(detail) => (format!("{proto}完成"), detail),
+        FinalOutcome::Failed(detail) => (format!("{proto}失败"), detail),
+        FinalOutcome::Cancelled => (format!("{proto}已取消"), None),
+        FinalOutcome::ClientDisconnected => (format!("{proto}客户端断开"), None),
+    };
+    let mut parts = vec![headline];
+    if let Some(detail) = status_detail {
+        parts.push(detail);
+    }
+    if tries > 1 {
+        parts.push(format!("重试 {tries} 次"));
+    } else if tries == 1 {
+        parts.push("尝试 1 次".to_string());
+    }
+    let id = request_id.trim();
+    if !id.is_empty() && id != "?" {
+        parts.push(truncate_request_id(id));
+    }
+    parts.join(" · ")
+}
+
+/// Parses gateway-formatted `request_summary <id> <protocol> final=<status> tries=<n>`
+/// history lines into the same Chinese summary used for live JSON events (#224).
+pub(crate) fn format_request_summary_line(line: &str) -> Option<String> {
+    let mut parts = line.split_whitespace();
+    if parts.next()? != "request_summary" {
+        return None;
+    }
+    let request_id = parts.next()?;
+    let protocol = parts.next()?;
+    let mut final_status = "?";
+    let mut tries = 0u64;
+    for token in parts {
+        if let Some(value) = token.strip_prefix("final=") {
+            final_status = value;
+        } else if let Some(value) = token.strip_prefix("tries=") {
+            tries = value.parse().unwrap_or(0);
+        }
+    }
+    Some(format_request_summary(
+        request_id,
+        protocol,
+        final_status,
+        tries,
+    ))
+}
+
 /// Formats known structured gateway events into concise single-line summaries
 /// for the log list while preserving the full sanitized JSON in row details.
 pub(crate) fn format_json_event_summary(body: &Value) -> Option<String> {
     let event = body.get("event").and_then(Value::as_str)?;
     match event {
-        "request_summary" => Some(format!(
-            "request_summary {} {} final={} tries={}",
+        "request_summary" => Some(format_request_summary(
             body.get("request_id")
                 .and_then(Value::as_str)
                 .unwrap_or("?"),
@@ -148,17 +279,17 @@ pub(crate) fn format_json_event_summary(body: &Value) -> Option<String> {
                 None => parts.push("上游尝试".to_string()),
             }
             if let Some(protocol) = body.get("protocol").and_then(Value::as_str) {
-                parts.push(protocol.to_string());
+                parts.push(format_protocol_label(protocol));
             }
             if let Some(id) = body.get("request_id").and_then(Value::as_str) {
-                parts.push(id.to_string());
+                parts.push(truncate_request_id(id));
             }
             if let Some(reason) = body
                 .get("reason")
                 .and_then(Value::as_str)
                 .filter(|r| !r.is_empty() && *r != "unknown")
             {
-                parts.push(reason.to_string());
+                parts.push(format_attempt_reason(reason));
             }
             Some(parts.join(" · "))
         }

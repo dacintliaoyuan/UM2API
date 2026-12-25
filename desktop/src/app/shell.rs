@@ -133,7 +133,8 @@ pub fn render_title_bar(
     surface: Hsla,
     maximized: bool,
     on_close: impl Fn(&mut Window, &mut App) + Clone + 'static,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let title = TitleBar::new()
         .window_controls(!cfg!(windows))
@@ -179,7 +180,7 @@ pub fn render_title_bar(
         .bg(surface)
         .child(div().flex_1().min_w_0().child(title))
         .when(cfg!(windows), |bar| {
-            bar.child(window_buttons(maximized, on_close, cx))
+            bar.child(window_buttons(maximized, on_close, window, cx))
         })
 }
 
@@ -188,7 +189,8 @@ pub fn render_title_bar(
 fn window_buttons(
     maximized: bool,
     on_close: impl Fn(&mut Window, &mut App) + Clone + 'static,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     use gpui_kit::WindowControlArea;
     let max = if maximized {
@@ -211,48 +213,77 @@ fn window_buttons(
             WindowControlArea::Close,
         ),
     ];
-    let buttons = buttons.into_iter().map(|(id, label, icon, area)| {
-        let close = id == "close";
-        let t = cx.theme();
-        let bg = if close {
-            t.danger_hover
-        } else {
-            t.secondary_hover
-        };
-        let fg = if close {
-            t.danger_foreground
-        } else {
-            t.foreground
-        };
-        let button = h_flex()
-            .id(id)
-            .test_support()
-            .aria_label(label)
-            .h_full()
-            .w(px(34.))
-            .justify_center()
-            .flex_shrink_0()
-            .window_control_area(area)
-            // Windows can deliver a client click before GPUI's caption hit
-            // test updates. Own both halves of the close gesture so a caption
-            // click cannot also send WM_CLOSE. Leave snap and minimize native.
-            .when(close, |button| {
-                let on_close = on_close.clone();
-                button
-                    .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
-                        cx.stop_propagation();
+    let buttons = buttons
+        .into_iter()
+        .map(|(id, label, icon, area)| {
+            let close = id == "close";
+            let t = cx.theme();
+            let bg = if close {
+                t.danger_hover
+            } else {
+                t.secondary_hover
+            };
+            let fg = if close {
+                t.danger_foreground
+            } else {
+                t.foreground
+            };
+            let focus_key = match area {
+                WindowControlArea::Min => "window-btn-focus-min",
+                WindowControlArea::Max => "window-btn-focus-max",
+                WindowControlArea::Close => "window-btn-focus-close",
+                _ => "window-btn-focus-other",
+            };
+            let focus = window
+                .use_keyed_state(focus_key, cx, |_, cx| cx.focus_handle())
+                .read(cx)
+                .clone();
+            let keyboard_focused = super::components::is_keyboard_focused(&focus, window);
+            let button = h_flex()
+                .id(id)
+                .test_support()
+                .role(gpui_kit::Role::Button)
+                .aria_label(label)
+                .track_focus(&focus.tab_index(0).tab_stop(true))
+                .when(keyboard_focused, |s| s.bg(bg).text_color(fg))
+                .h_full()
+                .w(px(34.))
+                .justify_center()
+                .flex_shrink_0()
+                .window_control_area(area)
+                // Windows can deliver a client click before GPUI's caption hit
+                // test updates. Own both halves of the close gesture so a caption
+                // click cannot also send WM_CLOSE. Leave snap and minimize native.
+                .when(close, |button| {
+                    let on_close = on_close.clone();
+                    button
+                        .on_mouse_down(gpui_kit::MouseButton::Left, |_, _, cx| {
+                            cx.stop_propagation();
+                        })
+                        .on_click(move |_, window, cx| {
+                            cx.stop_propagation();
+                            on_close(window, cx);
+                        })
+                })
+                .when(!close, |button| {
+                    button.on_key_down(move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if super::components::is_activate_key(event) {
+                            cx.stop_propagation();
+                            match area {
+                                WindowControlArea::Min => window.minimize_window(),
+                                WindowControlArea::Max => window.zoom_window(),
+                                _ => {}
+                            }
+                        }
                     })
-                    .on_click(move |_, window, cx| {
-                        cx.stop_propagation();
-                        on_close(window, cx);
-                    })
+                })
+                .hover(move |s| s.bg(bg).text_color(fg))
+                .tooltip(move |w, cx| Tooltip::new(label).build(w, cx));
+            super::components::inline_action(format!("caption-{id}"), icon, move |glyph| {
+                button.child(glyph.size(px(16.)))
             })
-            .hover(move |s| s.bg(bg).text_color(fg))
-            .tooltip(move |w, cx| Tooltip::new(label).build(w, cx));
-        super::components::inline_action(format!("caption-{id}"), icon, move |glyph| {
-            button.child(glyph.size(px(16.)))
         })
-    });
+        .collect::<Vec<_>>();
     h_flex()
         .id("window-controls")
         .test_support()
@@ -346,7 +377,8 @@ fn nav_item(
     collapsed: bool,
     reveal: f32,
     on_select: Option<Rc<dyn Fn(Page, &mut Window, &mut App)>>,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let handler = on_select.clone();
     let label = page.label();
@@ -366,11 +398,21 @@ fn nav_item(
         cx.theme().muted_foreground
     };
     let ink = cx.theme().foreground;
+    let focus = window
+        .use_keyed_state(format!("nav-focus-{}", page.key()), cx, |_, cx| {
+            cx.focus_handle()
+        })
+        .read(cx)
+        .clone();
+    let keyboard_focused = super::components::is_keyboard_focused(&focus, window);
 
     let row = h_flex()
         .id(format!("nav-{}", page.key()))
         .test_support()
+        .role(gpui_kit::Role::Button)
         .aria_label(label)
+        .aria_selected(selected)
+        .track_focus(&focus.tab_index(0).tab_stop(true))
         .w_full()
         .h(row_height)
         .text_color(text_color)
@@ -385,9 +427,7 @@ fn nav_item(
         } else {
             gpui_kit::transparent_black()
         })
-        .when(selected && acrylic, |this| {
-            this.border_1().border_color(theme::panel_border(cx))
-        })
+        .when(keyboard_focused, |style| style.bg(hover_bg).text_color(ink))
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg).text_color(ink))
         .active(move |style| style.bg(pressed))
@@ -435,7 +475,8 @@ fn nav_group(
     collapsed: bool,
     reveal: f32,
     on_select: Option<Rc<dyn Fn(Page, &mut Window, &mut App)>>,
-    cx: &App,
+    window: &mut Window,
+    cx: &mut App,
 ) -> impl IntoElement {
     let mut rows = v_flex().w_full().flex_shrink_0().gap(px(2.));
     for item in Page::ALL.into_iter().filter(|item| item.group() == group) {
@@ -447,6 +488,7 @@ fn nav_group(
             collapsed,
             reveal,
             on_select.clone(),
+            window,
             cx,
         ));
     }
@@ -491,6 +533,7 @@ impl RenderOnce for Sidebar {
                 self.collapsed,
                 reveal,
                 on_select.clone(),
+                window,
                 cx,
             ))
             // Use empty space before shrinking the account and status area.
@@ -503,6 +546,7 @@ impl RenderOnce for Sidebar {
                 self.collapsed,
                 reveal,
                 on_select,
+                window,
                 cx,
             ))
             .child(
@@ -604,8 +648,8 @@ mod tests {
     struct TitleBarFixture;
 
     impl Render for TitleBarFixture {
-        fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            render_title_bar(gpui_kit::transparent_black(), false, |_, _| {}, cx)
+        fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+            render_title_bar(gpui_kit::transparent_black(), false, |_, _| {}, window, cx)
         }
     }
 

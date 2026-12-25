@@ -13,15 +13,26 @@ pub(crate) fn grip(
     min: f32,
     max: f32,
     dragging: bool,
+    window: &mut gpui_kit::Window,
     cx: &mut Context<ConsoleApp>,
 ) -> impl IntoElement {
     let app = cx.weak_entity();
     let ink = cx.theme().muted_foreground;
     let active = cx.theme().primary;
+    let focus = window
+        .use_keyed_state("sidebar-resize-focus", cx, |_, cx| cx.focus_handle())
+        .read(cx)
+        .clone();
+    let keyboard_focused = crate::app::components::is_keyboard_focused(&focus, window);
+    let highlight = dragging || keyboard_focused;
+    let focus_bg = cx.theme().secondary_hover;
     div()
         .id("sidebar-resize")
         .test_support()
-        .aria_label("拖动调整侧栏宽度，双击恢复默认")
+        .role(gpui_kit::Role::Splitter)
+        .aria_label("调整侧栏宽度（左右方向键微调，双击或回车恢复默认）")
+        .track_focus(&focus.tab_index(0).tab_stop(true))
+        .when(keyboard_focused, |d| d.bg(focus_bg))
         .group("sidebar-grip")
         .absolute()
         .top_0()
@@ -38,10 +49,39 @@ pub(crate) fn grip(
                 .w(px(2.))
                 .h(px(32.))
                 .rounded_full()
-                .when(dragging, |bar| bar.bg(active))
-                .when(!dragging, |bar| {
+                .when(highlight, |bar| bar.bg(active))
+                .when(!highlight, |bar| {
                     bar.group_hover("sidebar-grip", |h| h.bg(ink))
                 }),
+        )
+        .on_key_down(
+            cx.listener(move |app, event: &gpui_kit::KeyDownEvent, _, cx| {
+                if crate::app::components::has_shortcut_modifier(event) {
+                    return;
+                }
+                const STEP: f32 = 12.;
+                match event.keystroke.key.as_str() {
+                    "left" => {
+                        app.rail.cancel(true);
+                        app.rail_width = (app.rail_width - STEP).clamp(min, max);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "right" => {
+                        app.rail.cancel(true);
+                        app.rail_width = (app.rail_width + STEP).clamp(min, max);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    "home" | "enter" | "0" => {
+                        app.rail.cancel(true);
+                        app.rail_width = theme::SIDEBAR_EXPANDED_WIDTH.clamp(min, max);
+                        cx.notify();
+                        cx.stop_propagation();
+                    }
+                    _ => {}
+                }
+            }),
         )
         .on_mouse_down(
             MouseButton::Left,

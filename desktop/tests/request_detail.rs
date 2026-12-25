@@ -316,7 +316,9 @@ fn retry_steps_expand_with_each_retry_and_logs_keep_only_this_request() {
         detail.body
     );
     assert!(
-        detail.log_text.contains("request_summary"),
+        detail.log_text.contains("对话请求完成")
+            && detail.log_text.contains("重试 2 次")
+            && !detail.log_text.contains("request_summary"),
         "{}",
         detail.log_text
     );

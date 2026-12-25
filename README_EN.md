@@ -161,7 +161,9 @@ The app uses `UM2API-update.json` and its signature `UM2API-update.json.sig` for
 
 ## Development and Operations
 
-Regular users do not need this section. The desktop app, the existing local source route, and the cloud route are independent; source development and acceptance do not replace final candidate acceptance.
+Regular users do not need this section. Source development and acceptance do not replace final candidate acceptance.
+
+> **As of 2026-12-25 the cloud feature has moved to the private repository `UM2API-Cloud` (#214)**: the cloud console 8002, sharing gateway 8003, broker, `um-cloud-deploy/`, `share/`, `web/`, and the `um-store` / `um-ops` crates are no longer in this repository.
 
 ### Desktop Development
 
@@ -176,19 +178,18 @@ $env:UM_DESKTOP_GATEWAY_BIN = (Resolve-Path 'rust/target/debug/um-gateway-candid
 .\desktop\target\debug\um-desktop.exe
 ```
 
-The desktop app manages its own loopback instance and does not take over local `8000/8001` or cloud `8002/8003`. A development build reads local configuration; use the scripts in [desktop/README.md](desktop/README.md) for isolated drills.
+The desktop app manages its own loopback instance and does not take over local `8000/8001`. A development build reads local configuration; use the scripts in [desktop/README.md](desktop/README.md) for isolated drills.
 
 ### Existing Local and Cloud Routes
 
-- Cloud `8002/8003` console and sharing API: [um-cloud-deploy/README.md](um-cloud-deploy/README.md), [SHARING.md](SHARING.md), [cloud onboarding](docs/agents/cloud-onboarding.md). Both the old Windows local sharing chain and the local `8000/8001` web console deployment are retired.
 - Architecture, product, and design boundaries: [GLOSSARY.md](GLOSSARY.md), [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md), [ADR 0016](docs/adr/0016-retire-local-web-console.md), [ADR 0018](docs/adr/0018-desktop-gpui-kit-and-six-page-architecture.md), [ADR 0019](docs/adr/0019-desktop-um-account-change-and-sign-out.md), [ADR 0020](docs/adr/0020-desktop-temporary-content-capture.md), [ADR 0021](docs/adr/0021-desktop-gateway-maintenance.md).
 - Plan, progress, and release notes: [UM2API v1.0.0 plan](docs/um2api-v1/README.md), [decisions](docs/um2api-v1/decisions.md), [progress](docs/um2api-v1/progress.md), [RC.2 release notes](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.2).
 
 ### Repository and Verification
 
-- `desktop/` is the standalone desktop app; `rust/` holds the production gateway and cloud console; `web/` is the cloud TypeScript/Vite frontend; `scripts/` holds verification and check scripts; `share/` and `um-cloud-deploy/` hold the cloud sharing chain and Linux deployment tools; `docs/`, `tests/`, and `assets/` hold documentation, regression tests, and icon source files.
+- `desktop/` is the standalone desktop app; `rust/` holds the production local gateway (the `um-gateway` core keeps its `Role::Cloud` capability for `UM2API-Cloud`); `scripts/` holds verification and check scripts; `docs/`, `tests/`, and `assets/` hold documentation, regression tests, and icon source files.
 - Documentation and line-ending checks from the repository root: `python scripts/check_line_endings.py`, `python scripts/check_docs_references.py`, `git -c core.whitespace=cr-at-eol diff --check`.
-- The full gate entry is `scripts/check.sh`; for a first setup, run `bash scripts/install-hooks.sh`. For the desktop test entry and targeted frontend, Python, and Rust checks, see [desktop/README.md](desktop/README.md), [web/README.md](web/README.md), and [scripts/check.sh](scripts/check.sh). Real UM sign-in, clean Windows testing, and formal releases still require separate acceptance.
+- The full gate entry is `scripts/check.sh`; for a first setup, run `bash scripts/install-hooks.sh`. For the desktop test entry and targeted Python and Rust checks, see [desktop/README.md](desktop/README.md) and [scripts/check.sh](scripts/check.sh). Real UM sign-in, clean Windows testing, and formal releases still require separate acceptance.
 
 ## Attribution and Licensing
 
@@ -196,12 +197,13 @@ The current desktop app uses GPUI Kit (`longbridge/gpui-kit`) and the Lucide ico
 
 Third-party code, fonts and icons retain their licenses and notices in their respective directories.
 
-- [web/LICENSE](web/LICENSE)
 - [Third-party components and attribution](THIRD_PARTY_NOTICES.md)
-- [Font and third-party notices](web/public/fonts/NOTICE.txt), [MiSans license](web/public/fonts/MiSans-license.pdf), [JetBrains Mono license](web/public/fonts/jetbrains-mono/OFL.txt)
-- [rolling-number license text](web/public/licenses/rolling-number.txt)
-- [console icon source notes](assets/console-icon-source/README.md), [cloud icon source notes](assets/cloud-console-icon-source/README.md)
+- [console icon source notes](assets/console-icon-source/README.md)
 - [desktop icon provenance and license notes](desktop/README.md#图标)
+
+Cloud-side licenses (`web/LICENSE`, fonts and `web/public/licenses/`) moved to `UM2API-Cloud`.
+`THIRD_PARTY_NOTICES.md` is a historical license audit record; its references to moved paths are
+kept as history and do not describe the current build closure.
 
 ### Third-Party and License Scope
 

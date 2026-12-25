@@ -19,7 +19,6 @@ use gpui_kit::{div, App, IntoElement, ParentElement, Styled, Window};
 pub enum Column {
     Name,
     Declared,
-    Verified,
     First,
     Rate,
 }
@@ -43,7 +42,6 @@ impl Column {
                 Self::Rate => x.rate.cmp(&y.rate),
                 Self::Name => x.name.cmp(&y.name),
                 Self::Declared => tokens(&x.context).cmp(&tokens(&y.context)),
-                Self::Verified => tokens(&x.probe_summary).cmp(&tokens(&y.probe_summary)),
             };
             cmp.then_with(|| a.id.cmp(&b.id))
         });
@@ -56,7 +54,6 @@ pub struct ModelTableEntry {
     pub id: String,
     pub name: String,
     pub context: String,
-    pub probe_summary: String,
     pub first: Option<u64>,
     pub rate: Option<u64>,
     pub selected: bool,
@@ -218,16 +215,9 @@ impl ListDelegate for ModelTableDelegate {
                         )
                         .child(value_cell("context", &entry.id, "声明", entry.context, cx))
                         .child(value_cell(
-                            "probe-summary",
-                            &entry.id,
-                            "实测",
-                            entry.probe_summary,
-                            cx,
-                        ))
-                        .child(value_cell(
                             "first",
                             &entry.id,
-                            "首字",
+                            "首字耗时",
                             entry
                                 .first
                                 .map(|v| format!("{v} ms"))
@@ -237,10 +227,10 @@ impl ListDelegate for ModelTableDelegate {
                         .child(value_cell(
                             "rate",
                             &entry.id,
-                            "整次",
+                            "输出速度（整次平均）",
                             entry
                                 .rate
-                                .map(|v| format!("{:.1} Token/s", v as f64 / 10.))
+                                .map(|v| format!("{:.1} Token/秒", v as f64 / 10.))
                                 .unwrap_or_else(|| "未知".into()),
                             cx,
                         )),
@@ -286,10 +276,10 @@ fn value_cell(key: &str, id: &str, title: &str, value: String, cx: &App) -> impl
                 })
         })
         .font_family(cx.theme().mono_font_family.clone())
-        .w(if key == "first" || key == "rate" {
-            metric(cx, 106., 106.)
-        } else {
-            metric(cx, 136., 136.)
+        .w(match key {
+            "first" => metric(cx, 106., 106.),
+            "rate" => metric(cx, 148., 148.),
+            _ => metric(cx, 136., 136.),
         })
         .flex_shrink_0()
         .text_right()
@@ -346,24 +336,13 @@ pub fn table_header(
         .child(
             h_flex()
                 .justify_end()
-                .w(metric(cx, 136., 136.))
-                .child(header("floor", "实测下界", Column::Verified))
-                .child(super::info_button(
-                    "models-context-help",
-                    "实测下界说明",
-                    "实测下界仅表示已验证的 Token 数，目录声明不代表调用成功。",
-                )),
+                .w(metric(cx, 106., 106.))
+                .child(header("first", "首字耗时", Column::First)),
         )
         .child(
             h_flex()
                 .justify_end()
-                .w(metric(cx, 106., 106.))
-                .child(header("first", "首字", Column::First)),
-        )
-        .child(
-            h_flex()
-                .justify_end()
-                .w(metric(cx, 106., 106.))
-                .child(header("rate", "整次速度", Column::Rate)),
+                .w(metric(cx, 148., 148.))
+                .child(header("rate", "输出速度（整次平均）", Column::Rate)),
         )
 }

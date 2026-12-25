@@ -308,7 +308,8 @@ impl SettingsPage {
                             if let Some(page) = weak.upgrade() {
                                 page.update(cx, |p, cx| p.toggle_capture(cx));
                             }
-                        }),
+                        })
+                        .secondary(),
                 )
                 .into_any_element(),
         )
@@ -344,7 +345,8 @@ impl SettingsPage {
                 "开始记录"
             })
             .disabled(state.busy || state.checking)
-            .on_click(cx.listener(|p, _, _, cx| p.toggle_capture(cx)));
+            .on_click(cx.listener(|p, _, _, cx| p.toggle_capture(cx)))
+            .secondary();
         v_flex()
             .gap_2()
             .pb_2()

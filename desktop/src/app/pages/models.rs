@@ -1,26 +1,22 @@
-//! The model catalog page (#173): the authoritative UM catalog, the measured
-//! context lower bound and the explicit batch context probe.
+//! The model catalog page (#173): the authoritative UM catalog and the model
+//! speed test.
 //!
-//! Refreshing the catalog is a read-only action and never starts a probe. The probe
-//! is submitted only from the explicit 「开始探测」 action after the page-local
-//! selection; the page then polls the gateway snapshot until the batch is no longer
-//! running. The history starts collapsed.
+//! Refreshing the catalog is a read-only action and never starts a test. The
+//! history starts collapsed.
 
 mod speed;
 
-use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::time::Duration;
 
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::{List, ListState};
 use gpui_kit::component::scroll::ScrollableElement as _;
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{div, Context, Entity, IntoElement, ParentElement, Render, Styled, Task, Window};
-use serde_json::Value;
 
 use crate::app::components::model_table::{
     table_header, Column, ModelTableDelegate, ModelTableEntry,
@@ -32,25 +28,21 @@ use crate::app::components::refresh_button;
 use crate::app::services::Services;
 use crate::clipboard;
 use crate::models::{
-    catalog_failure, clear_probe_selection, parse_probe_snapshot, probe_failure, refresh_catalog,
-    select_all_probes, toggle_probe_model, CatalogReader, CatalogView, HttpCatalogReader,
-    HttpProbeClient, ProbeClient, ProbeRow, ProbeView,
+    catalog_failure, refresh_catalog, CatalogReader, CatalogView, HttpCatalogReader,
 };
 use crate::overview::Tone;
 
-/// The two read seams the page uses. The real HTTP clients are the default; the
-/// window tests inject fakes.
+/// The read seam the page uses. The real HTTP client is the default; the window
+/// tests inject a fake.
 #[derive(Clone)]
 pub struct ModelSources {
     pub catalog: Arc<dyn CatalogReader>,
-    pub probe: Arc<dyn ProbeClient>,
 }
 
 impl ModelSources {
     pub fn http() -> Self {
         Self {
             catalog: Arc::new(HttpCatalogReader::new()),
-            probe: Arc::new(HttpProbeClient::new()),
         }
     }
 }
@@ -63,12 +55,9 @@ pub struct ModelsPage {
     services: Arc<Services>,
     sources: ModelSources,
     catalog: Option<CatalogView>,
-    probe: Option<ProbeView>,
     selection: Vec<String>,
-    probe_batch: Option<Vec<String>>,
     catalog_loading: bool,
     manual_catalog_refresh: bool,
-    probe_loading: bool,
     copied_model: Option<String>,
     copy_error: Option<String>,
     copied_reset: Option<Task<()>>,
@@ -101,12 +90,9 @@ impl ModelsPage {
             services,
             sources,
             catalog: None,
-            probe: None,
             selection: Vec::new(),
-            probe_batch: None,
             catalog_loading: false,
             manual_catalog_refresh: false,
-            probe_loading: false,
             copied_model: None,
             copy_error: None,
             copied_reset: None,
@@ -129,10 +115,9 @@ impl ModelsPage {
         self.spawn_refresh_loop(cx);
     }
 
-    /// Reads the catalog and the probe snapshot once, without starting a probe.
+    /// Reads the catalog once, without starting a test.
     pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
         self.read_catalog(cx);
-        self.read_probe_snapshot(cx);
     }
 
     pub fn services(&self) -> Arc<Services> {
@@ -142,13 +127,13 @@ impl ModelsPage {
     pub(crate) fn recent_issues(&self) -> crate::recent_issues::ModelIssues {
         if !self.services.gateway_running() {
             // 网关停机时没有发起模型读取，避免把同一次停机再计为刷新失败。
-            return crate::recent_issues::ModelIssues::new(None, None);
+            return crate::recent_issues::ModelIssues::new(None);
         }
-        crate::recent_issues::ModelIssues::new(self.catalog.as_ref(), self.probe.as_ref())
+        crate::recent_issues::ModelIssues::new(self.catalog.as_ref())
     }
 
     pub(crate) fn testing(&self) -> bool {
-        self.speed.running || self.probe.as_ref().is_some_and(|p| p.running)
+        self.speed.running
     }
 
     pub(crate) fn reload_test_history(&mut self, cx: &mut Context<Self>) {
@@ -160,7 +145,6 @@ impl ModelsPage {
             speed::Speed::load(&self.services.paths.instance_dir.join("model-speed.jsonl"));
         self.speed.standard = standard;
         self.sync_table(cx);
-        self.read_probe_snapshot(cx);
         cx.notify();
     }
 
@@ -178,7 +162,7 @@ impl ModelsPage {
                         (seconds as u64, true)
                     } else {
                         // 「关闭自动刷新」 keeps the loop parked; manual refresh
-                        // and the probe poll loop still read on demand.
+                        // still reads on demand.
                         (30, false)
                     }
                 })
@@ -190,7 +174,6 @@ impl ModelsPage {
                 .update(cx, |this, cx| {
                     if enabled && !this.services.is_paused() {
                         this.read_catalog(cx);
-                        this.read_probe_snapshot(cx);
                     }
                 })
                 .is_ok();
@@ -254,259 +237,12 @@ impl ModelsPage {
         .detach();
     }
 
-    fn read_probe_snapshot(&mut self, cx: &mut Context<Self>) {
-        if !self.services.gateway_running() {
-            self.probe_loading = false;
-            self.probe = Some(probe_failure(
-                "本机网关未运行，暂不读取上下文探测".to_string(),
-                self.probe.as_ref(),
-            ));
-            self.sync_table(cx);
-            cx.notify();
-            return;
-        }
-        let token = match self.services.control_token() {
-            Ok(token) => token,
-            Err(reason) => {
-                self.probe_loading = false;
-                self.probe = Some(probe_failure(reason, self.probe.as_ref()));
-                self.sync_table(cx);
-                cx.notify();
-                return;
-            }
-        };
-        let client = Arc::clone(&self.sources.probe);
-        let base = self.services.base_url();
-        let batch = self.probe_batch.clone();
-        let catalog = self.catalog.clone();
-        let previous = self.probe.clone();
-        self.probe_loading = true;
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { client.read_probes(&base, &token) })
-                .await;
-            this.update(cx, |this, cx| {
-                let next = match result {
-                    Ok(payload) => {
-                        parse_probe_snapshot(&payload, batch.as_deref(), catalog.as_ref())
-                            .unwrap_or_else(|reason| probe_failure(reason, previous.as_ref()))
-                    }
-                    Err(reason) => probe_failure(reason, previous.as_ref()),
-                };
-                this.probe = Some(next);
-                this.probe_loading = false;
-                this.prune_selection();
-                this.sync_table(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn start_probe(&mut self, cx: &mut Context<Self>) {
-        if self.speed.running || self.probe.as_ref().is_some_and(|p| p.running) {
-            return;
-        }
-        self.speed.status.clear();
-        if self.selection.is_empty() {
-            self.set_probe_status("请先勾选要探测的模型".to_string(), Tone::Warn);
-            cx.notify();
-            return;
-        }
-        if !self.services.gateway_running() {
-            self.set_probe_status("本机网关未运行，无法发起上下文探测".to_string(), Tone::Bad);
-            cx.notify();
-            return;
-        }
-        let token = match self.services.control_token() {
-            Ok(token) => token,
-            Err(reason) => {
-                self.set_probe_status(format!("控制令牌不可用：{reason}"), Tone::Bad);
-                cx.notify();
-                return;
-            }
-        };
-        let selection = self.selection.clone();
-        let batch = selection.clone();
-        let client = Arc::clone(&self.sources.probe);
-        let base = self.services.base_url();
-        self.probe_batch = Some(batch.clone());
-        self.ensure_probe_view();
-        if let Some(probe) = &mut self.probe {
-            probe.status = format!("正在提交上下文探测：{} 个模型", selection.len());
-            probe.tone = Tone::Neutral;
-            probe.running = true;
-            probe.stop_requested = false;
-            probe.progress = format!("已完成 0/{} · 排队 {}", selection.len(), selection.len());
-        }
-        self.sync_table(cx);
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let start = {
-                let client = Arc::clone(&client);
-                let base = base.clone();
-                let token = token.clone();
-                let batch = batch.clone();
-                cx.background_spawn(async move { client.start_probes(&base, &token, &batch) })
-                    .await
-            };
-            let started = this
-                .update(cx, |this, cx| match start {
-                    Ok(payload) => {
-                        let queued = payload
-                            .get("queued")
-                            .and_then(Value::as_u64)
-                            .unwrap_or(batch.len() as u64);
-                        if let Some(probe) = &mut this.probe {
-                            probe.status = format!("已提交上下文探测：{queued} 个模型按顺序执行");
-                            probe.tone = Tone::Neutral;
-                            probe.running = true;
-                            probe.stop_requested = false;
-                            probe.progress = format!("已完成 0/{} · 排队 {queued}", batch.len());
-                        }
-                        this.sync_table(cx);
-                        cx.notify();
-                        true
-                    }
-                    Err(reason) => {
-                        let mut view = probe_view_with_status(
-                            format!("上下文探测启动失败：{reason}"),
-                            Tone::Bad,
-                            this.probe.as_ref(),
-                        );
-                        view.running = false;
-                        view.stop_requested = false;
-                        this.probe = Some(view);
-                        this.sync_table(cx);
-                        cx.notify();
-                        false
-                    }
-                })
-                .unwrap_or(false);
-            if !started {
-                return;
-            }
-            loop {
-                let read = {
-                    let client = Arc::clone(&client);
-                    let base = base.clone();
-                    let token = token.clone();
-                    cx.background_spawn(async move { client.read_probes(&base, &token) })
-                        .await
-                };
-                let running = this
-                    .update(cx, |this, cx| {
-                        let next = match read {
-                            Ok(payload) => parse_probe_snapshot(
-                                &payload,
-                                this.probe_batch.as_deref(),
-                                this.catalog.as_ref(),
-                            )
-                            .unwrap_or_else(|reason| probe_failure(reason, this.probe.as_ref())),
-                            Err(reason) => probe_failure(reason, this.probe.as_ref()),
-                        };
-                        if batch.len() > 1
-                            && !next.running
-                            && !next.stop_requested
-                            && next.tone != Tone::Bad
-                        {
-                            this.batch_finished(cx);
-                        }
-                        this.probe = Some(next);
-                        this.probe_loading = false;
-                        this.prune_selection();
-                        this.sync_table(cx);
-                        cx.notify();
-                        this.probe
-                            .as_ref()
-                            .map(|probe| probe.running)
-                            .unwrap_or(false)
-                    })
-                    .unwrap_or(false);
-                if !running {
-                    break;
-                }
-                cx.background_executor()
-                    .timer(Duration::from_millis(500))
-                    .await;
-            }
-        })
-        .detach();
-    }
-
     fn stop_probe(&mut self, cx: &mut Context<Self>) {
         if self.speed.running {
             self.speed.stopping = true;
             self.speed.status = "已请求停止，当前请求结束后停止测速".into();
             cx.notify();
-            return;
         }
-        if !self.services.gateway_running() {
-            self.set_probe_status("本机网关未运行，无法停止上下文探测".to_string(), Tone::Bad);
-            cx.notify();
-            return;
-        }
-        let token = match self.services.control_token() {
-            Ok(token) => token,
-            Err(reason) => {
-                self.set_probe_status(format!("控制令牌不可用：{reason}"), Tone::Bad);
-                cx.notify();
-                return;
-            }
-        };
-        let client = Arc::clone(&self.sources.probe);
-        let base = self.services.base_url();
-        self.set_probe_status("正在请求停止…".to_string(), Tone::Warn);
-        self.sync_table(cx);
-        cx.notify();
-
-        cx.spawn(async move |this, cx| {
-            let result = cx
-                .background_spawn(async move { client.stop_probes(&base, &token) })
-                .await;
-            this.update(cx, |this, cx| {
-                match result {
-                    Ok(payload) => {
-                        let stopped = payload
-                            .get("stopped")
-                            .and_then(Value::as_bool)
-                            .unwrap_or(false);
-                        if stopped {
-                            this.set_probe_status(
-                                "已请求停止：在途请求返回后不再开始后续模型".to_string(),
-                                Tone::Warn,
-                            );
-                            if let Some(probe) = &mut this.probe {
-                                probe.stop_requested = true;
-                                probe.running = true;
-                            }
-                        } else {
-                            this.set_probe_status(
-                                "当前没有运行中的探测批次".to_string(),
-                                Tone::Neutral,
-                            );
-                            if let Some(probe) = &mut this.probe {
-                                probe.stop_requested = false;
-                                probe.running = false;
-                            }
-                        }
-                    }
-                    Err(reason) => {
-                        this.set_probe_status(format!("停止失败：{reason}"), Tone::Bad);
-                    }
-                }
-                this.sync_table(cx);
-                cx.notify();
-            })
-            .ok();
-        })
-        .detach();
-    }
-
-    fn retry_probe(&mut self, cx: &mut Context<Self>) {
-        self.read_probe_snapshot(cx);
     }
 
     pub(crate) fn show_history(&mut self, cx: &mut Context<Self>) {
@@ -537,24 +273,42 @@ impl ModelsPage {
     }
 
     fn toggle_model(&mut self, id: &str, cx: &mut Context<Self>) {
-        if self.testing() {
+        if self.testing() || id.is_empty() {
             return;
         }
-        let rows = self.probe_rows();
-        toggle_probe_model(&mut self.selection, &rows, id);
+        match self.selection.iter().position(|model| model == id) {
+            Some(index) => {
+                self.selection.remove(index);
+            }
+            None => {
+                if self.has_catalog_model(id) {
+                    self.selection.push(id.to_string());
+                }
+            }
+        }
         self.sync_table(cx);
         cx.notify();
     }
 
     fn select_all_models(&mut self, cx: &mut Context<Self>) {
-        let rows = self.probe_rows();
-        select_all_probes(&mut self.selection, &rows, self.catalog.as_ref());
+        let ids: Vec<String> = self
+            .catalog
+            .as_ref()
+            .map(|catalog| {
+                catalog
+                    .models
+                    .iter()
+                    .map(|model| model.id.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        self.selection = ids;
         self.sync_table(cx);
         cx.notify();
     }
 
     fn clear_selection(&mut self, cx: &mut Context<Self>) {
-        clear_probe_selection(&mut self.selection);
+        self.selection.clear();
         self.sync_table(cx);
         cx.notify();
     }
@@ -594,84 +348,23 @@ impl ModelsPage {
         cx.notify();
     }
 
-    fn prune_selection(&mut self) {
-        let rows = self.probe_rows();
-        self.selection
-            .retain(|id| rows.iter().any(|row| &row.model_id == id));
-    }
-
-    fn probe_rows(&self) -> Vec<ProbeRow> {
-        let mut rows: Vec<ProbeRow> = self
-            .catalog
+    fn has_catalog_model(&self, id: &str) -> bool {
+        self.catalog
             .as_ref()
-            .map(|catalog| {
-                catalog
-                    .models
-                    .iter()
-                    .map(|model| ProbeRow {
-                        model_id: model.id.clone(),
-                        name: model.name.clone(),
-                        state: "未测".to_string(),
-                        summary: "尚未执行上下文探测".to_string(),
-                        tone: Tone::Neutral,
-                        selected: false,
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(probe) = &self.probe {
-            for row in &probe.rows {
-                // A probe record can outlive its model. Only rows that the
-                // catalog actually renders are eligible for the next batch.
-                if let Some(known) = rows.iter_mut().find(|known| known.model_id == row.model_id) {
-                    *known = row.clone();
-                }
-            }
-        }
-        rows
+            .is_some_and(|catalog| catalog.models.iter().any(|model| model.id == id))
     }
 
-    fn ensure_probe_view(&mut self) {
-        if self.probe.is_some() {
-            return;
-        }
-        let rows = self.probe_rows();
-        self.probe = Some(ProbeView {
-            status: "尚未执行上下文探测".to_string(),
-            tone: Tone::Neutral,
-            running: false,
-            stop_requested: false,
-            progress: String::new(),
-            budget: "请求预算：不可用".to_string(),
-            rows,
-            history: Vec::new(),
+    fn prune_selection(&mut self) {
+        let catalog = self.catalog.as_ref();
+        self.selection.retain(|id| {
+            catalog.is_some_and(|catalog| catalog.models.iter().any(|model| &model.id == id))
         });
     }
 
-    fn set_probe_status(&mut self, status: String, tone: Tone) {
-        self.ensure_probe_view();
-        if let Some(probe) = &mut self.probe {
-            probe.status = status;
-            probe.tone = tone;
-        }
-    }
-
     fn table_entries(&self) -> Vec<ModelTableEntry> {
-        let probe_by_id: BTreeMap<&str, &ProbeRow> = self
-            .probe
-            .as_ref()
-            .map(|probe| {
-                probe
-                    .rows
-                    .iter()
-                    .map(|row| (row.model_id.as_str(), row))
-                    .collect()
-            })
-            .unwrap_or_default();
         let mut entries = Vec::new();
         if let Some(catalog) = &self.catalog {
             for model in &catalog.models {
-                let probe = probe_by_id.get(model.id.as_str());
                 let last = self
                     .speed
                     .samples
@@ -684,15 +377,6 @@ impl ModelsPage {
                     id: model.id.clone(),
                     name: model.name.clone(),
                     context: model.context.clone(),
-                    probe_summary: probe
-                        .map(|row| {
-                            if let Some(value) = row.summary.strip_prefix('≥') {
-                                format!("≥ {value}")
-                            } else {
-                                row.state.clone()
-                            }
-                        })
-                        .unwrap_or_else(|| "未测".into()),
                     selected: self.selection.iter().any(|id| id == &model.id),
                     testing: self.testing(),
                     copied: self.copied_model.as_deref() == Some(model.id.as_str()),
@@ -764,28 +448,6 @@ impl ModelsPage {
     }
 }
 
-fn probe_view_with_status(status: String, tone: Tone, previous: Option<&ProbeView>) -> ProbeView {
-    match previous {
-        Some(previous) => ProbeView {
-            status,
-            tone,
-            rows: previous.rows.clone(),
-            history: previous.history.clone(),
-            ..previous.clone()
-        },
-        None => ProbeView {
-            status,
-            tone,
-            running: false,
-            stop_requested: false,
-            progress: String::new(),
-            budget: "请求预算：不可用".to_string(),
-            rows: Vec::new(),
-            history: Vec::new(),
-        },
-    }
-}
-
 impl Render for ModelsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let list_state = self.ensure_list_state(window, cx);
@@ -815,60 +477,9 @@ impl Render for ModelsPage {
         };
         let model_count = self.catalog.as_ref().map_or(0, |c| c.models.len());
 
-        let probe_status = self
-            .probe
-            .as_ref()
-            .filter(|p| {
-                p.running || p.stop_requested || p.tone != Tone::Neutral || !p.history.is_empty()
-            })
-            .map(|probe| probe.status.clone())
-            .unwrap_or_default();
-        let probe_tone = self
-            .probe
-            .as_ref()
-            .map(|probe| probe.tone)
-            .unwrap_or(Tone::Neutral);
-        let probe_progress = self
-            .probe
-            .as_ref()
-            .map(|probe| probe.progress.clone())
-            .unwrap_or_default();
-        let probe_budget = self
-            .probe
-            .as_ref()
-            .map(|probe| probe.budget.clone())
-            .unwrap_or_else(|| "请求预算：不可用".to_string());
-        let probe_running = self
-            .probe
-            .as_ref()
-            .map(|probe| probe.running)
-            .unwrap_or(false);
-        let probe_stop_requested = self
-            .probe
-            .as_ref()
-            .map(|probe| probe.stop_requested)
-            .unwrap_or(false);
-        let probe_history = self
-            .probe
-            .as_ref()
-            .map(|probe| probe.history.clone())
-            .unwrap_or_default();
-        let mut history: Vec<_> = self
-            .speed
-            .samples
-            .iter()
-            .rev()
-            .map(|s| s.history())
-            .collect();
-        history.extend(probe_history);
         let speed = &self.speed;
-        let showing_speed = speed.running
-            || (!probe_running && probe_tone != Tone::Bad && !speed.status.is_empty());
-        let mut status = if showing_speed {
-            speed.status.clone()
-        } else {
-            probe_status
-        };
+        let history: Vec<_> = speed.samples.iter().rev().map(|s| s.history()).collect();
+        let mut status = speed.status.clone();
         if let Some(error) = &speed.error {
             if !status.is_empty() {
                 status.push_str(" · ");
@@ -887,6 +498,7 @@ impl Render for ModelsPage {
                     "快速测速 · 1 次"
                 })
                 .dropdown_caret(true)
+                .secondary()
                 .into_any_element()
         } else {
             picker(
@@ -925,12 +537,6 @@ impl Render for ModelsPage {
             }
         };
         let weak = cx.entity().downgrade();
-        let on_start = move |_window: &mut Window, cx: &mut gpui_kit::App| {
-            if let Some(page) = weak.upgrade() {
-                page.update(cx, |page, cx| page.start_probe(cx));
-            }
-        };
-        let weak = cx.entity().downgrade();
         let on_stop = move |_window: &mut Window, cx: &mut gpui_kit::App| {
             if let Some(page) = weak.upgrade() {
                 page.update(cx, |page, cx| page.stop_probe(cx));
@@ -955,13 +561,6 @@ impl Render for ModelsPage {
             }
         };
         let weak = cx.entity().downgrade();
-        let on_retry = move |_window: &mut Window, cx: &mut gpui_kit::App| {
-            if let Some(page) = weak.upgrade() {
-                page.update(cx, |page, cx| page.retry_probe(cx));
-            }
-        };
-
-        let weak = cx.entity().downgrade();
         let header = table_header(cx, self.sort, self.descending, move |column, cx| {
             if let Some(page) = weak.upgrade() {
                 page.update(cx, |page, cx| {
@@ -978,8 +577,6 @@ impl Render for ModelsPage {
         let catalog_table = div()
             .w_full()
             .rounded_lg()
-            .border_1()
-            .border_color(crate::app::theme::panel_border(cx))
             .bg(crate::app::theme::panel_surface(cx))
             .overflow_hidden()
             // Let the table take the height left by the tools and history.
@@ -1073,37 +670,17 @@ impl Render for ModelsPage {
                                     mode,
                                     model_count,
                                     status,
-                                    if showing_speed {
-                                        Tone::Neutral
-                                    } else {
-                                        probe_tone
-                                    },
-                                    if showing_speed {
-                                        speed.progress.clone()
-                                    } else {
-                                        probe_progress
-                                    },
-                                    if showing_speed {
-                                        String::new()
-                                    } else {
-                                        probe_budget
-                                    },
-                                    speed.running || probe_running,
-                                    if speed.running {
-                                        speed.stopping
-                                    } else {
-                                        probe_stop_requested
-                                    },
+                                    speed.progress.clone(),
+                                    speed.running,
+                                    speed.stopping,
                                     selection_count,
                                     history,
                                     history_expanded,
                                 )
-                                .on_start(on_start)
                                 .on_stop(on_stop)
                                 .on_select_all(on_select_all)
                                 .on_clear_selection(on_clear_selection)
                                 .on_toggle_history(on_toggle_history)
-                                .on_retry(on_retry)
                                 .on_speed(on_speed),
                             )
                             .when(history_expanded, |list| {
@@ -1127,7 +704,8 @@ impl Render for ModelsPage {
                                                                 id.clone(),
                                                             ),
                                                         )
-                                                    })),
+                                                    }))
+                                                    .secondary(),
                                             )
                                         },
                                     ),

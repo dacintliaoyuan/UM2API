@@ -17,31 +17,17 @@ jobs:
         with:
           python-version: "3.14"
 
-      - uses: actions/setup-node@v7
-        id: node
-        if: ${{ !cancelled() && steps.source.outcome == 'success' }}
-        with:
-          node-version: "22"
-          cache: npm
-          cache-dependency-path: web/package-lock.json
-
       - name: Install Python dependencies
         id: python-deps
         if: ${{ !cancelled() && steps.python.outcome == 'success' }}
         run: python -m pip install --upgrade pip requests ruff cryptography PyYAML
 
-      - name: Install web dependencies
-        id: web-deps
-        if: ${{ !cancelled() && steps.node.outcome == 'success' }}
-        working-directory: web
-        run: npm ci
-
-      - name: Fast checks and frontend contracts
-        if: ${{ !cancelled() && steps.python-deps.outcome == 'success' && steps.web-deps.outcome == 'success' }}
+      - name: Fast checks
+        if: ${{ !cancelled() && steps.python-deps.outcome == 'success' }}
         run: bash scripts/check.sh
 
       - name: Full Python suite
-        if: ${{ !cancelled() && steps.python-deps.outcome == 'success' && steps.web-deps.outcome == 'success' }}
+        if: ${{ !cancelled() && steps.python-deps.outcome == 'success' }}
         run: python -m unittest discover -s tests -p "test_*.py"
 
       - name: Packaging, notices and update signatures
@@ -59,11 +45,6 @@ jobs:
         if: ${{ !cancelled() && steps.desktop-deps.outcome == 'success' }}
         timeout-minutes: 25
         run: bash scripts/check-desktop.sh --no-fail-fast
-
-      - name: Cloud console gate
-        if: ${{ !cancelled() && steps.web-deps.outcome == 'success' }}
-        working-directory: web
-        run: npm run check:cloud-console
 
   rust:
     runs-on: ubuntu-latest

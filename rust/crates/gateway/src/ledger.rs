@@ -313,8 +313,6 @@ impl Ledger {
         }
     }
 
-    pub(crate) fn is_desktop(&self) -> bool { self.desktop }
-
     pub(crate) fn latest_performance(&self)->(Option<u64>,Option<f64>){
         *self.latest.lock().unwrap_or_else(|e|e.into_inner())
     }

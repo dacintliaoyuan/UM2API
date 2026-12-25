@@ -522,15 +522,13 @@ class CollectRustNoticesTests(unittest.TestCase):
             (fixture.tmp / "out-second" / "manifest.json").read_bytes(),
         )
 
-    def test_default_targets_match_five_product_combinations(self) -> None:
+    def test_default_targets_match_product_combinations(self) -> None:
         self.assertEqual(
             [(target.package, target.manifest, target.target) for target in tool.DEFAULT_TARGETS],
             [
                 ("um-desktop", "desktop/Cargo.toml", "x86_64-pc-windows-msvc"),
                 ("um-gateway", "rust/Cargo.toml", "x86_64-pc-windows-msvc"),
-                ("um-console", "rust/Cargo.toml", "x86_64-pc-windows-msvc"),
                 ("um-gateway", "rust/Cargo.toml", "x86_64-unknown-linux-gnu"),
-                ("um-console", "rust/Cargo.toml", "x86_64-unknown-linux-gnu"),
             ],
         )
 

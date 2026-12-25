@@ -182,18 +182,21 @@ impl SettingsPage {
                                 cx.notify();
                             })),
                     )
-                    .child(Button::new("limits-default").label("恢复默认值").on_click(
-                        cx.listener(move |page, _, window, cx| {
-                            for (input, default) in page.limits.inputs.iter().zip(defaults) {
-                                input.update(cx, |i, cx| {
-                                    i.set_value(default.to_string(), window, cx)
-                                });
-                            }
-                            page.limits.feedback =
-                                Some(("已填入默认值，保存后应用".into(), Tone::Neutral));
-                            cx.notify();
-                        }),
-                    )),
+                    .child(
+                        Button::new("limits-default")
+                            .label("恢复默认值")
+                            .on_click(cx.listener(move |page, _, window, cx| {
+                                for (input, default) in page.limits.inputs.iter().zip(defaults) {
+                                    input.update(cx, |i, cx| {
+                                        i.set_value(default.to_string(), window, cx)
+                                    });
+                                }
+                                page.limits.feedback =
+                                    Some(("已填入默认值，保存后应用".into(), Tone::Neutral));
+                                cx.notify();
+                            }))
+                            .secondary(),
+                    ),
             );
         }
         group.when_some(self.limits.feedback.clone(), |group, (text, tone)| {

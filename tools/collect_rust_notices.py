@@ -53,9 +53,7 @@ class Target:
 DEFAULT_TARGETS: tuple[Target, ...] = (
     Target("um-desktop", "desktop/Cargo.toml", "x86_64-pc-windows-msvc"),
     Target("um-gateway", "rust/Cargo.toml", "x86_64-pc-windows-msvc"),
-    Target("um-console", "rust/Cargo.toml", "x86_64-pc-windows-msvc"),
     Target("um-gateway", "rust/Cargo.toml", "x86_64-unknown-linux-gnu"),
-    Target("um-console", "rust/Cargo.toml", "x86_64-unknown-linux-gnu"),
 )
 
 

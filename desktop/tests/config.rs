@@ -67,6 +67,7 @@ fn non_default_settings() -> Settings {
         launch_at_login: true,
         export_dir: Some(PathBuf::from("D:/exports")),
         request_chart_collapsed: Some(true),
+        request_model_speeds_collapsed: Some(false),
     }
 }
 
@@ -577,7 +578,8 @@ fn invalid_setting_values_fall_back_with_reasons() {
             "accent":"sepia",
             "launch_at_login":"yes",
             "export_dir":42,
-            "request_chart_collapsed":"auto"
+            "request_chart_collapsed":"auto",
+            "request_model_speeds_collapsed":"auto"
         }"#,
     )
     .expect("invalid settings are warnings, not load failures");
@@ -597,6 +599,7 @@ fn invalid_setting_values_fall_back_with_reasons() {
         "launch_at_login",
         "export_dir",
         "request_chart_collapsed",
+        "request_model_speeds_collapsed",
     ] {
         assert!(
             warnings.iter().any(|warning| warning.contains(field)),

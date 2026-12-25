@@ -15,6 +15,7 @@ pub mod theme;
 use std::sync::Arc;
 use std::time::Duration;
 
+use gpui_kit::component::button::ButtonVariants as _;
 use gpui_kit::component::{h_flex, v_flex, ActiveTheme};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
@@ -1089,6 +1090,7 @@ impl Render for ConsoleApp {
                 gpui_kit::transparent_black(),
                 window.is_maximized(),
                 on_close,
+                window,
                 cx,
             ))
             .when_some(self.tray_error.as_ref(), |root, message| {
@@ -1110,7 +1112,8 @@ impl Render for ConsoleApp {
                                     cx.listener(|this, _, window, cx| {
                                         this.request_quit(window, cx)
                                     }),
-                                ),
+                                )
+                                .secondary(),
                         ),
                 )
             })
@@ -1147,12 +1150,11 @@ impl Render for ConsoleApp {
                                     )
                                     .compact()
                                     .label("知道了")
-                                    .on_click(cx.listener(
-                                        |this, _, _, cx| {
-                                            this.update_notice = None;
-                                            cx.notify();
-                                        },
-                                    )),
+                                    .on_click(cx.listener(|this, _, _, cx| {
+                                        this.update_notice = None;
+                                        cx.notify();
+                                    }))
+                                    .secondary(),
                                 ),
                         )
                     })
@@ -1163,9 +1165,8 @@ impl Render for ConsoleApp {
                             h_flex().px_3().child(
                                 gpui_kit::component::button::Button::new("evidence-back")
                                     .label("返回")
-                                    .on_click(
-                                        cx.listener(|app, _, _, cx| app.return_to_origin(cx)),
-                                    ),
+                                    .on_click(cx.listener(|app, _, _, cx| app.return_to_origin(cx)))
+                                    .secondary(),
                             ),
                         )
                     })
@@ -1177,12 +1178,14 @@ impl Render for ConsoleApp {
                             .items_stretch()
                             .relative()
                             .child(
+                                // 根容器已绘制唯一一层 theme::shell_surface(&config, cx)；
+                                // 侧栏与标题栏统一传 transparent_black() 透出同一层底，避免半透明材质下双层 alpha 叠加（#218）。
                                 Sidebar::new(self.page, collapsed, gpui_kit::transparent_black())
                                     .expansion(rail)
                                     .expanded_width(rail_width)
                                     .when(!forced, |sidebar| sidebar.on_toggle(on_toggle))
                                     .on_select(on_select)
-                                    .account(self.account_entry(collapsed, cx)),
+                                    .account(self.account_entry(collapsed, window, cx)),
                             )
                             .child(
                                 div()
@@ -1203,6 +1206,7 @@ impl Render for ConsoleApp {
                                     min_width,
                                     max_width,
                                     self.rail_grab.is_some(),
+                                    window,
                                     cx,
                                 ))
                             }),

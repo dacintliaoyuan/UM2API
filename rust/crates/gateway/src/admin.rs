@@ -2,38 +2,24 @@
 //!
 //! The desktop App reads one loopback port. These handlers expose the local
 //! management facts the App needs without assembling a second console host: the UM
-//! model catalog, the in-process context probes, the gateway service state, the
-//! login-round history the gateway already writes, the bounded service log and the
-//! connection hints. Every handler is loopback + control-token protected by
-//! `control_allowed` in the router.
+//! model catalog, the gateway service state, the login-round history the gateway
+//! already writes, the bounded service log and the connection hints. Every handler
+//! is loopback + control-token protected by `control_allowed` in the router.
 
-use std::collections::BTreeMap;
 use std::fs;
 use std::io::{Read, Seek, SeekFrom};
 use std::net::SocketAddr;
-use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::thread;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::path::Path;
+use std::sync::Mutex;
+use std::time::{SystemTime, UNIX_EPOCH};
 
-use serde::{Deserialize, Serialize};
-use serde_json::{json, Map, Value};
+use serde_json::{json, Value};
 
 use crate::config::GatewayConfig;
 use crate::error::GatewayError;
 use crate::login::history::{read_records, sanitize_reason};
 use crate::readonly::ProxyState;
-use crate::retention_lock::RetentionLock;
 
-/// The declared-context probe ladder, in input characters.
-pub const PROBE_INPUT_STEPS: [i64; 4] = [4000, 16000, 64000, 256000];
-/// One probe request caps its output at this many tokens.
-pub const PROBE_MAX_TOKENS: i64 = 64;
-/// Probe history entries kept per model.
-pub const PROBE_HISTORY_MAX: usize = 20;
-/// Default probe batch request budget.
-pub const PROBE_DEFAULT_MAX_REQUESTS: i64 = 20;
 /// The largest log page the admin read returns.
 pub const LOG_MAX_LIMIT: i64 = 200;
 /// The bounded tail the admin log read scans.
@@ -44,87 +30,16 @@ pub const LOGIN_ROUND_MAX_LIMIT: i64 = 400;
 const LOG_SOURCE: &str = "chat2api";
 const LOG_SOURCES: [&str; 1] = [LOG_SOURCE];
 const LOG_LEVELS: [&str; 6] = ["error", "warn", "info", "debug", "unknown", "raw"];
-const CONTEXT_LIMIT_MARKERS: [&str; 8] = [
-    "context length",
-    "maximum context",
-    "max context",
-    "input length",
-    "too long",
-    "length limit",
-    "token limit",
-    "上下文",
-];
-pub(crate) const PROBE_TIMEOUT: Duration = Duration::from_secs(90);
-
-/// One upstream context-probe answer.
-pub(crate) enum ProbeCall {
-    Response { status: u16, body: Value },
-    Failure(&'static str),
-}
-
-/// One in-memory probe record per model.
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ProbeRecord {
-    status: String,
-    observed_floor: Option<i64>,
-    observed_ceiling: Option<i64>,
-    attempts: i64,
-    last_run: Option<String>,
-    last_success: Option<String>,
-    last_error: Option<String>,
-    token_evidence: Option<i64>,
-    history: Vec<ProbeHistory>,
-}
-
-#[derive(Debug, Clone, Default, Serialize, Deserialize)]
-struct ProbeHistory {
-    status: String,
-    observed_floor: Option<i64>,
-    observed_ceiling: Option<i64>,
-    attempts: i64,
-    last_run: Option<String>,
-    last_success: Option<String>,
-    last_error: Option<String>,
-    token_evidence: Option<i64>,
-    reason: Option<String>,
-}
-
-#[derive(Debug, Serialize, Deserialize)]
-struct ProbeStateFile {
-    version: u32,
-    records: BTreeMap<String, ProbeRecord>,
-}
-
-#[derive(Debug, Clone, Default)]
-struct ProbeRun {
-    cancel: Arc<AtomicBool>,
-}
 
 /// The admin read state shared by every request of this gateway process.
 pub struct AdminState {
     bound_addr: Mutex<Option<SocketAddr>>,
-    records: Arc<Mutex<BTreeMap<String, ProbeRecord>>>,
-    run: Arc<Mutex<Option<ProbeRun>>>,
-    last_stop: Arc<Mutex<Option<String>>>,
-    budget: Mutex<(i64, i64)>,
-    state_file: Option<PathBuf>,
-    state_error: Arc<Mutex<Option<String>>>,
-    desktop_instance: bool,
 }
 
 impl AdminState {
-    pub fn new(config: &GatewayConfig) -> Self {
-        let state_file = config.effective_model_probe_state_file();
-        let (records, state_error) = load_probe_state(state_file.as_deref());
+    pub fn new() -> Self {
         Self {
             bound_addr: Mutex::new(None),
-            records: Arc::new(Mutex::new(records)),
-            run: Arc::new(Mutex::new(None)),
-            last_stop: Arc::new(Mutex::new(None)),
-            budget: Mutex::new((PROBE_DEFAULT_MAX_REQUESTS, PROBE_MAX_TOKENS)),
-            state_file,
-            state_error: Arc::new(Mutex::new(state_error)),
-            desktop_instance: config.desktop_instance,
         }
     }
 
@@ -134,183 +49,6 @@ impl AdminState {
 
     pub fn bound_addr(&self) -> Option<SocketAddr> {
         *self.bound_addr.lock().expect("admin bound addr poisoned")
-    }
-
-    fn last_test(&self, model_id: &str) -> Value {
-        let records = self.records.lock().expect("admin records poisoned");
-        records
-            .get(model_id)
-            .map(probe_record_json)
-            .unwrap_or(Value::Null)
-    }
-
-    fn reload_desktop_probe_state(
-        &self,
-    ) -> Option<(BTreeMap<String, ProbeRecord>, Option<String>)> {
-        if !self.desktop_instance {
-            return None;
-        }
-        let path = self.state_file.as_deref()?;
-        match RetentionLock::acquire(path) {
-            Ok(_lock) => Some(load_probe_state(Some(path))),
-            Err(error) => Some((
-                BTreeMap::new(),
-                Some(format!("probe_state_sync_unreadable: {error}")),
-            )),
-        }
-    }
-
-    fn sync_desktop_probe_state_without_run_lock(&self) {
-        let Some((records, state_error)) = self.reload_desktop_probe_state() else {
-            return;
-        };
-        *self.records.lock().expect("admin records poisoned") = records;
-        *self.state_error.lock().expect("admin state error poisoned") = state_error;
-    }
-
-    fn sync_desktop_probe_state(&self) {
-        if !self.desktop_instance {
-            return;
-        }
-        let run = self.run.lock().expect("admin run poisoned");
-        if run.is_some() {
-            return;
-        }
-        self.sync_desktop_probe_state_without_run_lock();
-    }
-
-    /// The probe history and queue. With a state file the history survives a
-    /// gateway restart; without one it is process-local.
-    pub fn probes_snapshot(&self) -> Value {
-        self.sync_desktop_probe_state();
-        let run = self.run.lock().expect("admin run poisoned");
-        let running = run.is_some();
-        let records = self.records.lock().expect("admin records poisoned");
-        let queue: Vec<Value> = records
-            .iter()
-            .filter(|(_, record)| matches!(record.status.as_str(), "pending" | "running"))
-            .map(|(model_id, record)| json!({"model_id": model_id, "status": record.status}))
-            .collect();
-        let rows: Vec<Value> = records
-            .iter()
-            .map(|(model_id, record)| {
-                let mut row = probe_record_json(record);
-                row["model_id"] = json!(model_id);
-                row
-            })
-            .collect();
-        let budget = *self.budget.lock().expect("admin budget poisoned");
-        json!({
-            "status": "ok",
-            "running": running,
-            "queue": queue,
-            "records": rows,
-            "steps": PROBE_INPUT_STEPS,
-            "budget": {"max_requests": budget.0, "max_tokens": budget.1},
-            "stop_requested": self.last_stop.lock().expect("admin stop poisoned").is_some(),
-            "state_error": self
-                .state_error
-                .lock()
-                .expect("admin state error poisoned")
-                .clone(),
-            "note": "探测历史保存在实例数据目录；无路径时只在进程内，网关重启后为空",
-        })
-    }
-
-    /// Queue one probe batch and run it on a background thread.
-    pub fn start_probes(
-        &self,
-        proxy: Arc<ProxyState>,
-        models: Vec<String>,
-        max_requests: i64,
-        max_tokens: i64,
-        retest: bool,
-    ) -> Result<Value, GatewayError> {
-        let mut deduplicated = Vec::new();
-        for model in models {
-            if model.is_empty() {
-                return Err(GatewayError::invalid_request(
-                    "models must contain non-empty model ids",
-                ));
-            }
-            if !deduplicated.contains(&model) {
-                deduplicated.push(model);
-            }
-        }
-        if deduplicated.is_empty() {
-            return Err(GatewayError::invalid_request(
-                "models must be a non-empty array",
-            ));
-        }
-        let cancel = Arc::new(AtomicBool::new(false));
-        let mut run = self.run.lock().expect("admin run poisoned");
-        if run.is_some() {
-            return Err(GatewayError::new(
-                409,
-                "A context probe batch is already running",
-                "probe_run_in_progress",
-            ));
-        }
-        self.sync_desktop_probe_state_without_run_lock();
-        *self.last_stop.lock().expect("admin stop poisoned") = None;
-        *self.budget.lock().expect("admin budget poisoned") = (max_requests, max_tokens);
-        let mut queued = 0;
-        {
-            let mut records = self.records.lock().expect("admin records poisoned");
-            for model_id in &deduplicated {
-                let record = records.entry(model_id.clone()).or_default();
-                if !retest && record.status == "verified" {
-                    continue;
-                }
-                record.status = "pending".to_string();
-                record.last_error = None;
-                queued += 1;
-            }
-        }
-        *run = Some(ProbeRun {
-            cancel: Arc::clone(&cancel),
-        });
-        drop(run);
-        let records = Arc::clone(&self.records);
-        let run_slot = Arc::clone(&self.run);
-        let last_stop = Arc::clone(&self.last_stop);
-        let state_file = self.state_file.clone();
-        let state_error = Arc::clone(&self.state_error);
-        let thread_models = deduplicated.clone();
-        if let Err(error) = thread::Builder::new()
-            .name("um-context-probes".to_string())
-            .spawn(move || {
-                run_probe_batch(
-                    proxy,
-                    records,
-                    run_slot,
-                    last_stop,
-                    state_file,
-                    state_error,
-                    thread_models,
-                    cancel,
-                    max_requests,
-                    max_tokens,
-                    retest,
-                );
-            })
-        {
-            *self.run.lock().expect("admin run poisoned") = None;
-            return Err(GatewayError::new(
-                500,
-                format!("cannot start the context probe runner: {error}"),
-                "probe_runner_unavailable",
-            ));
-        }
-        self.persist();
-        Ok(json!({
-            "status": "started",
-            "queued": queued,
-            "models": deduplicated,
-            "max_requests": max_requests,
-            "max_tokens": max_tokens,
-            "note": "探测在网关进程内按步进顺序执行；DELETE 停止后续请求",
-        }))
     }
 
     /// The gateway reports itself as the only UM service; the App supervises
@@ -367,404 +105,6 @@ impl AdminState {
         }))
     }
 
-    /// Queue one probe batch from the admin request body.
-    pub fn start_probes_from_body(
-        &self,
-        proxy: Arc<ProxyState>,
-        body: &Map<String, Value>,
-    ) -> Result<Value, GatewayError> {
-        let allowed = ["models", "max_requests", "max_tokens", "retest"];
-        if let Some(unknown) = body.keys().find(|key| !allowed.contains(&key.as_str())) {
-            return Err(GatewayError::invalid_request(format!(
-                "unknown field: {unknown}"
-            )));
-        }
-        let models = match body.get("models") {
-            Some(Value::Array(items)) => {
-                let mut models = Vec::new();
-                for item in items {
-                    let Some(model) = item.as_str().filter(|model| !model.is_empty()) else {
-                        return Err(GatewayError::invalid_request(
-                            "models must be an array of non-empty model ids",
-                        ));
-                    };
-                    models.push(model.to_string());
-                }
-                models
-            }
-            _ => {
-                return Err(GatewayError::invalid_request(
-                    "models must be a non-empty array",
-                ))
-            }
-        };
-        if models.is_empty() {
-            return Err(GatewayError::invalid_request(
-                "models must be a non-empty array",
-            ));
-        }
-        let max_requests =
-            bounded_probe_int(body, "max_requests", PROBE_DEFAULT_MAX_REQUESTS, 1, 20)?;
-        let max_tokens =
-            bounded_probe_int(body, "max_tokens", PROBE_MAX_TOKENS, 1, PROBE_MAX_TOKENS)?;
-        let retest = match body.get("retest") {
-            None => false,
-            Some(Value::Bool(value)) => *value,
-            Some(_) => return Err(GatewayError::invalid_request("retest must be a boolean")),
-        };
-        self.start_probes(proxy, models, max_requests, max_tokens, retest)
-    }
-
-    /// Stop the queued models after the in-flight request returns.
-    pub fn stop_probes(&self) -> Value {
-        let mut run = self.run.lock().expect("admin run poisoned");
-        let stopped = match run.as_mut() {
-            Some(run) => {
-                run.cancel.store(true, Ordering::SeqCst);
-                true
-            }
-            None => false,
-        };
-        *self.last_stop.lock().expect("admin stop poisoned") =
-            stopped.then(|| "stopped_by_user".to_string());
-        json!({
-            "status": if stopped { "stopping" } else { "idle" },
-            "stopped": stopped,
-            "note": if stopped {
-                "已请求停止；在途请求返回后不再发起后续探测"
-            } else {
-                "当前没有运行中的探测批次"
-            },
-        })
-    }
-
-    fn persist(&self) {
-        persist_probe_records(self.state_file.as_deref(), &self.records, &self.state_error);
-    }
-}
-
-fn load_probe_state(path: Option<&Path>) -> (BTreeMap<String, ProbeRecord>, Option<String>) {
-    let Some(path) = path else {
-        return (BTreeMap::new(), None);
-    };
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return (BTreeMap::new(), None)
-        }
-        Err(error) => {
-            return (
-                BTreeMap::new(),
-                Some(format!("probe_state_unreadable: {error}")),
-            )
-        }
-    };
-    let state = match serde_json::from_str::<ProbeStateFile>(&text) {
-        Ok(state) if state.version == 1 => state,
-        Ok(_) => {
-            return (
-                BTreeMap::new(),
-                Some("probe_state_unsupported_version".to_string()),
-            )
-        }
-        Err(error) => {
-            return (
-                BTreeMap::new(),
-                Some(format!("probe_state_invalid: {error}")),
-            )
-        }
-    };
-    let mut records = state.records;
-    for record in records.values_mut() {
-        if matches!(record.status.as_str(), "pending" | "running") {
-            record.status = "incomplete".to_string();
-            record.last_error = Some("process_exit".to_string());
-            record
-                .history
-                .push(history_from(record, Some("process_exit")));
-            trim_history(record);
-        }
-    }
-    (records, None)
-}
-
-fn persist_probe_records(
-    path: Option<&Path>,
-    records: &Mutex<BTreeMap<String, ProbeRecord>>,
-    state_error: &Mutex<Option<String>>,
-) {
-    let Some(path) = path else {
-        return;
-    };
-    let records = records.lock().expect("admin records poisoned").clone();
-    let result = (|| -> std::io::Result<()> {
-        if let Some(parent) = path
-            .parent()
-            .filter(|parent| !parent.as_os_str().is_empty())
-        {
-            fs::create_dir_all(parent)?;
-        }
-        let _retention =
-            crate::retention_lock::RetentionLock::acquire(path).map_err(std::io::Error::other)?;
-        let state = ProbeStateFile {
-            version: 1,
-            records,
-        };
-        let text = serde_json::to_string(&state)
-            .map_err(|error| std::io::Error::new(std::io::ErrorKind::InvalidData, error))?;
-        fs::write(path, text)
-    })();
-    *state_error.lock().expect("admin state error poisoned") = match result {
-        Ok(()) => None,
-        Err(error) => Some(format!("probe_state_write_failed: {error}")),
-    };
-}
-
-fn probe_record_json(record: &ProbeRecord) -> Value {
-    json!({
-        "status": record.status,
-        "observed_floor": record.observed_floor,
-        "observed_ceiling": record.observed_ceiling,
-        "attempts": record.attempts,
-        "last_run": record.last_run,
-        "last_success": record.last_success,
-        "last_error": record.last_error,
-        "token_evidence": record.token_evidence,
-        "history": record.history.iter().map(probe_history_json).collect::<Vec<_>>(),
-    })
-}
-
-fn probe_history_json(entry: &ProbeHistory) -> Value {
-    json!({
-        "status": entry.status,
-        "observed_floor": entry.observed_floor,
-        "observed_ceiling": entry.observed_ceiling,
-        "attempts": entry.attempts,
-        "last_run": entry.last_run,
-        "last_success": entry.last_success,
-        "last_error": entry.last_error,
-        "token_evidence": entry.token_evidence,
-        "reason": entry.reason,
-    })
-}
-
-fn history_from(record: &ProbeRecord, reason: Option<&str>) -> ProbeHistory {
-    ProbeHistory {
-        status: record.status.clone(),
-        observed_floor: record.observed_floor,
-        observed_ceiling: record.observed_ceiling,
-        attempts: record.attempts,
-        last_run: record.last_run.clone(),
-        last_success: record.last_success.clone(),
-        last_error: record.last_error.clone(),
-        token_evidence: record.token_evidence,
-        reason: reason.map(str::to_string),
-    }
-}
-
-#[allow(clippy::too_many_arguments)]
-fn run_probe_batch(
-    proxy: Arc<ProxyState>,
-    records: Arc<Mutex<BTreeMap<String, ProbeRecord>>>,
-    run_slot: Arc<Mutex<Option<ProbeRun>>>,
-    last_stop: Arc<Mutex<Option<String>>>,
-    state_file: Option<PathBuf>,
-    state_error: Arc<Mutex<Option<String>>>,
-    models: Vec<String>,
-    cancel: Arc<AtomicBool>,
-    max_requests: i64,
-    max_tokens: i64,
-    retest: bool,
-) {
-    let mut used = 0i64;
-    let mut stop_reason: Option<String> = None;
-    for (index, model_id) in models.iter().enumerate() {
-        if cancel.load(Ordering::SeqCst) {
-            stop_reason = Some("stopped_by_user".to_string());
-        }
-        if stop_reason.is_some() {
-            mark_cancelled(&records, &models[index..], stop_reason.as_deref());
-            persist_probe_records(state_file.as_deref(), &records, &state_error);
-            break;
-        }
-        let pending_steps = {
-            let mut records = records.lock().expect("admin records poisoned");
-            let record = records.entry(model_id.clone()).or_default();
-            record.status = "running".to_string();
-            let floor = record.observed_floor;
-            PROBE_INPUT_STEPS
-                .iter()
-                .copied()
-                .filter(|step| retest || floor.map_or(true, |floor| *step > floor))
-                .collect::<Vec<_>>()
-        };
-        if pending_steps.is_empty() {
-            let mut guard = records.lock().expect("admin records poisoned");
-            if let Some(record) = guard.get_mut(model_id) {
-                record.status = "verified".to_string();
-                record
-                    .history
-                    .push(history_from(record, Some("already_covered")));
-                trim_history(record);
-            }
-            drop(guard);
-            persist_probe_records(state_file.as_deref(), &records, &state_error);
-            continue;
-        }
-        let mut completed = true;
-        for step in pending_steps {
-            if cancel.load(Ordering::SeqCst) {
-                stop_reason = Some("stopped_by_user".to_string());
-                completed = false;
-                break;
-            }
-            if used >= max_requests {
-                stop_reason = Some("budget_exhausted".to_string());
-                completed = false;
-                break;
-            }
-            used += 1;
-            {
-                let mut records = records.lock().expect("admin records poisoned");
-                if let Some(record) = records.get_mut(model_id) {
-                    record.attempts += 1;
-                    record.last_run = Some(now_iso());
-                }
-            }
-            match proxy.probe_chat(model_id, step, max_tokens) {
-                ProbeCall::Failure(reason) => {
-                    let mut records = records.lock().expect("admin records poisoned");
-                    if let Some(record) = records.get_mut(model_id) {
-                        record.last_error = Some(format!("transient:{reason}"));
-                    }
-                    completed = false;
-                    break;
-                }
-                ProbeCall::Response { status, body } if status < 400 => {
-                    let mut records = records.lock().expect("admin records poisoned");
-                    if let Some(record) = records.get_mut(model_id) {
-                        record.observed_floor = Some(step);
-                        record.last_success = Some(now_iso());
-                        record.last_error = None;
-                        if let Some(tokens) = prompt_tokens(&body) {
-                            if record.token_evidence.map_or(true, |stored| tokens > stored) {
-                                record.token_evidence = Some(tokens);
-                            }
-                        }
-                    }
-                }
-                ProbeCall::Response { status, body } => {
-                    let mut records = records.lock().expect("admin records poisoned");
-                    if let Some(record) = records.get_mut(model_id) {
-                        if context_limit_exceeded(status, &body) {
-                            record.status = "failed".to_string();
-                            record.observed_ceiling = Some(step);
-                            record.last_error = Some("ContextLimitRefused".to_string());
-                        } else {
-                            record.last_error = Some(format!("HTTP{status}"));
-                        }
-                    }
-                    completed = false;
-                    break;
-                }
-            }
-        }
-        {
-            let mut records = records.lock().expect("admin records poisoned");
-            if let Some(record) = records.get_mut(model_id) {
-                if completed {
-                    record.status = "verified".to_string();
-                    record.last_error = None;
-                } else if record.status != "failed" {
-                    record.status = if stop_reason.as_deref() == Some("stopped_by_user") {
-                        "cancelled".to_string()
-                    } else {
-                        "failed".to_string()
-                    };
-                }
-                let reason = stop_reason.as_deref().or(if completed {
-                    Some("probe_completed")
-                } else {
-                    None
-                });
-                record.history.push(history_from(record, reason));
-                trim_history(record);
-            }
-        }
-        persist_probe_records(state_file.as_deref(), &records, &state_error);
-        if stop_reason.is_some() {
-            mark_cancelled(&records, &models[index + 1..], stop_reason.as_deref());
-            persist_probe_records(state_file.as_deref(), &records, &state_error);
-            break;
-        }
-    }
-    if let Some(reason) = &stop_reason {
-        *last_stop.lock().expect("admin stop poisoned") = Some(reason.clone());
-    }
-    *run_slot.lock().expect("admin run poisoned") = None;
-}
-
-fn mark_cancelled(
-    records: &Arc<Mutex<BTreeMap<String, ProbeRecord>>>,
-    models: &[String],
-    reason: Option<&str>,
-) {
-    let mut records = records.lock().expect("admin records poisoned");
-    for model_id in models {
-        if let Some(record) = records.get_mut(model_id) {
-            if !matches!(record.status.as_str(), "pending" | "running") {
-                continue;
-            }
-            record.status = "cancelled".to_string();
-            record.last_error = reason.map(str::to_string);
-            record.history.push(history_from(record, reason));
-            trim_history(record);
-        }
-    }
-}
-
-fn trim_history(record: &mut ProbeRecord) {
-    if record.history.len() > PROBE_HISTORY_MAX {
-        let excess = record.history.len() - PROBE_HISTORY_MAX;
-        record.history.drain(..excess);
-    }
-}
-
-fn prompt_tokens(body: &Value) -> Option<i64> {
-    body.get("usage")
-        .and_then(|usage| usage.get("prompt_tokens"))
-        .and_then(Value::as_i64)
-}
-
-fn context_limit_exceeded(status: u16, body: &Value) -> bool {
-    if !matches!(status, 400 | 413 | 422) {
-        return false;
-    }
-    let text = body.to_string().to_ascii_lowercase();
-    CONTEXT_LIMIT_MARKERS
-        .iter()
-        .any(|marker| text.contains(marker))
-}
-
-fn bounded_probe_int(
-    body: &Map<String, Value>,
-    name: &str,
-    default: i64,
-    minimum: i64,
-    maximum: i64,
-) -> Result<i64, GatewayError> {
-    match body.get(name) {
-        None => Ok(default),
-        Some(Value::Number(number)) => match number.as_i64() {
-            Some(value) if (minimum..=maximum).contains(&value) => Ok(value),
-            _ => Err(GatewayError::invalid_request(format!(
-                "{name} must be an integer in {minimum}..{maximum}"
-            ))),
-        },
-        Some(_) => Err(GatewayError::invalid_request(format!(
-            "{name} must be an integer in {minimum}..{maximum}"
-        ))),
-    }
 }
 
 fn epoch_now() -> f64 {
@@ -776,10 +116,6 @@ fn epoch_now() -> f64 {
 
 fn epoch_millis() -> i64 {
     (epoch_now() * 1000.0).round() as i64
-}
-
-fn now_iso() -> String {
-    chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
 }
 
 /// The durable login-round history the gateway already writes (#115/#116).
@@ -1388,7 +724,6 @@ pub fn model_catalog(proxy: &ProxyState, raw_target: &str) -> Result<Value, Gate
         Some(_) => return Err(GatewayError::invalid_request("fresh must be 1 or 0")),
     };
     let (payload, _marker) = proxy.models(fresh)?;
-    proxy.admin_state().sync_desktop_probe_state();
     let mut models = Vec::new();
     if let Some(items) = payload.get("data").and_then(Value::as_array) {
         for item in items {
@@ -1416,7 +751,8 @@ pub fn model_catalog(proxy: &ProxyState, raw_target: &str) -> Result<Value, Gate
                 "context_known": context.is_some(),
                 "efforts": efforts,
                 "default_effort": default_effort,
-                "last_test": proxy.admin_state().last_test(id),
+                // 探测已下线（#221）：契约字段保留，恒为 null。
+                "last_test": Value::Null,
             }));
         }
     }

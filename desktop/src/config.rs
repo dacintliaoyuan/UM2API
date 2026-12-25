@@ -181,6 +181,19 @@ impl RequestResult {
         }
     }
 
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::All => "全部",
+            Self::Success => "成功",
+            Self::Failed => "失败",
+            Self::Truncated => "截断",
+            Self::ClientDisconnected => "客户端断开",
+            Self::Cancelled => "已取消",
+            Self::Unknown => "未知",
+            Self::Retried => "有重试",
+        }
+    }
+
     pub fn parse(text: &str) -> Option<Self> {
         match text {
             "all" => Some(Self::All),
@@ -552,6 +565,9 @@ pub struct Settings {
     /// The request page's manual chart disclosure choice. `None` means no
     /// explicit choice yet. The request chart starts expanded.
     pub request_chart_collapsed: Option<bool>,
+    /// The request page's manual per-model speeds disclosure choice. `None`
+    /// means no explicit choice yet. The per-model table starts collapsed (#222).
+    pub request_model_speeds_collapsed: Option<bool>,
 }
 
 /// The saved appearance choice. `System` follows the Windows app theme; the two
@@ -1096,6 +1112,16 @@ fn parse_settings(body: &Value) -> (Settings, Vec<String>) {
             )),
         }
     }
+    if let Some(value) = body.get("request_model_speeds_collapsed") {
+        match value.as_bool() {
+            Some(parsed) => settings.request_model_speeds_collapsed = Some(parsed),
+            None => warnings.push(invalid_setting(
+                "request_model_speeds_collapsed",
+                "布尔值",
+                "默认收起",
+            )),
+        }
+    }
 
     (settings, warnings)
 }
@@ -1267,6 +1293,9 @@ pub fn save_to(path: &Path, config: &DesktopConfig) -> Result<(), String> {
     // Preserve the distinction between the default and a manual expansion.
     if let Some(collapsed) = settings.request_chart_collapsed {
         body["request_chart_collapsed"] = json!(collapsed);
+    }
+    if let Some(collapsed) = settings.request_model_speeds_collapsed {
+        body["request_model_speeds_collapsed"] = json!(collapsed);
     }
     if let Some(rgb) = settings.look.accent_rgb {
         body["look"]["accent_rgb"] = json!(format_rgb(rgb));

@@ -131,17 +131,6 @@ fn automatic_cleanup_uses_complete_beijing_boundaries_and_keeps_unrelated_files(
         "{\"time\":\"2026-11-14 23:59:59\",\"model\":\"old\"}\n\
          {\"time\":\"2026-11-15 00:00:00\",\"model\":\"boundary\"}\n",
     );
-    write(
-        &paths.instance_dir.join("model-context-probes.json"),
-        &serde_json::json!({
-            "version":1,
-            "records":{
-                "old":{"status":"failed","last_run":"2026-11-14T15:59:59Z","history":[]},
-                "boundary":{"status":"failed","last_run":"2026-11-14T16:00:00Z","history":[]}
-            }
-        })
-        .to_string(),
-    );
     let capture = paths.instance_dir.join("capture").join("records");
     let old_capture = "11111111111111111111111111111111";
     let boundary_capture = "22222222222222222222222222222222";
@@ -215,11 +204,13 @@ fn automatic_cleanup_uses_complete_beijing_boundaries_and_keeps_unrelated_files(
     assert!(!logs.contains("\"old\""), "{logs}");
     assert!(logs.contains("\"boundary\""), "{logs}");
     assert!(!read(&paths.instance_dir.join("model-speed.jsonl")).contains("\"old\""));
-    assert!(!read(&paths.instance_dir.join("model-context-probes.json")).contains("\"old\""));
     assert!(!capture.join(format!("{old_capture}.json")).exists());
     assert!(capture.join(format!("{boundary_capture}.json")).exists());
     assert!(capture.join(format!("{active_capture}.json")).exists());
-    assert!(foreign_capture.exists(), "non-record capture files stay untouched");
+    assert!(
+        foreign_capture.exists(),
+        "non-record capture files stay untouched"
+    );
     assert!(unrelated.exists(), "unrelated instance file must survive");
 }
 
@@ -257,12 +248,7 @@ fn manual_clear_removes_existing_long_term_records_but_preserves_other_views() {
     );
 
     store
-        .clear_at(
-            cutoff,
-            &[RetentionCategory::UsageLedger],
-            false,
-            false,
-        )
+        .clear_at(cutoff, &[RetentionCategory::UsageLedger], false, false)
         .expect("clear usage view");
     let lines: Vec<serde_json::Value> = read(&paths.usage_log)
         .lines()
@@ -282,12 +268,7 @@ fn manual_clear_removes_existing_long_term_records_but_preserves_other_views() {
     assert!(!requests.rows.is_empty(), "request view remains usable");
 
     store
-        .clear_at(
-            cutoff,
-            &[RetentionCategory::RequestMetadata],
-            false,
-            false,
-        )
+        .clear_at(cutoff, &[RetentionCategory::RequestMetadata], false, false)
         .expect("clear request view");
     let lines: Vec<serde_json::Value> = read(&paths.usage_log)
         .lines()
@@ -376,10 +357,11 @@ fn different_view_deadlines_cleanup_both_directions_without_fake_empty_rows() {
     assert!(
         !read(&paths.usage_log)
             .lines()
-            .any(|line| serde_json::from_str::<serde_json::Value>(line)
-                .is_ok_and(|value| value.as_object().is_some_and(|object| {
-                    object.len() <= 1 && object.contains_key("time")
-                }))),
+            .any(
+                |line| serde_json::from_str::<serde_json::Value>(line).is_ok_and(|value| value
+                    .as_object()
+                    .is_some_and(|object| { object.len() <= 1 && object.contains_key("time") }))
+            ),
         "cleanup must not leave a fake time-only row"
     );
 }
@@ -421,12 +403,7 @@ fn request_cleanup_removes_every_request_field_and_keeps_usage_attribution() {
     );
 
     store
-        .clear_at(
-            cutoff,
-            &[RetentionCategory::RequestMetadata],
-            false,
-            false,
-        )
+        .clear_at(cutoff, &[RetentionCategory::RequestMetadata], false, false)
         .expect("clear request view");
     let text = read(&paths.usage_log);
     let value: serde_json::Value = serde_json::from_str(text.trim()).expect("ledger json");
@@ -461,22 +438,16 @@ fn request_cleanup_removes_every_request_field_and_keeps_usage_attribution() {
 
     let before = read(&paths.usage_log);
     store
-        .clear_at(
-            cutoff,
-            &[RetentionCategory::RequestMetadata],
-            false,
-            false,
-        )
+        .clear_at(cutoff, &[RetentionCategory::RequestMetadata], false, false)
         .expect("idempotent request cleanup");
-    assert_eq!(read(&paths.usage_log), before, "repeated cleanup is a no-op");
+    assert_eq!(
+        read(&paths.usage_log),
+        before,
+        "repeated cleanup is a no-op"
+    );
 
     store
-        .clear_at(
-            cutoff,
-            &[RetentionCategory::UsageLedger],
-            false,
-            false,
-        )
+        .clear_at(cutoff, &[RetentionCategory::UsageLedger], false, false)
         .expect("last usage view cleanup");
     assert!(
         read(&paths.usage_log).is_empty(),
@@ -585,7 +556,10 @@ fn automatic_cleanup_deletes_a_marked_row_after_its_last_view_expires() {
             false,
         )
         .expect("request view expiry");
-    assert!(read(&paths.usage_log).is_empty(), "marked last view is deleted");
+    assert!(
+        read(&paths.usage_log).is_empty(),
+        "marked last view is deleted"
+    );
 }
 
 #[test]
@@ -651,7 +625,11 @@ fn undated_stderr_uses_the_file_time_and_keeps_post_confirmation_output() {
     let stopped = store
         .cleanup_at(now, &RetentionConfig::default(), &logs, false, false)
         .unwrap();
-    assert_eq!(stopped.items[0].removed_records, 1, "{:?}", stopped.items[0]);
+    assert_eq!(
+        stopped.items[0].removed_records, 1,
+        "{:?}",
+        stopped.items[0]
+    );
     assert!(read(&paths.stderr_log).is_empty());
     write(&paths.stderr_log, text);
     stamp(now + 1000);
@@ -710,7 +688,11 @@ fn gateway_running_cleans_cooperative_logs_and_reports_stderr_timing() {
         .completed(RetentionCategory::RuntimeLogs)
         .expect("logs item");
     assert!(item.removed_records >= 2);
-    assert!(item.error.as_deref().unwrap_or_default().contains("停止网关后重试"));
+    assert!(item
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("停止网关后重试"));
     assert!(read(&paths.service_log).is_empty());
     assert!(read(&paths.supervision_log).is_empty());
     assert_eq!(read(&paths.stderr_log), old, "unsafe writer is untouched");
@@ -735,7 +717,11 @@ fn running_model_tests_fail_without_stopping_or_changing_history() {
         .expect("cleanup report");
     let item = &report.items[0];
     assert_eq!(item.status, CleanupStatus::Failed);
-    assert!(item.error.as_deref().unwrap_or_default().contains("正在运行"));
+    assert!(item
+        .error
+        .as_deref()
+        .unwrap_or_default()
+        .contains("正在运行"));
     assert_eq!(read(&speed), text);
 }
 
@@ -769,12 +755,13 @@ fn sanitized_export_excludes_bodies_credentials_and_content_capture() {
     let export = dir.path().join("export.json");
     write(&export, "existing");
     store
-        .export_sanitized_at(
-            time("2026-12-15T12:00:00+08:00"),
-            &export,
-        )
+        .export_sanitized_at(time("2026-12-15T12:00:00+08:00"), &export)
         .expect("sanitized export");
-    assert_eq!(read(&export), "existing", "existing exports are not overwritten");
+    assert_eq!(
+        read(&export),
+        "existing",
+        "existing exports are not overwritten"
+    );
     let actual = dir.path().join("export-1.json");
     let text = read(&actual);
     for excluded in [
@@ -802,7 +789,9 @@ fn sanitized_export_excludes_bodies_credentials_and_content_capture() {
     );
     assert!(text.contains("runtime_logs"), "{text}");
     assert!(!text.contains("synthetic-free-text"));
-    assert!(capture.join("0123456789abcdef0123456789abcdef.json").exists());
+    assert!(capture
+        .join("0123456789abcdef0123456789abcdef.json")
+        .exists());
 }
 
 #[test]
@@ -822,7 +811,7 @@ fn sanitized_export_rejects_empty_and_partial_sources_without_writing() {
     );
     let partial = dir.path().join("partial.json");
     let reason = store.export_sanitized_at(now, &partial).unwrap_err();
-    assert!(!reason.contains("not-json"),"导出失败不能回显原始故障行");
+    assert!(!reason.contains("not-json"), "导出失败不能回显原始故障行");
     assert!(!partial.exists(), "partial exports never create a file");
 }
 
@@ -888,10 +877,7 @@ fn gateway_writers_and_login_rotation_use_the_same_cleanup_lock() {
     let dir = tempfile::tempdir().expect("tempdir");
     let ledger_path = dir.path().join("usage.jsonl");
     let login_path = dir.path().join("login-history.jsonl");
-    let ledger = std::sync::Arc::new(Ledger::for_gateway(
-        Some(ledger_path.clone()),
-        true,
-    ));
+    let ledger = std::sync::Arc::new(Ledger::for_gateway(Some(ledger_path.clone()), true));
     let login = std::sync::Arc::new(LoginHistory::open_desktop(
         Some(login_path.clone()),
         None,
@@ -983,10 +969,7 @@ fn coordinator_bumps_only_after_a_real_change_and_exposes_last_report() {
     assert_eq!(coordinator.generation(), 1);
     assert_eq!(coordinator.last_report(), Some(changed.report));
 
-    let failed = coordinator.record_failure(
-        &[RetentionCategory::RuntimeLogs],
-        "fixture failure",
-    );
+    let failed = coordinator.record_failure(&[RetentionCategory::RuntimeLogs], "fixture failure");
     assert_eq!(failed.generation, changed.generation);
     let report = coordinator.last_report().expect("failed report");
     assert_eq!(failed.report, report);

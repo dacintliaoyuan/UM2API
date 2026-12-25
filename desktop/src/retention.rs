@@ -205,9 +205,9 @@ pub struct CleanupReport {
 
 impl CleanupReport {
     pub fn completed(&self, category: RetentionCategory) -> Option<&CleanupItem> {
-        self.items.iter().find(|item| {
-            item.category == category && item.status == CleanupStatus::Completed
-        })
+        self.items
+            .iter()
+            .find(|item| item.category == category && item.status == CleanupStatus::Completed)
     }
 
     pub fn changed(&self) -> bool {
@@ -276,10 +276,7 @@ impl RetentionStore {
         &self.paths.instance_dir
     }
 
-    pub fn open_instance_dir(
-        &self,
-        opener: &dyn DirectoryOpener,
-    ) -> Result<PathBuf, String> {
+    pub fn open_instance_dir(&self, opener: &dyn DirectoryOpener) -> Result<PathBuf, String> {
         fs::create_dir_all(&self.paths.instance_dir).map_err(|error| {
             format!(
                 "创建实例目录失败（{}）：{error}",
@@ -313,15 +310,12 @@ impl RetentionStore {
         });
         let speed_path = self.speed_path();
         let speed = self.line_usage(&speed_path)?;
-        let probe_path = self.probe_path();
-        let probe = self.probe_usage(&probe_path)?;
         unique.insert(speed_path);
-        unique.insert(probe_path);
         categories.push(RetentionUsage {
             category: RetentionCategory::ModelTestHistory,
             label: RetentionCategory::ModelTestHistory.label(),
-            bytes: speed.0 + probe.0,
-            records: speed.1 + probe.1,
+            bytes: speed.0,
+            records: speed.1,
         });
         let logs = self.log_paths();
         let mut log_usage = (0_u64, 0_u64);
@@ -423,7 +417,9 @@ impl RetentionStore {
         }
         let capture_root = self.paths.instance_dir.join("capture");
         if destination.starts_with(&capture_root) {
-            return Err(ExportError::Write("普通导出不能写入临时正文目录".to_string()));
+            return Err(ExportError::Write(
+                "普通导出不能写入临时正文目录".to_string(),
+            ));
         }
         let mut records = Vec::new();
         let mut push = |category: &'static str, value: Value| -> Result<(), ExportError> {
@@ -437,12 +433,9 @@ impl RetentionStore {
             Ok(())
         };
         self.export_lines(&self.paths.usage_log, "用量账本", |v| push("ledger", v))?;
-        self.export_lines(&self.speed_path(), "模型测速", |v| push("model_test_history", v))?;
-        if let Some(value) = read_json_locked(&self.probe_path()).map_err(ExportError::Read)? {
-            for value in probe_export_records(&value) {
-                push("model_test_history", value)?;
-            }
-        }
+        self.export_lines(&self.speed_path(), "模型测速", |v| {
+            push("model_test_history", v)
+        })?;
         // 子进程的 stderr 是非结构化文本，不作为常规诊断元数据来源。
         for path in [&self.paths.service_log, &self.paths.supervision_log] {
             self.export_lines(path, "运行日志", |v| push("runtime_logs", v))?;
@@ -457,7 +450,9 @@ impl RetentionStore {
             return Err(ExportError::Empty("没有可安全导出的诊断元数据".to_string()));
         }
         let count = records.len() as u64;
-        let inventory = self.inventory_at(now_ms, &RetentionConfig::default()).map_err(ExportError::Read)?;
+        let inventory = self
+            .inventory_at(now_ms, &RetentionConfig::default())
+            .map_err(ExportError::Read)?;
         if cancel.is_cancelled() {
             return Err(ExportError::Cancelled);
         }
@@ -536,16 +531,10 @@ impl RetentionStore {
             ));
         }
         if selected.contains(&RetentionCategory::LoginRounds) {
-            items.push(self.cleanup_login(
-                cutoff(RetentionCategory::LoginRounds),
-                manual,
-            ));
+            items.push(self.cleanup_login(cutoff(RetentionCategory::LoginRounds), manual));
         }
         if selected.contains(&RetentionCategory::ContentCapture) {
-            items.push(self.cleanup_capture(
-                cutoff(RetentionCategory::ContentCapture),
-                manual,
-            ));
+            items.push(self.cleanup_capture(cutoff(RetentionCategory::ContentCapture), manual));
         }
         let removed_bytes = items
             .iter()
@@ -583,20 +572,17 @@ impl RetentionStore {
         if usage_cutoff.is_none() && request_cutoff.is_none() {
             return skipped(category, "所选账本视图配置为长期保留");
         }
-        match rewrite_lines(
-            &self.paths.usage_log,
-            |value, timestamp| {
-                filter_ledger(
-                    value,
-                    timestamp,
-                    usage_cutoff,
-                    request_cutoff,
-                    usage,
-                    request,
-                    manual,
-                )
-            },
-        ) {
+        match rewrite_lines(&self.paths.usage_log, |value, timestamp| {
+            filter_ledger(
+                value,
+                timestamp,
+                usage_cutoff,
+                request_cutoff,
+                usage,
+                request,
+                manual,
+            )
+        }) {
             Ok(outcome) => completed(category, outcome),
             Err(error) => failed(category, error),
         }
@@ -607,24 +593,14 @@ impl RetentionStore {
         let Some(cutoff) = cutoff else {
             return skipped(category, "模型测试历史配置为长期保留");
         };
-        let mut result = empty_outcome();
         match rewrite_lines(&self.speed_path(), |_, timestamp| {
             line_age(timestamp, cutoff, manual)
                 .then(|| FilteredLine::Remove)
                 .unwrap_or(FilteredLine::Keep)
                 .into()
         }) {
-            Ok(outcome) => merge_outcome(&mut result, outcome),
-            Err(error) => return failed_with_outcome(category, result, error),
-        }
-        match rewrite_json(&self.probe_path(), |value| {
-            filter_probe_state(value, cutoff, manual)
-        }) {
-            Ok(outcome) => {
-                merge_outcome(&mut result, outcome);
-                completed(category, result)
-            }
-            Err(error) => failed_with_outcome(category, result, error),
+            Ok(outcome) => completed(category, outcome),
+            Err(error) => failed(category, error),
         }
     }
 
@@ -735,12 +711,6 @@ impl RetentionStore {
         self.paths.instance_dir.join("model-speed.jsonl")
     }
 
-    fn probe_path(&self) -> PathBuf {
-        self.paths
-            .instance_dir
-            .join("model-context-probes.json")
-    }
-
     fn log_paths(&self) -> Vec<PathBuf> {
         vec![
             self.paths.service_log.clone(),
@@ -766,17 +736,19 @@ impl RetentionStore {
         let directory = self.paths.instance_dir.join("capture").join("records");
         let entries = match fs::read_dir(&directory) {
             Ok(entries) => entries,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return Ok(Vec::new())
-            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => {
-                return Err(format!("读取临时正文目录失败（{}）：{error}", directory.display()))
+                return Err(format!(
+                    "读取临时正文目录失败（{}）：{error}",
+                    directory.display()
+                ))
             }
         };
         let mut paths = Vec::new();
         for entry in entries {
-            let entry = entry
-                .map_err(|error| format!("读取临时正文目录项失败（{}）：{error}", directory.display()))?;
+            let entry = entry.map_err(|error| {
+                format!("读取临时正文目录项失败（{}）：{error}", directory.display())
+            })?;
             let path = entry.path();
             if is_capture_record_path(&path) {
                 paths.push(path);
@@ -786,14 +758,17 @@ impl RetentionStore {
         Ok(paths)
     }
 
-    fn ledger_usage(&self) -> Result<((u64,u64),(u64,u64)),String> {
-        let mut usage = (0,0);
-        let mut requests = (0,0);
+    fn ledger_usage(&self) -> Result<((u64, u64), (u64, u64)), String> {
+        let mut usage = (0, 0);
+        let mut requests = (0, 0);
         let Some(text) = read_text_locked(&self.paths.usage_log)? else {
-            return Ok((usage,requests));
+            return Ok((usage, requests));
         };
         // 未拆分的行两个视图都能读，合计仍只计算一份物理文件。
-        for line in text.split_inclusive('\n').filter(|line| !line.trim().is_empty()) {
+        for line in text
+            .split_inclusive('\n')
+            .filter(|line| !line.trim().is_empty())
+        {
             let value = serde_json::from_str::<Value>(line)
                 .map_err(|_| "用量账本存在无效记录，无法准确统计".to_string())?;
             let retained = value.get(RETENTION_MARKER).and_then(Value::as_str);
@@ -834,26 +809,14 @@ impl RetentionStore {
                 .ok()
                 .filter(Value::is_object)
                 .ok_or_else(|| {
-                    ExportError::Read(format!("{category}第 {} 行格式无效，未导出部分记录。", index + 1))
+                    ExportError::Read(format!(
+                        "{category}第 {} 行格式无效，未导出部分记录。",
+                        index + 1
+                    ))
                 })?;
             push(value)?;
         }
         Ok(())
-    }
-
-    fn probe_usage(&self, path: &Path) -> Result<(u64, u64), String> {
-        let Some(value) = read_json_locked(path)? else {
-            return Ok((0, 0));
-        };
-        let records = value
-            .get("records")
-            .and_then(Value::as_object)
-            .map(|records| records.len() as u64)
-            .unwrap_or(0);
-        let bytes = fs::metadata(path)
-            .map(|metadata| metadata.len())
-            .unwrap_or(0);
-        Ok((bytes, records))
     }
 
     fn login_usage(&self) -> Result<(u64, u64), String> {
@@ -878,7 +841,10 @@ impl RetentionStore {
 }
 
 fn is_capture_record_path(path: &Path) -> bool {
-    if path.extension().and_then(|value| value.to_str()) != Some("json") || !path.is_file() || path.is_symlink() {
+    if path.extension().and_then(|value| value.to_str()) != Some("json")
+        || !path.is_file()
+        || path.is_symlink()
+    {
         return false;
     }
     path.file_stem()
@@ -970,7 +936,10 @@ impl RetentionCoordinator {
         model_tests_running: bool,
         gateway_running: bool,
     ) -> Result<RetentionRun, String> {
-        let _serial = self.serial.lock().unwrap_or_else(|error| error.into_inner());
+        let _serial = self
+            .serial
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
         let report = self.store.cleanup_at(
             now_ms,
             config,
@@ -988,21 +957,17 @@ impl RetentionCoordinator {
         model_tests_running: bool,
         gateway_running: bool,
     ) -> Result<RetentionRun, String> {
-        let _serial = self.serial.lock().unwrap_or_else(|error| error.into_inner());
-        let report = self.store.clear_at(
-            cutoff_ms,
-            categories,
-            model_tests_running,
-            gateway_running,
-        )?;
+        let _serial = self
+            .serial
+            .lock()
+            .unwrap_or_else(|error| error.into_inner());
+        let report =
+            self.store
+                .clear_at(cutoff_ms, categories, model_tests_running, gateway_running)?;
         Ok(self.record(report))
     }
 
-    pub fn record_failure(
-        &self,
-        categories: &[RetentionCategory],
-        error: &str,
-    ) -> RetentionRun {
+    pub fn record_failure(&self, categories: &[RetentionCategory], error: &str) -> RetentionRun {
         let items = categories
             .iter()
             .copied()
@@ -1037,9 +1002,9 @@ fn automatic_cutoff(
     now_ms: i64,
 ) -> Option<i64> {
     match category {
-        RetentionCategory::UsageLedger => {
-            config.usage_ledger_days.map(|days| day_cutoff(now_ms, days))
-        }
+        RetentionCategory::UsageLedger => config
+            .usage_ledger_days
+            .map(|days| day_cutoff(now_ms, days)),
         RetentionCategory::RequestMetadata => config
             .request_metadata_days
             .map(|days| day_cutoff(now_ms, days)),
@@ -1107,10 +1072,10 @@ fn filter_ledger(
     request: bool,
     manual: bool,
 ) -> FilteredLine {
-    let usage_expired = usage
-        && usage_cutoff.is_some_and(|cutoff| line_age(timestamp, cutoff, manual));
-    let request_expired = request
-        && request_cutoff.is_some_and(|cutoff| line_age(timestamp, cutoff, manual));
+    let usage_expired =
+        usage && usage_cutoff.is_some_and(|cutoff| line_age(timestamp, cutoff, manual));
+    let request_expired =
+        request && request_cutoff.is_some_and(|cutoff| line_age(timestamp, cutoff, manual));
     if !usage_expired && !request_expired {
         return FilteredLine::Keep;
     }
@@ -1142,9 +1107,7 @@ fn filter_ledger(
         };
     }
     object.remove(RETENTION_MARKER);
-    let has_usage = USAGE_VIEW_KEYS
-        .iter()
-        .any(|key| object.contains_key(*key));
+    let has_usage = USAGE_VIEW_KEYS.iter().any(|key| object.contains_key(*key));
     let has_request = REQUEST_VIEW_KEYS
         .iter()
         .any(|key| object.contains_key(*key));
@@ -1167,42 +1130,6 @@ fn filter_ledger(
     } else {
         FilteredLine::Remove
     }
-}
-
-fn filter_probe_state(
-    mut value: Value,
-    cutoff: i64,
-    manual: bool,
-) -> Result<(Value, Outcome), String> {
-    let mut outcome = Outcome::default();
-    let Some(records) = value.get_mut("records").and_then(Value::as_object_mut) else {
-        return Ok((value, outcome));
-    };
-    let mut remove = Vec::new();
-    for (model, record) in records.iter_mut() {
-        let Some(object) = record.as_object_mut() else {
-            continue;
-        };
-        if let Some(history) = object.get_mut("history").and_then(Value::as_array_mut) {
-            let before = history.len();
-            history.retain(|entry| {
-                !line_age(
-                    timestamp_value(entry.get("last_run")),
-                    cutoff,
-                    manual,
-                )
-            });
-            outcome.removed_records += (before - history.len()) as u64;
-        }
-        if line_age(timestamp_value(object.get("last_run")), cutoff, manual) {
-            remove.push(model.clone());
-            outcome.removed_records += 1;
-        }
-    }
-    for model in remove {
-        records.remove(&model);
-    }
-    Ok((value, outcome))
 }
 
 /// 子进程直接写入 stderr，既有带时间的 JSON，也有无时间的纯文本。
@@ -1283,9 +1210,7 @@ where
 {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Ok(Outcome::default())
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Outcome::default()),
         Err(error) => return Err(format!("读取 {} 失败：{error}", path.display())),
     };
     let mut output = String::new();
@@ -1326,28 +1251,6 @@ where
     Ok(outcome)
 }
 
-fn rewrite_json<F>(path: &Path, filter: F) -> Result<Outcome, String>
-where
-    F: FnOnce(Value) -> Result<(Value, Outcome), String>,
-{
-    let _lock = RetentionLock::acquire(path)?;
-    let text = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Outcome::default()),
-        Err(error) => return Err(format!("读取 {} 失败：{error}", path.display())),
-    };
-    let value = serde_json::from_str::<Value>(&text)
-        .map_err(|error| format!("{} 不是有效 JSON，已保留：{error}", path.display()))?;
-    let (value, outcome) = filter(value)?;
-    if outcome.removed_records == 0 {
-        return Ok(outcome);
-    }
-    let text = serde_json::to_string_pretty(&value)
-        .map_err(|error| format!("重写 {} 失败：{error}", path.display()))?;
-    write_file(path, format!("{text}\n").as_bytes())?;
-    Ok(outcome)
-}
-
 fn read_text_locked(path: &Path) -> Result<Option<String>, String> {
     let _lock = RetentionLock::acquire(path)?;
     match fs::read_to_string(path) {
@@ -1355,15 +1258,6 @@ fn read_text_locked(path: &Path) -> Result<Option<String>, String> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
         Err(error) => Err(format!("读取 {} 失败：{error}", path.display())),
     }
-}
-
-fn read_json_locked(path: &Path) -> Result<Option<Value>, String> {
-    let Some(text) = read_text_locked(path)? else {
-        return Ok(None);
-    };
-    serde_json::from_str(&text)
-        .map(Some)
-        .map_err(|error| format!("{} 不是有效 JSON：{error}", path.display()))
 }
 
 fn write_file(path: &Path, bytes: &[u8]) -> Result<(), String> {
@@ -1554,37 +1448,6 @@ fn safe_export_text(key: &str, text: &str) -> Option<String> {
         return None;
     }
     (!text.trim().is_empty()).then_some(text)
-}
-
-fn probe_export_records(value: &Value) -> Vec<Value> {
-    value
-        .get("records")
-        .and_then(Value::as_object)
-        .into_iter()
-        .flat_map(|records| records.iter())
-        .filter_map(|(model, record)| {
-            let object = record.as_object()?;
-            let mut safe = serde_json::Map::new();
-            let Some(model) = safe_export_text("model", model) else {
-                return None;
-            };
-            safe.insert("model".to_string(), Value::String(model));
-            for key in ["status", "observed_floor", "observed_ceiling", "last_run"] {
-                if let Some(value) = object.get(key) {
-                    let value = match value {
-                        Value::Null | Value::Bool(_) | Value::Number(_) => value.clone(),
-                        Value::String(text) => match safe_export_text(key, text) {
-                            Some(text) => Value::String(text),
-                            None => continue,
-                        },
-                        Value::Array(_) | Value::Object(_) => continue,
-                    };
-                    safe.insert(key.to_string(), value);
-                }
-            }
-            Some(Value::Object(safe))
-        })
-        .collect()
 }
 
 fn redact_text(text: &str) -> String {

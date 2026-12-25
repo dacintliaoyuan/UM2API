@@ -1,13 +1,11 @@
 //! #146: the desktop instance's admin read faces.
 //!
 //! Every route is loopback + control-token protected and reads only the gateway
-//! process itself: the upstream model catalog, the in-process context probes, the
-//! login-round history the gateway already writes, and the gateway's own service
-//! log. The App keeps one loopback port; no second listener is assembled.
+//! process itself: the upstream model catalog, the login-round history the gateway
+//! already writes, and the gateway's own service log. The App keeps one loopback
+//! port; no second listener is assembled.
 
 mod support;
-
-use std::time::Duration;
 
 use serde_json::{json, Value};
 
@@ -78,161 +76,6 @@ fn the_admin_model_catalog_reports_names_context_efforts_and_last_test() {
     assert_eq!(models[1]["id"], json!("fixture-model-b"));
     assert_eq!(models[1]["context"], Value::Null);
     assert_eq!(models[1]["context_known"], json!(false));
-}
-
-#[test]
-fn the_admin_probe_surface_queues_probes_and_records_real_evidence() {
-    let temp = TempDir::new(unique_temp_prefix());
-    let stub = StubUpstream::start();
-    let gateway = start_local_gateway(&stub, &temp);
-
-    let initial = admin_get(&gateway, "/admin/model-context/probes");
-    assert_eq!(initial.status, 200, "{:?}", initial.body);
-    let body = initial.json();
-    assert_eq!(body["records"], json!([]));
-    assert_eq!(body["queue"], json!([]));
-    assert_eq!(body["running"], json!(false));
-    assert_eq!(body["steps"], json!([4000, 16000, 64000, 256000]));
-
-    let started = admin_post(
-        &gateway,
-        "/admin/model-context/probes",
-        r#"{"models":["fixture-model-a"]}"#,
-    );
-    assert_eq!(started.status, 202, "{:?}", started.body);
-    let body = started.json();
-    assert_eq!(body["status"], json!("started"));
-    assert_eq!(body["queued"], json!(1));
-
-    wait_until(Duration::from_secs(10), || {
-        let snapshot = admin_get(&gateway, "/admin/model-context/probes").json();
-        snapshot["running"] == json!(false) && snapshot["records"][0]["status"] == json!("verified")
-    });
-    let snapshot = admin_get(&gateway, "/admin/model-context/probes").json();
-    let record = &snapshot["records"][0];
-    assert_eq!(record["model_id"], json!("fixture-model-a"));
-    assert_eq!(record["status"], json!("verified"));
-    assert_eq!(record["observed_floor"], json!(256000));
-    assert_eq!(record["observed_ceiling"], Value::Null);
-    assert_eq!(record["attempts"], json!(4));
-    let history = record["history"].as_array().expect("history");
-    assert_eq!(history.len(), 1, "一次探测批次记录一条历史");
-    assert_eq!(history[0]["observed_floor"], json!(256000));
-
-    let catalog = admin_get(&gateway, "/admin/models").json();
-    let model = catalog["models"]
-        .as_array()
-        .expect("models")
-        .iter()
-        .find(|model| model["id"] == json!("fixture-model-a"))
-        .cloned()
-        .expect("fixture-model-a");
-    assert_eq!(model["last_test"]["status"], json!("verified"));
-    assert_eq!(model["last_test"]["observed_floor"], json!(256000));
-    assert_eq!(snapshot["queue"], json!([]));
-
-    let probes: Vec<SeenRequest> = stub
-        .seen()
-        .into_iter()
-        .filter(|request| request.path == "/api/chat/completions")
-        .collect();
-    assert_eq!(probes.len(), 4, "四个步进各发一次真实请求");
-    assert_eq!(
-        probes[0].authorization.as_deref(),
-        Some("Bearer fixture-upstream-token")
-    );
-    let body: Value = serde_json::from_slice(&probes[0].body).expect("probe body");
-    assert_eq!(body["model"], json!("fixture-model-a"));
-    assert_eq!(body["max_tokens"], json!(64));
-    assert_eq!(body["stream"], json!(false));
-}
-
-#[test]
-fn the_admin_probe_history_survives_a_gateway_restart() {
-    let temp = TempDir::new(unique_temp_prefix());
-    let stub = StubUpstream::start();
-    let usage = temp.path().join("usage.jsonl");
-    let first = start_local_gateway_with(&stub, &temp, |config| {
-        config.usage_log = Some(usage.clone());
-    });
-    let started = admin_post(
-        &first,
-        "/admin/model-context/probes",
-        r#"{"models":["fixture-model-a"]}"#,
-    );
-    assert_eq!(started.status, 202, "{:?}", started.body);
-    wait_until(Duration::from_secs(10), || {
-        let snapshot = admin_get(&first, "/admin/model-context/probes").json();
-        snapshot["running"] == json!(false) && snapshot["records"][0]["status"] == json!("verified")
-    });
-    drop(first);
-
-    let second = start_local_gateway_with(&stub, &temp, |config| {
-        config.usage_log = Some(usage);
-    });
-    let snapshot = admin_get(&second, "/admin/model-context/probes").json();
-    assert_eq!(snapshot["records"][0]["status"], json!("verified"));
-    assert_eq!(snapshot["records"][0]["observed_floor"], json!(256000));
-    assert_eq!(snapshot["state_error"], Value::Null);
-    let catalog = admin_get(&second, "/admin/models").json();
-    let model = catalog["models"]
-        .as_array()
-        .expect("models")
-        .iter()
-        .find(|model| model["id"] == json!("fixture-model-a"))
-        .cloned()
-        .expect("fixture-model-a");
-    assert_eq!(model["last_test"]["status"], json!("verified"));
-}
-
-#[test]
-fn deleting_the_admin_probe_queue_stops_subsequent_requests() {
-    let temp = TempDir::new(unique_temp_prefix());
-    let stub = StubUpstream::start();
-    stub.set(StubBehaviour {
-        probe_delay: Duration::from_millis(150),
-        ..StubBehaviour::default()
-    });
-    let gateway = start_local_gateway(&stub, &temp);
-
-    let started = admin_post(
-        &gateway,
-        "/admin/model-context/probes",
-        r#"{"models":["fixture-model-a","fixture-model-b"]}"#,
-    );
-    assert_eq!(started.status, 202, "{:?}", started.body);
-    wait_until(Duration::from_secs(5), || {
-        stub.seen()
-            .iter()
-            .any(|request| request.path == "/api/chat/completions")
-    });
-
-    let stopped = admin_delete(&gateway, "/admin/model-context/probes");
-    assert_eq!(stopped.status, 200, "{:?}", stopped.body);
-    assert_eq!(stopped.json()["stopped"], json!(true));
-
-    wait_until(Duration::from_secs(10), || {
-        let snapshot = admin_get(&gateway, "/admin/model-context/probes").json();
-        snapshot["running"] == json!(false)
-    });
-    let snapshot = admin_get(&gateway, "/admin/model-context/probes").json();
-    assert_eq!(snapshot["stop_requested"], json!(true));
-    let probes = stub
-        .seen()
-        .into_iter()
-        .filter(|request| request.path == "/api/chat/completions")
-        .count();
-    assert!(
-        probes < 8,
-        "停止后不得继续发起后续探测请求，实际 {probes} 次"
-    );
-    let records = snapshot["records"].as_array().expect("records");
-    assert!(
-        records
-            .iter()
-            .any(|record| record["status"] == json!("cancelled")),
-        "未执行的模型必须标为 cancelled：{snapshot}"
-    );
 }
 
 #[test]
@@ -521,14 +364,11 @@ fn the_admin_reads_distinguish_missing_tokens_from_foreign_origins() {
 
     for request in [
         ClientRequest::get("/admin/models"),
-        ClientRequest::get("/admin/model-context/probes"),
         ClientRequest::get("/admin/um/services"),
         ClientRequest::get("/admin/um/login-rounds"),
         ClientRequest::get("/admin/um/logs"),
         ClientRequest::get("/admin/um/maintenance"),
         ClientRequest::get("/admin/connection"),
-        ClientRequest::post("/admin/model-context/probes", "{}").json_body("{}"),
-        ClientRequest::delete("/admin/model-context/probes"),
         ClientRequest::post("/admin/um/services/start", "{}").json_body("{}"),
     ] {
         let response =
@@ -631,33 +471,4 @@ fn the_admin_model_catalog_fresh_read_is_strict_and_never_serves_the_cache() {
     let body = refreshed.json();
     assert_eq!(body["fresh"], json!(true));
     assert_eq!(body["models"].as_array().expect("fresh models").len(), 2);
-}
-
-#[test]
-fn desktop_context_probe_records_one_distinct_usage_row_per_call() {
-    let temp = TempDir::new(unique_temp_prefix());
-    let stub = StubUpstream::start();
-    let ledger = temp.path().join("usage.jsonl");
-    let gateway = start_local_gateway_with(&stub, &temp, |config| {
-        config.desktop_instance = true;
-        config.usage_log = Some(ledger.clone());
-    });
-    let started = admin_post(
-        &gateway,
-        "/admin/model-context/probes",
-        r#"{"models":["fixture-model-a"]}"#,
-    );
-    assert_eq!(started.status, 202);
-    wait_until(Duration::from_secs(10), || {
-        let snapshot = admin_get(&gateway, "/admin/model-context/probes").json();
-        snapshot["running"] == false && snapshot["records"][0]["status"] == "verified"
-    });
-    let rows = wait_jsonl(&ledger, 4, Duration::from_secs(2));
-    assert_eq!(rows.len(), 4);
-    let mut ids = std::collections::HashSet::new();
-    for row in &rows {
-        assert_eq!(row["request_source"], "context_probe");
-        assert_eq!(row["model"], "fixture-model-a");
-        assert!(ids.insert(row["request_id"].as_str().unwrap()));
-    }
 }

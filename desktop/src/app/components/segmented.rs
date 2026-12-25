@@ -112,8 +112,6 @@ impl RenderOnce for Segmented {
             .gap(px(2.))
             .p(px(2.))
             .rounded_md()
-            .border_1()
-            .border_color(theme.border)
             .bg(theme.background.opacity(0.65))
             // Measure the chosen button during prepaint, then paint below
             // every label. Coordinates are local so scrolling never trails.

@@ -2631,3 +2631,136 @@ fn about_update_controls_do_not_reach_github_from_an_unpacked_test_window(cx: &m
         assert!(!path.with_file_name("updates.json").exists());
     }
 }
+
+#[gpui_kit::test]
+fn shell_interactive_controls_expose_roles_and_keyboard_activation(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let dir = TempDir::new("shell-a11y");
+    let (mut window, _, _) = open_window(
+        cx,
+        services(&dir, LoadOutcome::Missing),
+        size(px(1060.), px(720.)),
+    );
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        for id in [
+            "nav-overview",
+            "nav-requests",
+            "nav-logs",
+            "nav-models",
+            "nav-settings",
+            "nav-help",
+            "sidebar-account",
+            "status-gateway",
+            "status-bar-refresh-toggle",
+        ] {
+            let el = w.find(id);
+            assert_eq!(
+                el.role(),
+                Some(gpui_kit::Role::Button),
+                "{id} 必须暴露 Button 角色（#217）"
+            );
+            assert!(el.label().is_some(), "{id} 必须有可访问名称");
+        }
+        #[cfg(windows)]
+        for id in ["minimize", "maximize", "close"] {
+            let el = w.find(id);
+            assert_eq!(el.role(), Some(gpui_kit::Role::Button), "{id} 角色缺失");
+            assert!(el.label().is_some(), "{id} 可访问名称缺失");
+        }
+        assert_eq!(
+            w.find("sidebar-resize").role(),
+            Some(gpui_kit::Role::Splitter),
+            "侧栏宽度把手应暴露 Splitter 角色"
+        );
+
+        // 用 Tab 到达「请求诊断」导航项并按 Enter 切页，验证键盘可达（#217）。
+        let mut reached = false;
+        for _ in 0..30 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            if w.find("nav-requests").focused() == Some(true) {
+                reached = true;
+                break;
+            }
+        }
+        assert!(reached, "Tab 应能聚焦到侧栏 nav-requests");
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert!(w.find("page-requests").visible(), "Enter 应能切换页面");
+
+        // Tab 到「运行日志」并用 Space 切页，同时验证 Ctrl+Space 不会误触发。
+        let mut reached_logs = false;
+        for _ in 0..10 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            if w.find("nav-logs").focused() == Some(true) {
+                reached_logs = true;
+                break;
+            }
+        }
+        assert!(reached_logs, "Tab 应能聚焦到侧栏 nav-logs");
+        w.press("ctrl-space", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("page-requests").visible(),
+            "带修饰键的 Ctrl+Space 不应误触发导航切换"
+        );
+        w.press("space", cx);
+        w.render_frame(cx);
+        assert!(w.find("page-logs").visible(), "Space 应能切换页面");
+
+        // 用 Tab 到达 sidebar-resize 并用方向键调整侧栏宽度、Enter 复位；Alt+Left / Ctrl+0 不得误改侧栏宽度。
+        let before = w.find("console-sidebar").bounds().size.width;
+        let mut reached_grip = false;
+        for _ in 0..40 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            if w.find("sidebar-resize").focused() == Some(true) {
+                reached_grip = true;
+                break;
+            }
+        }
+        assert!(reached_grip, "Tab 应能聚焦到侧栏宽度把手 sidebar-resize");
+        w.press("right", cx);
+        w.render_frame(cx);
+        let wider = w.find("console-sidebar").bounds().size.width;
+        assert!(
+            wider > before,
+            "方向键右移应加宽侧栏：{before:?} -> {wider:?}"
+        );
+        w.press("ctrl-0", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("console-sidebar").bounds().size.width,
+            wider,
+            "Ctrl+0 属于全局缩放快捷键，不应误重置侧栏宽度"
+        );
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("console-sidebar").bounds().size.width,
+            before,
+            "Enter 应将侧栏宽度恢复默认"
+        );
+
+        // Tab 到状态栏 status-gateway 并按 Enter 打开网关详情浮层。
+        let mut reached_gateway = false;
+        for _ in 0..40 {
+            w.press("tab", cx);
+            w.render_frame(cx);
+            if w.find("status-gateway").focused() == Some(true) {
+                reached_gateway = true;
+                break;
+            }
+        }
+        assert!(reached_gateway, "Tab 应能聚焦到状态栏 status-gateway");
+        w.press("enter", cx);
+        w.render_frame(cx);
+        assert!(
+            w.find("gateway-details").visible(),
+            "Enter 应能从状态栏打开网关详情浮层"
+        );
+    });
+}

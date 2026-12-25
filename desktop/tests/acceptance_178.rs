@@ -239,7 +239,7 @@ fn filtered_export_and_related_logs_preserve_the_request_context(cx: &mut TestAp
     click(&mut window, "requests-result-failed");
     assert_eq!(
         label(&mut window, "requests-status").as_deref(),
-        Some("本页 1 条")
+        Some("已加载 1 条")
     );
 
     click(&mut window, "requests-export");

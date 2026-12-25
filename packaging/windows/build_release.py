@@ -42,7 +42,6 @@ def add_notices(folder: Path, target: Path, require_complete: bool = False):
             archive.writestr(name, data)
         archive.write(PROJECT / "THIRD_PARTY_NOTICES.md", "THIRD_PARTY_NOTICES.md")
         archive.write(PROJECT / "LICENSE", "LICENSE")
-        archive.write(PROJECT / "web/public/fonts/jetbrains-mono/OFL.txt", "JetBrainsMono/OFL.txt")
     return manifest
 
 

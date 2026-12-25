@@ -525,7 +525,8 @@ impl SettingsPage {
                                         .open_instance_dir(&SystemDirectoryOpener)
                                         .map(|_| "已打开本实例目录".to_owned())
                                 });
-                            })),
+                            }))
+                            .secondary(),
                     ),
             );
         if let Some(error) = state.inventory_error.clone() {
@@ -585,7 +586,8 @@ impl SettingsPage {
                         .label(keep)
                         .accessibility_label(format!("修改{name}保留期限"))
                         .disabled(blocked)
-                        .on_click(cx.listener(move |p, _, w, cx| p.edit_duration(category, w, cx))),
+                        .on_click(cx.listener(move |p, _, w, cx| p.edit_duration(category, w, cx)))
+                        .secondary(),
                 )
                 .child(
                     Button::new(format!("clear-{key}"))
@@ -613,8 +615,6 @@ impl SettingsPage {
                 .px_4()
                 .py_2()
                 .rounded_lg()
-                .border_1()
-                .border_color(crate::app::theme::panel_border(cx))
                 .bg(crate::app::theme::panel_surface(cx))
                 .child(
                     h_flex()
@@ -707,7 +707,8 @@ impl SettingsPage {
                                     .on_click(cx.listener(|p, _, _, cx| {
                                         p.cancel_purge();
                                         cx.notify();
-                                    })),
+                                    }))
+                                    .secondary(),
                             )
                             .child(
                                 Button::new("clear-confirm")

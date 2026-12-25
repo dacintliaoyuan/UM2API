@@ -2651,14 +2651,18 @@ impl RequestSource {
         (Self::Test, "test", "测试用量"),
     ];
 
+    pub fn label(self) -> &'static str {
+        Self::CHOICES
+            .iter()
+            .find(|(choice, _, _)| *choice == self)
+            .map_or("全部用量", |(_, _, label)| *label)
+    }
+
     pub(crate) fn matches(self, event: &Event) -> bool {
         match self {
             Self::All => true,
             Self::Daily => event.request_source.as_deref() == Some("daily"),
-            Self::Test => matches!(
-                event.request_source.as_deref(),
-                Some("speed_test" | "context_probe")
-            ),
+            Self::Test => matches!(event.request_source.as_deref(), Some("speed_test")),
         }
     }
 }

@@ -1,7 +1,7 @@
 //! Domain reads for the overview recent-issues card (#151).
 //!
 //! The card reads the instance ledger's request results, the gateway's login-round
-//! history, the UM service card and the model catalog/probe read faces. A read
+//! history, the UM service card and the model catalog read face. A read
 //! failure keeps its reason and never becomes a zero; a source without an
 //! operation-record origin says 不可用 with the reason. The request rows carry the
 //! result filter the 查看证据 jump applies.
@@ -13,7 +13,7 @@ use std::path::Path;
 use chrono::DateTime;
 use serde_json::{json, Value};
 
-use um_desktop::models::{CatalogView, ModelRow, ProbeHistoryRow, ProbeRow, ProbeView};
+use um_desktop::models::{catalog_failure, CatalogView, ModelRow};
 use um_desktop::overview::Tone;
 use um_desktop::recent_issues::{read_recent_issues, IssueQuery, LoginRounds, RecentIssues};
 use um_desktop::um_service::ServiceView;
@@ -88,43 +88,21 @@ fn clean_catalog() -> CatalogView {
     }
 }
 
-fn clean_probe() -> ProbeView {
-    ProbeView {
-        status: "尚未执行上下文探测".to_string(),
-        tone: Tone::Neutral,
-        running: false,
-        stop_requested: false,
-        progress: String::new(),
-        budget: "请求预算：不可用".to_string(),
-        rows: Vec::<ProbeRow>::new(),
-        history: Vec::<ProbeHistoryRow>::new(),
-    }
-}
-
 fn read(
     ledger: &Path,
     now: i64,
     login: &LoginRounds,
     service: Option<&ServiceView>,
     catalog: Option<&CatalogView>,
-    probe: Option<&ProbeView>,
 ) -> RecentIssues {
-    read_recent_issues(ledger, now, login, service, catalog, probe)
+    read_recent_issues(ledger, now, login, service, catalog)
 }
 
 fn read_clean(ledger: &Path, now: i64) -> RecentIssues {
     let login = login_ok(json!([]));
     let service = running_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
-    read(
-        ledger,
-        now,
-        &login,
-        Some(&service),
-        Some(&catalog),
-        Some(&probe),
-    )
+    read(ledger, now, &login, Some(&service), Some(&catalog))
 }
 
 #[test]
@@ -344,16 +322,8 @@ fn failed_and_manual_takeover_login_rounds_are_counted_with_the_latest_reason() 
     ]));
     let service = running_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
 
-    let issues = read(
-        &ledger,
-        now,
-        &login,
-        Some(&service),
-        Some(&catalog),
-        Some(&probe),
-    );
+    let issues = read(&ledger, now, &login, Some(&service), Some(&catalog));
     let row = issues
         .rows
         .iter()
@@ -393,7 +363,6 @@ fn login_rounds_from_previous_days_are_excluded_and_unrecovered_today_stays_warn
     let now = time("2026-11-23T19:00:00+08:00");
     let service = running_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
 
     let yesterday_only = login_ok(json!([
         {
@@ -410,7 +379,6 @@ fn login_rounds_from_previous_days_are_excluded_and_unrecovered_today_stays_warn
         &yesterday_only,
         Some(&service),
         Some(&catalog),
-        Some(&probe),
     );
     assert!(clean.rows.is_empty(), "{:?}", clean.rows);
     assert_eq!(clean.status, "今天暂无问题");
@@ -432,14 +400,7 @@ fn login_rounds_from_previous_days_are_excluded_and_unrecovered_today_stays_warn
             "startedAt": time("2026-11-23T15:00:00+08:00"),
         }
     ]));
-    let warn = read(
-        &ledger,
-        now,
-        &active_today,
-        Some(&service),
-        Some(&catalog),
-        Some(&probe),
-    );
+    let warn = read(&ledger, now, &active_today, Some(&service), Some(&catalog));
     assert_eq!(warn.rows.len(), 1);
     assert_eq!(warn.rows[0].title, "登录失败或人工接管");
     assert_eq!(warn.rows[0].count, "1 轮");
@@ -465,16 +426,8 @@ fn a_login_round_read_failure_keeps_its_reason_instead_of_zero() {
     let login = LoginRounds::Unavailable("登录历史不可读：permission denied".to_string());
     let service = running_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
 
-    let issues = read(
-        &ledger,
-        now,
-        &login,
-        Some(&service),
-        Some(&catalog),
-        Some(&probe),
-    );
+    let issues = read(&ledger, now, &login, Some(&service), Some(&catalog));
     let row = issues
         .rows
         .iter()
@@ -511,16 +464,8 @@ fn a_skipped_login_read_is_unknown_without_becoming_a_failure() {
     let login = LoginRounds::NotRead("本机网关未确认运行".to_string());
     let service = running_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
 
-    let issues = read(
-        &ledger,
-        now,
-        &login,
-        Some(&service),
-        Some(&catalog),
-        Some(&probe),
-    );
+    let issues = read(&ledger, now, &login, Some(&service), Some(&catalog));
     assert!(issues.rows.is_empty(), "{:?}", issues.rows);
     assert!(issues.failures.is_empty(), "{:?}", issues.failures);
     assert_eq!(issues.unread, ["登录轮次"]);
@@ -545,16 +490,8 @@ fn a_skipped_login_read_does_not_hide_existing_request_failures() {
     let login = LoginRounds::NotRead("本机网关未确认运行".to_string());
     let service = running_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
 
-    let issues = read(
-        &ledger,
-        now,
-        &login,
-        Some(&service),
-        Some(&catalog),
-        Some(&probe),
-    );
+    let issues = read(&ledger, now, &login, Some(&service), Some(&catalog));
     assert_eq!(issues.rows.len(), 1);
     assert_eq!(issues.rows[0].title, "请求失败");
     assert_eq!(issues.status, "今天：请求失败 1 次 · 未读取：登录轮次");
@@ -570,16 +507,8 @@ fn a_login_round_payload_without_rounds_is_a_read_failure_not_zero() {
     let login = login_ok(json!(Value::Null));
     let service = running_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
 
-    let issues = read(
-        &ledger,
-        now,
-        &login,
-        Some(&service),
-        Some(&catalog),
-        Some(&probe),
-    );
+    let issues = read(&ledger, now, &login, Some(&service), Some(&catalog));
     let row = issues
         .rows
         .iter()
@@ -625,68 +554,14 @@ fn failed_service() -> ServiceView {
     }
 }
 
-fn failed_catalog() -> CatalogView {
-    CatalogView {
-        status: "刷新失败：UM 返回了登录页；下表仍是上次取到的目录，已过期。".to_string(),
-        tone: Tone::Bad,
-        stale: true,
-        empty: false,
-        models: clean_catalog().models,
-    }
-}
-
-fn failed_probe() -> ProbeView {
-    ProbeView {
-        status: "最近一次探测已结束 · 已验证 1 · 未通过 1 · 已取消 0".to_string(),
-        tone: Tone::Warn,
-        running: false,
-        stop_requested: false,
-        progress: "已完成 2".to_string(),
-        budget: "请求预算：最多 20 次 · 每次最多 64 Token".to_string(),
-        rows: vec![
-            ProbeRow {
-                model_id: "fixture-model".to_string(),
-                name: "Fixture".to_string(),
-                state: "已验证".to_string(),
-                summary: "≥256,000 Token".to_string(),
-                tone: Tone::Good,
-                selected: false,
-            },
-            ProbeRow {
-                model_id: "fixture-model-b".to_string(),
-                name: "Fixture B".to_string(),
-                state: "未通过".to_string(),
-                summary: "上限 64,000 Token · 原因：ContextLimitRefused".to_string(),
-                tone: Tone::Bad,
-                selected: false,
-            },
-        ],
-        history: Vec::<ProbeHistoryRow>::new(),
-    }
-}
-
-fn unreadable_probe() -> ProbeView {
-    ProbeView {
-        status: "读取上下文探测失败：timeout".to_string(),
-        tone: Tone::Bad,
-        running: false,
-        stop_requested: false,
-        progress: String::new(),
-        budget: "请求预算：不可用".to_string(),
-        rows: Vec::<ProbeRow>::new(),
-        history: Vec::<ProbeHistoryRow>::new(),
-    }
-}
-
 fn read_with(
     ledger: &Path,
     now: i64,
     service: Option<&ServiceView>,
     catalog: Option<&CatalogView>,
-    probe: Option<&ProbeView>,
 ) -> RecentIssues {
     let login = login_ok(json!([]));
-    read(ledger, now, &login, service, catalog, probe)
+    read(ledger, now, &login, service, catalog)
 }
 
 fn clean_ledger(label: &str) -> common::TempDir {
@@ -709,10 +584,9 @@ fn a_stopped_or_missing_service_is_a_clear_fact_not_zero() {
     let ledger = tmp.path().join("usage.jsonl");
     let now = time("2026-11-23T19:00:00+08:00");
     let catalog = clean_catalog();
-    let probe = clean_probe();
 
     let stopped = stopped_service();
-    let issues = read_with(&ledger, now, Some(&stopped), Some(&catalog), Some(&probe));
+    let issues = read_with(&ledger, now, Some(&stopped), Some(&catalog));
     let row = issues
         .rows
         .iter()
@@ -729,7 +603,7 @@ fn a_stopped_or_missing_service_is_a_clear_fact_not_zero() {
     );
 
     let missing = missing_gateway_service();
-    let issues = read_with(&ledger, now, Some(&missing), Some(&catalog), Some(&probe));
+    let issues = read_with(&ledger, now, Some(&missing), Some(&catalog));
     let row = issues
         .rows
         .iter()
@@ -741,70 +615,14 @@ fn a_stopped_or_missing_service_is_a_clear_fact_not_zero() {
 }
 
 #[test]
-fn catalog_refresh_failure_and_probe_failures_are_counted() {
-    let tmp = clean_ledger("recent-issues-catalog");
-    let ledger = tmp.path().join("usage.jsonl");
-    let now = time("2026-11-23T19:00:00+08:00");
-    let service = running_service();
-    let catalog = failed_catalog();
-    let probe = failed_probe();
-
-    let issues = read_with(&ledger, now, Some(&service), Some(&catalog), Some(&probe));
-    let row = issues
-        .rows
-        .iter()
-        .find(|row| row.title == "目录/测试")
-        .expect("catalog and test issues share one row");
-    assert_eq!(row.count, "2 项");
-    assert!(row.detail.contains("目录刷新失败"), "{:?}", row.detail);
-    assert!(
-        row.detail.contains("上下文探测未通过 1 个模型"),
-        "{:?}",
-        row.detail
-    );
-    assert!(
-        row.detail.contains("Fixture B") && row.detail.contains("ContextLimitRefused"),
-        "{:?}",
-        row.detail
-    );
-    assert_eq!(row.evidence, None);
-    assert!(
-        row.evidence_note.contains("模型目录") && row.evidence_note.contains("上下文探测"),
-        "{:?}",
-        row.evidence_note
-    );
-}
-
-#[test]
-fn a_probe_read_failure_keeps_its_reason_instead_of_zero() {
-    let tmp = clean_ledger("recent-issues-probe-failure");
-    let ledger = tmp.path().join("usage.jsonl");
-    let now = time("2026-11-23T19:00:00+08:00");
-    let service = running_service();
-    let catalog = clean_catalog();
-    let probe = unreadable_probe();
-
-    let issues = read_with(&ledger, now, Some(&service), Some(&catalog), Some(&probe));
-    let row = issues
-        .rows
-        .iter()
-        .find(|row| row.title == "目录/测试")
-        .expect("a probe read failure is its own issue");
-    assert_eq!(row.count, "不可用");
-    assert!(row.detail.contains("timeout"), "{:?}", row.detail);
-    assert_eq!(row.evidence, None);
-}
-
-#[test]
 fn a_service_read_failure_keeps_its_reason_instead_of_zero() {
     let tmp = clean_ledger("recent-issues-service-failure");
     let ledger = tmp.path().join("usage.jsonl");
     let now = time("2026-11-23T19:00:00+08:00");
     let service = failed_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
 
-    let issues = read_with(&ledger, now, Some(&service), Some(&catalog), Some(&probe));
+    let issues = read_with(&ledger, now, Some(&service), Some(&catalog));
     let row = issues
         .rows
         .iter()
@@ -824,7 +642,7 @@ fn never_read_service_and_catalog_test_show_unavailable_without_faking_zero() {
     let ledger = tmp.path().join("usage.jsonl");
     let now = time("2026-11-23T19:00:00+08:00");
 
-    let issues = read_with(&ledger, now, None, None, None);
+    let issues = read_with(&ledger, now, None, None);
     let service = issues
         .rows
         .iter()
@@ -854,22 +672,75 @@ fn never_read_service_and_catalog_test_show_unavailable_without_faking_zero() {
 }
 
 #[test]
+fn a_failed_catalog_refresh_keeps_its_reason_and_count_instead_of_zero() {
+    let tmp = clean_ledger("recent-issues-catalog-failure");
+    let ledger = tmp.path().join("usage.jsonl");
+    let now = time("2026-11-23T19:00:00+08:00");
+    let service = running_service();
+
+    // 首次读取失败：没有旧表可留，只带原因，不折成 0 项。
+    let first_read = catalog_failure("无法连接本机网关（连接被拒绝）".to_string(), None);
+    let issues = read_with(&ledger, now, Some(&service), Some(&first_read));
+    assert_eq!(issues.rows.len(), 1, "{:?}", issues.rows);
+    let row = &issues.rows[0];
+    assert_eq!(row.title, "目录/测试");
+    assert_eq!(row.count, "1 项");
+    assert!(
+        row.detail
+            .contains("目录刷新失败：刷新失败：无法连接本机网关（连接被拒绝）"),
+        "{:?}",
+        row.detail
+    );
+    assert_eq!(row.tone, Tone::Bad);
+    assert_eq!(row.evidence, None);
+    assert!(
+        row.evidence_note.contains("模型目录"),
+        "{:?}",
+        row.evidence_note
+    );
+    assert_eq!(issues.total, 1);
+    assert_eq!(issues.status, "今天：目录/测试 1 项");
+    assert_eq!(issues.tone, Tone::Bad);
+    assert!(
+        issues.rows.iter().all(|row| row.count != "0 项"),
+        "a failed catalog refresh never becomes zero"
+    );
+
+    // 刷新失败但留着旧表：仍然计为失败，不是「无问题」。
+    let stale = catalog_failure("本机网关返回 HTTP 503".to_string(), Some(&clean_catalog()));
+    let issues = read_with(&ledger, now, Some(&service), Some(&stale));
+    assert_eq!(issues.rows.len(), 1, "{:?}", issues.rows);
+    let row = &issues.rows[0];
+    assert_eq!(row.title, "目录/测试");
+    assert_eq!(row.count, "1 项");
+    assert!(
+        row.detail
+            .contains("目录刷新失败：刷新失败：本机网关返回 HTTP 503")
+            && row.detail.contains("已过期"),
+        "{:?}",
+        row.detail
+    );
+    assert_eq!(row.tone, Tone::Bad);
+    assert_eq!(issues.total, 1);
+    assert_eq!(issues.status, "今天：目录/测试 1 项");
+}
+
+#[test]
 fn pending_model_sources_are_not_counted_as_failures_or_zero_issues() {
     let tmp = clean_ledger("recent-issues-pending");
     let ledger = tmp.path().join("usage.jsonl");
     let now = time("2026-11-23T19:00:00+08:00");
     let service = running_service();
     let catalog = clean_catalog();
-    let probe = clean_probe();
-    for (c, p) in [(None, None), (Some(&catalog), None), (None, Some(&probe))] {
-        let issues = read_with(&ledger, now, Some(&service), c, p);
-        assert!(issues.status.contains("尚未读取"), "{}", issues.status);
-        assert!(!issues.status.contains("失败") && !issues.status.contains("0 项"));
-        assert_eq!(issues.tone, Tone::Neutral);
-        assert_eq!(issues.rows.len(), 1);
-        assert_eq!(issues.rows[0].count, "不可用");
-    }
-    let ready = read_with(&ledger, now, Some(&service), Some(&catalog), Some(&probe));
+
+    let pending = read_with(&ledger, now, Some(&service), None);
+    assert!(pending.status.contains("尚未读取"), "{}", pending.status);
+    assert!(!pending.status.contains("失败") && !pending.status.contains("0 项"));
+    assert_eq!(pending.tone, Tone::Neutral);
+    assert_eq!(pending.rows.len(), 1);
+    assert_eq!(pending.rows[0].count, "不可用");
+
+    let ready = read_with(&ledger, now, Some(&service), Some(&catalog));
     assert_eq!(ready.status, "今天暂无问题");
     assert_eq!(ready.tone, Tone::Good);
 }

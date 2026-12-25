@@ -581,12 +581,11 @@ impl ProxyState {
             effort_models: config.effort_models.clone(),
             upstream: UpstreamClient::from_config(config)?,
             faults: UpstreamFaultLog::open(config.effective_upstream_fault_log()),
-            admin: crate::admin::AdminState::new(config),
+            admin: crate::admin::AdminState::new(),
         })
     }
 
-    /// The desktop admin read state: bound address, in-process probes and the
-    /// last stop marker.
+    /// The desktop admin read state: the bound address.
     pub fn admin_state(&self) -> &crate::admin::AdminState {
         &self.admin
     }
@@ -1659,73 +1658,6 @@ impl ProxyState {
         .unwrap_or_else(|| render(&CredentialObservation::superseded()))
     }
 
-    /// One billed context-probe request against the upstream chat endpoint.
-    ///
-    /// The admin probe runner reuses the same upstream client and credential
-    /// fallback as every other gateway call; it never builds a second UM client.
-    pub(crate) fn probe_chat(
-        &self,
-        model_id: &str,
-        input_chars: i64,
-        max_tokens: i64,
-    ) -> crate::admin::ProbeCall {
-        let started_at=std::time::Instant::now();
-        let credential = self.upstream_credential();
-        let content = format!(
-            "The user message below contains numbered anchor lines. Reply with ONLY the text of the FINAL anchor line, verbatim, nothing else.\n\n{}anchor-{input_chars}",
-            "x".repeat(input_chars.max(0) as usize)
-        );
-        let body = json!({
-            "model": model_id,
-            "messages": [{"role": "user", "content": content}],
-            "max_tokens": max_tokens,
-            "stream": false,
-        });
-        let payload = serde_json::to_vec(&body).unwrap_or_default();
-        let mut response = match self.upstream.request(
-            "POST",
-            "/api/chat/completions",
-            Some(&credential.value),
-            Some(&payload),
-            crate::admin::PROBE_TIMEOUT,
-        ) {
-            Ok(response) => response,
-            Err(failure) => return crate::admin::ProbeCall::Failure(failure.name()),
-        };
-        if credential.api_key && matches!(response.status, 401 | 403) {
-            self.mark_api_key_rejected();
-            self.record_auth_rejection(
-                response.status,
-                summarize_error_text(&String::from_utf8_lossy(&response.body)),
-            );
-            let bearer = self.bearer();
-            if !bearer.is_empty() {
-                response = match self.upstream.request(
-                    "POST",
-                    "/api/chat/completions",
-                    Some(&bearer),
-                    Some(&payload),
-                    crate::admin::PROBE_TIMEOUT,
-                ) {
-                    Ok(response) => response,
-                    Err(failure) => return crate::admin::ProbeCall::Failure(failure.name()),
-                };
-            }
-        }
-        let body:Value=serde_json::from_slice(&response.body).unwrap_or(Value::Null);
-        if self.ledger.is_desktop() {
-            self.ledger.record_from(crate::ledger::UsageRecord{
-                model:model_id, stream:false, started_at, usage:body.get("usage"),
-                input_estimate:crate::ledger::estimate_tokens(&content),
-                output_estimate:body["choices"][0]["message"]["content"].as_str().map(crate::ledger::estimate_tokens).unwrap_or(0),
-                status:if response.status==200 {"ok"}else{"failed"},protocol:Some("chat"),key_id:None,
-                request_id:Some(&crate::chat::random_request_id()),attribution:"absent",first_token_ms:None,
-            },"context_probe");
-        }
-        crate::admin::ProbeCall::Response {
-            status: response.status, body,
-        }
-    }
 }
 
 pub(crate) struct CredentialObservation {

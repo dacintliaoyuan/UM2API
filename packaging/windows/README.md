@@ -58,7 +58,7 @@ if ($LASTEXITCODE) { throw '候选构建或成品验收失败' }
 
 ## 校验边界
 
-`verify_release.py` 只读检查文件清单、摘要、程序架构与子系统、便携标记、压缩包完整性和第三方清单。它不能验证发布者身份，也不会执行安装器。带 `--version` 时会核实随包说明的显式版本、严格许可清单和原文数量；不带 `--version` 时按旧预览 5 规则核对。`ThirdParty.zip` 固定包含构建根 `LICENSE` 原文（验包时按字节与构建根 `LICENSE` 精确比对）、`THIRD_PARTY_NOTICES.md`、`JetBrainsMono/OFL.txt` 与清单指定的许可文档；清单内第三方文件支持 `LICENCE` 及 `legal/TERMS.txt` 这类子目录路径。
+`verify_release.py` 只读检查文件清单、摘要、程序架构与子系统、便携标记、压缩包完整性和第三方清单。它不能验证发布者身份，也不会执行安装器。带 `--version` 时会核实随包说明的显式版本、严格许可清单和原文数量；不带 `--version` 时按旧预览 5 规则核对。`ThirdParty.zip` 固定包含构建根 `LICENSE` 原文（验包时按字节与构建根 `LICENSE` 精确比对）、`THIRD_PARTY_NOTICES.md` 与清单指定的许可文档；清单内第三方文件支持 `LICENCE` 及 `legal/TERMS.txt` 这类子目录路径。
 
 传入 `--update-manifest` 时，`verify_release.py` 还会只读核对 `UM2API-update.json` 的固定字段、版本、两个附件名称、大小和 SHA-256，确认清单载荷与成品一致。该检查不验证 Ed25519 签名、公钥、私钥或 GitHub Release；签名生成与独立验签仍由 `tools/sign_update.py` 完成。
 

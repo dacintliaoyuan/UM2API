@@ -914,8 +914,86 @@ fn request_summary_line_becomes_a_compact_entry() {
         LogEntry {
             at: Some(at("2026-11-20T10:00:00+08:00")),
             level: "error".to_string(),
-            text: "request_summary req-1 chat final=502 tries=3".to_string(),
+            text: "对话请求失败 · HTTP 502 · 重试 3 次 · req-1".to_string(),
         }
+    );
+
+    // 长 32 位请求 ID 截断显示，不出现未翻译的 request_summary 事件名（#224）。
+    let long_id = "0123456789abcdef0123456789abcdef";
+    let long_entry = parse_log_line(
+        &json!({
+            "time": "2026-11-20T10:00:00+08:00",
+            "event": "request_summary",
+            "request_id": long_id,
+            "protocol": "chat",
+            "final": "HTTP504",
+            "tries": 3,
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        long_entry.text,
+        "对话请求失败 · HTTP 504 · 重试 3 次 · 01234567…"
+    );
+    assert!(!long_entry.text.contains("request_summary"));
+    assert!(!long_entry.text.contains(long_id));
+
+    // 覆盖带空格 HTTP 200、网关真实 stream_error、cancelled 与 upstream_chat_attempt 中文原因。
+    let ok_spaced = parse_log_line(
+        &json!({
+            "event": "request_summary",
+            "request_id": "req-ok",
+            "protocol": "chat",
+            "final": "HTTP 200",
+            "tries": 1,
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        ok_spaced.text,
+        "对话请求完成 · HTTP 200 · 尝试 1 次 · req-ok"
+    );
+
+    let stream_err = parse_log_line(
+        &json!({
+            "event": "request_summary",
+            "request_id": long_id,
+            "protocol": "responses",
+            "final": "stream_error",
+            "tries": 2,
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        stream_err.text,
+        "响应请求失败 · 流式响应中断 · 重试 2 次 · 01234567…"
+    );
+
+    let cancelled = parse_log_line(
+        &json!({
+            "event": "request_summary",
+            "request_id": "req-c",
+            "protocol": "chat",
+            "final": "cancelled",
+            "tries": 1,
+        })
+        .to_string(),
+    );
+    assert_eq!(cancelled.text, "对话请求已取消 · 尝试 1 次 · req-c");
+
+    let attempt = parse_log_line(
+        &json!({
+            "event": "upstream_chat_attempt",
+            "attempt": 2,
+            "protocol": "chat",
+            "request_id": long_id,
+            "reason": "upstream_unavailable",
+        })
+        .to_string(),
+    );
+    assert_eq!(
+        attempt.text,
+        "上游尝试 #2 · 对话请求 · 01234567… · 上游不可用"
     );
 }
 

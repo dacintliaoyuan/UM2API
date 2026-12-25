@@ -366,6 +366,7 @@ pub fn parse_history_payload(payload: &Value) -> Result<HistoryView, String> {
         let display_text = serde_json::from_str::<Value>(text.trim())
             .ok()
             .and_then(|body| crate::logs::format_json_event_summary(&body))
+            .or_else(|| crate::logs::format_request_summary_line(text.trim()))
             .map(|summary| sanitize_text(&summary))
             .unwrap_or_else(|| raw_text.clone());
         let detail = match object

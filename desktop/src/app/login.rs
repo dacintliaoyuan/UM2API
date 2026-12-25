@@ -688,7 +688,8 @@ impl ConsoleApp {
                                     w,
                                     cx,
                                 )
-                            })),
+                            }))
+                            .secondary(),
                     )
                 })
                 .when_some(action, |s, label| {
@@ -698,7 +699,8 @@ impl ConsoleApp {
                             .label(label)
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.open_recovery(window, cx);
-                            })),
+                            }))
+                            .secondary(),
                     )
                 })
                 .when(
@@ -746,8 +748,6 @@ impl ConsoleApp {
             .rounded_md()
             .occlude()
             .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
             .child(
                 div()
                     .id("account-menu-name")
@@ -766,7 +766,8 @@ impl ConsoleApp {
                         app.paused_login = None;
                         app.open_login(false, w, cx);
                         app.run_login(None, cx);
-                    })),
+                    }))
+                    .secondary(),
             )
             .child(
                 Button::new("account-change")
@@ -778,7 +779,8 @@ impl ConsoleApp {
                             d.changing = true;
                             d.account.update(cx, |input, cx| input.set_value("", w, cx));
                         }
-                    })),
+                    }))
+                    .secondary(),
             )
             .child(
                 Button::new("account-signout")
@@ -790,12 +792,14 @@ impl ConsoleApp {
                             page.protect(super::pages::overview::Operation::SignOut, window, cx)
                         });
                         cx.notify();
-                    })),
+                    }))
+                    .secondary(),
             )
             .child(
                 Button::new("account-update")
                     .label("更新账号密码")
-                    .on_click(cx.listener(|app, _, w, cx| app.open_login(false, w, cx))),
+                    .on_click(cx.listener(|app, _, w, cx| app.open_login(false, w, cx)))
+                    .secondary(),
             )
     }
 
@@ -831,9 +835,22 @@ impl ConsoleApp {
         cx.notify();
     }
 
+    fn activate_sidebar_account(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        match self.account_state {
+            None => {}
+            Some(AuthState::Valid) => {
+                self.account_menu = !self.account_menu;
+                self.account_focus.focus(w, cx);
+                cx.notify();
+            }
+            Some(_) => self.open_login(false, w, cx),
+        }
+    }
+
     pub(super) fn account_entry(
         &self,
         collapsed: bool,
+        window: &Window,
         cx: &mut Context<Self>,
     ) -> impl IntoElement {
         let (name, status) = match self.account_state {
@@ -853,11 +870,14 @@ impl ConsoleApp {
         } else {
             px(44.)
         };
+        let keyboard_focused = !self.account_menu
+            && super::components::is_keyboard_focused(&self.account_focus, window);
         let row = h_flex()
             .id("sidebar-account")
             .test_support()
+            .role(gpui_kit::Role::Button)
             .when(!self.account_menu, |row| {
-                row.track_focus(&self.account_focus)
+                row.track_focus(&self.account_focus.clone().tab_index(0).tab_stop(true))
             })
             .aria_label(label.clone())
             .items_center()
@@ -866,21 +886,14 @@ impl ConsoleApp {
             .h(height)
             .flex_shrink_0()
             .rounded_md()
+            .when(keyboard_focused, |row| row.bg(cx.theme().secondary_hover))
             .when(self.account_state.is_some(), |row| {
                 row.cursor_pointer()
                     .hover(|s| s.bg(cx.theme().secondary_hover))
             })
             .when(collapsed, |s| s.justify_center())
             .tooltip(move |w, c| Tooltip::new(label.clone()).build(w, c))
-            .on_click(cx.listener(|this, _, w, cx| match this.account_state {
-                None => {}
-                Some(AuthState::Valid) => {
-                    this.account_menu = !this.account_menu;
-                    this.account_focus.focus(w, cx);
-                    cx.notify();
-                }
-                Some(_) => this.open_login(false, w, cx),
-            }));
+            .on_click(cx.listener(|this, _, w, cx| this.activate_sidebar_account(w, cx)));
         let muted = cx.theme().muted_foreground;
         super::components::inline_action("sidebar-account", IconName::User, move |glyph| {
             row.child(glyph.size(px(18.)).flex_shrink_0())
@@ -1031,22 +1044,25 @@ impl Dialog {
                             )
                         })
                         .when(!self.saving, |bar| {
-                            bar.child(Button::new("login-cancel").label("取消").on_click(
-                                cx.listener(|app, _, window, cx| {
-                                    if let Some(d) = app.login.as_mut() {
-                                        d.cancel.store(true, Ordering::Release);
-                                        d.account.update(cx, |field, cx| {
-                                            field.set_value("", window, cx)
-                                        });
-                                        d.password.update(cx, |field, cx| {
-                                            field.set_value("", window, cx)
-                                        });
-                                        d.step_hint = None;
-                                        d.progress = Some("正在取消…".into());
-                                        cx.notify();
-                                    }
-                                }),
-                            ))
+                            bar.child(
+                                Button::new("login-cancel")
+                                    .label("取消")
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        if let Some(d) = app.login.as_mut() {
+                                            d.cancel.store(true, Ordering::Release);
+                                            d.account.update(cx, |field, cx| {
+                                                field.set_value("", window, cx)
+                                            });
+                                            d.password.update(cx, |field, cx| {
+                                                field.set_value("", window, cx)
+                                            });
+                                            d.step_hint = None;
+                                            d.progress = Some("正在取消…".into());
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .secondary(),
+                            )
                         })
                     })
                     .when(self.progress.is_none(), |s| {

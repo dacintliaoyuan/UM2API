@@ -91,8 +91,6 @@ impl RenderOnce for StatusCard {
             .min_w_0()
             .gap_2()
             .rounded_lg()
-            .border_1()
-            .border_color(theme::panel_border(cx))
             .bg(theme::panel_surface(cx))
             .p(crate::app::theme::metric(cx, 12., 8.))
             .child(

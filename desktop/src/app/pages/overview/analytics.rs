@@ -118,47 +118,66 @@ impl OverviewPage {
 
     pub(super) fn scope_panel(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let summary = &self.scope;
+        let speed_display = if matches!(summary.speed.as_str(), "暂无" | "—" | "-") {
+            summary.speed.clone()
+        } else {
+            format!("{} Token/秒", summary.speed)
+        };
         let mut row = div()
             .grid()
-            .grid_cols(if narrow { 1 } else { 3 })
-            .gap(px(if narrow { 5. } else { 12. }))
+            .grid_cols(if narrow { 1 } else { 4 })
+            .gap(px(if narrow { 6. } else { 8. }))
             .w_full();
         for (id, label, value) in [
-            ("usage-requests", "请求总数", &summary.request_total),
-            ("usage-input", "输入 Token", &summary.token_input),
-            ("usage-output", "输出 Token", &summary.token_output),
+            ("usage-requests", "请求总数", summary.request_total.as_str()),
+            ("usage-input", "输入 Token", summary.token_input.as_str()),
+            ("usage-output", "输出 Token", summary.token_output.as_str()),
+            (
+                "usage-speed",
+                "输出速度（整次平均）",
+                speed_display.as_str(),
+            ),
         ] {
-            let empty = matches!(value.as_str(), "暂无" | "—" | "-");
+            let empty = matches!(value, "暂无" | "—" | "-");
             row = row.child(
                 v_flex()
-                    .when(narrow, |metric| {
-                        metric.flex_row().items_center().justify_between()
-                    })
                     .min_w_0()
-                    .gap_1()
+                    .gap(px(2.))
+                    .px(px(8.))
+                    .py(px(2.))
+                    .when(narrow, |metric| {
+                        metric
+                            .flex_row()
+                            .items_center()
+                            .justify_between()
+                            .gap(px(8.))
+                    })
                     .child(
                         div()
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
+                            .truncate()
                             .child(label),
                     )
                     .child(
                         div()
                             .id(id)
                             .test_support()
-                            .aria_label(value.clone())
+                            .aria_label(value.to_string())
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_size(if empty {
-                                crate::app::theme::metric(cx, 15., 14.)
+                                crate::app::theme::metric(cx, 14., 13.)
                             } else {
-                                crate::app::theme::metric(cx, if narrow { 16. } else { 20. }, 16.)
+                                crate::app::theme::metric(cx, if narrow { 15. } else { 18. }, 15.)
                             })
+                            .font_semibold()
                             .text_color(if empty {
                                 cx.theme().muted_foreground
                             } else {
                                 cx.theme().foreground
                             })
-                            .child(value.clone()),
+                            .truncate()
+                            .child(value.to_string()),
                     ),
             );
         }
@@ -168,22 +187,52 @@ impl OverviewPage {
             format!("结果未知 {} 条 · ", summary.unknown_count)
         };
         let performance = format!(
-            "{unknown}平均首字 {} · 整次平均 {} Token/s · 缓存读取 {} · 命中率 {}",
-            summary.first_token, summary.speed, summary.cached, summary.cache_hit_rate
+            "{unknown}首字耗时 {} · 输出速度（整次平均） {speed_display} · 缓存读取 {} · 命中率 {}",
+            summary.first_token, summary.cached, summary.cache_hit_rate
         );
-        SectionCard::new("usage-panel", "用量分析")
+        let scope_caption = format!(
+            "所选范围 · {} · {}",
+            self.range.label(),
+            self.source.label()
+        );
+        v_flex()
+            .id("usage-panel")
+            .test_support()
+            .aria_label("所选范围用量")
+            .w_full()
+            .gap(px(6.))
+            .pt(px(6.))
+            .border_t_1()
+            .border_color(cx.theme().border)
+            .child(
+                div()
+                    .id("usage-scope-header")
+                    .test_support()
+                    .aria_label(scope_caption.clone())
+                    .px(px(8.))
+                    .text_xs()
+                    .font_medium()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(scope_caption),
+            )
             .child(row)
             .child(
                 div()
                     .id("usage-performance")
                     .test_support()
                     .aria_label(performance.clone())
+                    .px(px(8.))
                     .text_xs()
                     .text_color(cx.theme().muted_foreground)
                     .child(performance),
             )
             .when_some(self.scope_error.clone(), |card, e| {
-                card.child(format!("范围偏好未保存：{e}"))
+                card.child(
+                    div()
+                        .px(px(8.))
+                        .text_xs()
+                        .child(format!("范围偏好未保存：{e}")),
+                )
             })
             .into_any_element()
     }
