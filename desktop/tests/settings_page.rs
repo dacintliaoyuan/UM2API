@@ -5481,6 +5481,71 @@ fn a_custom_accent_is_marked_in_the_swatch_row(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
+fn accent_mode_buttons_show_selected_state_across_default_system_and_swatch(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let dir = TempDir::new("accent-mode-buttons");
+    let (mut window, _) = open_sized_page(
+        cx,
+        services(
+            &dir,
+            Some(dir.path().join("desktop.json")),
+            DesktopConfig::default(),
+            LoadOutcome::Missing,
+        ),
+        isolated_sources(),
+        1240.,
+        2300.,
+    );
+    render(&mut window);
+    click(&mut window, "settings-nav-appearance");
+    render(&mut window);
+
+    // 初始默认强调色下，「默认」按钮处于选中态，「跟随 Windows」未选中（#240）。
+    window.update(|w, _| {
+        let unified = w.find("settings-accent-unified-button");
+        let system = w.find("settings-accent-system-button");
+        assert_eq!(unified.role(), Some(gpui_kit::Role::Button));
+        assert_eq!(system.role(), Some(gpui_kit::Role::Button));
+        assert_eq!(
+            unified.checked(),
+            Some(true),
+            "默认强调色下「默认」按钮应处于切换选中态"
+        );
+        assert_eq!(system.checked(), Some(false));
+    });
+
+    click(&mut window, "settings-accent-system-button");
+    render(&mut window);
+    window.update(|w, _| {
+        assert_eq!(
+            w.find("settings-accent-unified-button").checked(),
+            Some(false)
+        );
+        assert_eq!(
+            w.find("settings-accent-system-button").checked(),
+            Some(true),
+            "切换到系统强调色后「跟随 Windows」按钮应处于切换选中态"
+        );
+    });
+
+    click(&mut window, "look-swatch-rose");
+    render(&mut window);
+    window.update(|w, _| {
+        assert_eq!(
+            w.find("settings-accent-unified-button").checked(),
+            Some(false)
+        );
+        assert_eq!(
+            w.find("settings-accent-system-button").checked(),
+            Some(false)
+        );
+    });
+}
+
+#[gpui_kit::test]
 fn settings_account_separates_the_session_from_saved_credentials(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.update(|cx| cx.set_reduce_motion(true));
