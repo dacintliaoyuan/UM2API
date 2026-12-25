@@ -1,20 +1,30 @@
 //! A copy button with a short success feedback and a stable accessible label.
 
+use std::rc::Rc;
 use std::time::Duration;
 
 use gpui_kit::component::{ActiveTheme as _, IconName};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::{div, Context, IntoElement, ParentElement, Render, SharedString, Task, Window};
+use gpui_kit::{div, App, Context, IntoElement, ParentElement, Render, SharedString, Task, Window};
 
 use crate::clipboard;
+
+type CopyErrorHandler = Rc<dyn Fn(Option<String>, &mut App)>;
+
+/// Formats clipboard write failures consistently across the desktop app (#230).
+pub(crate) fn copy_error_message(error: &str) -> String {
+    format!("复制失败：{error}")
+}
 
 pub struct CopyButton {
     id: SharedString,
     text: SharedString,
     name: SharedString,
+    copied_name: SharedString,
     icon: gpui_kit::assets::IconName,
     error: Option<String>,
+    on_error: Option<CopyErrorHandler>,
     copied: bool,
     reset_task: Option<Task<()>>,
 }
@@ -29,8 +39,10 @@ impl CopyButton {
             id: id.into(),
             text: text.into(),
             name: "复制".into(),
+            copied_name: "已复制".into(),
             icon: IconName::Copy.into(),
             error: None,
+            on_error: None,
             copied: false,
             reset_task: None,
         }
@@ -41,16 +53,29 @@ impl CopyButton {
         self
     }
 
+    pub(crate) fn copied_named(mut self, name: impl Into<SharedString>) -> Self {
+        self.copied_name = name.into();
+        self
+    }
+
+    pub(crate) fn on_error(mut self, handler: impl Fn(Option<String>, &mut App) + 'static) -> Self {
+        self.on_error = Some(Rc::new(handler));
+        self
+    }
+
     pub(crate) fn diagnostic(mut self, name: &'static str) -> Self {
         self.icon = gpui_kit::assets::IconName::ClipboardCopy;
         self.named(name)
     }
 
-    fn complete(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
+    pub(crate) fn complete(&mut self, result: Result<(), String>, cx: &mut Context<Self>) {
         match result {
             Ok(()) => {
                 self.error = None;
                 self.copied = true;
+                if let Some(handler) = self.on_error.clone() {
+                    handler(None, cx);
+                }
                 self.reset_task = Some(cx.spawn(async move |button, cx| {
                     cx.background_executor()
                         .timer(Duration::from_millis(1500))
@@ -67,7 +92,13 @@ impl CopyButton {
             Err(error) => {
                 self.copied = false;
                 self.reset_task = None;
-                self.error = Some(format!("复制失败：{error}"));
+                let message = copy_error_message(&error);
+                if let Some(handler) = self.on_error.clone() {
+                    self.error = None;
+                    handler(Some(message), cx);
+                } else {
+                    self.error = Some(message);
+                }
                 cx.notify();
             }
         }
@@ -94,7 +125,7 @@ impl Render for CopyButton {
     fn render(&mut self, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let copied = self.copied;
         let label = if copied {
-            SharedString::from("已复制")
+            self.copied_name.clone()
         } else {
             self.name.clone()
         };

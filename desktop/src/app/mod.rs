@@ -939,7 +939,8 @@ impl ConsoleApp {
                         let url = app.services.base_url();
                         if let Err(reason) = crate::clipboard::write_in_app(&url, cx) {
                             app.handle_shell_event(ShellEvent::TrayShow, window, cx);
-                            app.login_result = Some(format!("复制失败：{reason}"));
+                            app.login_result =
+                                Some(components::copy_button::copy_error_message(&reason));
                             cx.notify();
                         }
                     });

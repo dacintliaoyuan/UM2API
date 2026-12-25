@@ -233,7 +233,7 @@ impl SettingsPage {
                     "settings-about-row",
                     IconName::Info,
                     "UM2API",
-                    "当前版本",
+                    "",
                     div()
                         .id("settings-version")
                         .test_support()

@@ -1520,7 +1520,7 @@ impl SettingsPage {
                 "settings-account-session-row",
                 IconName::Globe,
                 "当前会话",
-                "本机网关当前的 UM 登录状态",
+                "",
                 session,
                 cx,
             ))
@@ -1538,7 +1538,7 @@ impl SettingsPage {
                 "settings-account-storage-row",
                 IconName::User,
                 "UM 账号",
-                "按需登录时使用本机保存的凭据",
+                "",
                 stored,
                 cx,
             ))
@@ -1915,7 +1915,7 @@ impl SettingsPage {
                 "settings-density",
                 IconName::Settings,
                 "信息密度",
-                "紧凑模式可在一屏内显示更多内容。",
+                "",
                 [
                     ("density-standard", "标准", !config.settings.compact),
                     ("density-compact", "紧凑", config.settings.compact),
@@ -1951,6 +1951,39 @@ impl SettingsPage {
                     cfg.settings.zoom = config::Zoom::new(config::ZOOM_LEVELS[index]).unwrap();
                     this.preference_status = Some(save_message(
                         "界面缩放已更新",
+                        this.services.save_config(&cfg),
+                    ));
+                    cx.emit(SettingsEvent::AppearanceChanged);
+                    cx.notify();
+                },
+            ))
+            .child(choice_row(
+                "settings-reduced-motion",
+                IconName::Settings,
+                "减少动画",
+                "跟随系统仅在启动时读取 Windows 动画开关；始终减少立即关闭过渡动画并保留文字与状态反馈。",
+                [
+                    (
+                        "settings-motion-system",
+                        "跟随系统",
+                        config.settings.reduced_motion == config::MotionPreference::System,
+                    ),
+                    (
+                        "settings-motion-reduced",
+                        "始终减少",
+                        config.settings.reduced_motion == config::MotionPreference::Reduced,
+                    ),
+                ],
+                cx,
+                |this, index, _, cx| {
+                    let mut cfg = this.services.config_snapshot();
+                    cfg.settings.reduced_motion = if index == 1 {
+                        config::MotionPreference::Reduced
+                    } else {
+                        config::MotionPreference::System
+                    };
+                    this.preference_status = Some(save_message(
+                        "动效偏好已更新",
                         this.services.save_config(&cfg),
                     ));
                     cx.emit(SettingsEvent::AppearanceChanged);

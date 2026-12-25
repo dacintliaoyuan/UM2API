@@ -148,20 +148,12 @@ impl RequestsPage {
             .child(row);
         if self.search_open {
             if let Some(input) = &self.keyword_input {
-                body = body.child(
-                    Input::new(input)
-                        .id("requests-keyword")
-                        .small()
-                        .aria_label("关键词")
-                        .when(!filters.keyword.is_empty(), |field| {
-                            field.suffix(
-                                icon_button("requests-search-clear", IconName::Close, "清空搜索")
-                                    .on_click(cx.listener(|page, _, window, cx| {
-                                        page.clear_keyword(window, cx)
-                                    })),
-                            )
-                        }),
-                );
+                body = body.child(crate::app::components::search_input(
+                    "requests-keyword",
+                    "关键词",
+                    input,
+                    cx,
+                ));
             }
         }
         let model = !self.filters_open && !filters.model.is_empty();

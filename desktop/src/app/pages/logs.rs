@@ -1477,14 +1477,13 @@ impl LogsPage {
                         this.child(control(
                             "logs-history-retry".to_string(),
                             "重试读取历史日志".to_string(),
-                            Button::new("logs-history-retry")
-                                .label("重试")
-                                .compact()
-                                .accessibility_label("重试读取历史日志")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            crate::app::components::retry_button(
+                                "logs-history-retry",
+                                "重试读取历史日志",
+                                cx.listener(|this, _, _, cx| {
                                     this.retry_history(cx);
-                                }))
-                                .secondary(),
+                                }),
+                            ),
                         ))
                     })
                     .when(earlier.is_some() && self.history_ready(), |this| {
@@ -1682,14 +1681,13 @@ impl LogsPage {
                         this.child(control(
                             "logs-rounds-retry".to_string(),
                             "重试读取登录轮次".to_string(),
-                            Button::new("logs-rounds-retry")
-                                .label("重试")
-                                .compact()
-                                .accessibility_label("重试读取登录轮次")
-                                .on_click(cx.listener(|this, _, _, cx| {
+                            crate::app::components::retry_button(
+                                "logs-rounds-retry",
+                                "重试读取登录轮次",
+                                cx.listener(|this, _, _, cx| {
                                     this.retry_rounds(cx);
-                                }))
-                                .secondary(),
+                                }),
+                            ),
                         ))
                     }),
             )

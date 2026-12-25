@@ -23,7 +23,7 @@ pub mod usage_chart;
 pub use action::DesktopIcons;
 pub(crate) use action::{
     export_button, export_job, filter_button, icon_button, info_button, inline_action,
-    refresh_button, search_input, text_icon_button,
+    refresh_button, retry_button, search_input, text_icon_button,
 };
 
 /// Returns true when Ctrl, Alt, or Platform (Meta/Win/Cmd) is held.

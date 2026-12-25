@@ -5575,3 +5575,44 @@ fn settings_account_separates_the_session_from_saved_credentials(cx: &mut TestAp
     assert!(visible(&mut window, "migration-choose"));
     assert!(visible(&mut window, "migration-preview"));
 }
+
+#[gpui_kit::test]
+fn reduced_motion_setting_persists_between_system_and_reduced(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("settings-reduced-motion");
+    let path = dir.path().join("desktop.json");
+    let svc = services(
+        &dir,
+        Some(path.clone()),
+        DesktopConfig::default(),
+        LoadOutcome::Missing,
+    );
+    let (mut window, _) = open_sized_page(cx, svc.clone(), isolated_sources(), 1240., 2300.);
+    render(&mut window);
+    click(&mut window, "settings-nav-appearance");
+    render(&mut window);
+    assert!(visible(&mut window, "settings-reduced-motion"));
+    assert!(visible(&mut window, "settings-motion-system"));
+    assert!(visible(&mut window, "settings-motion-reduced"));
+
+    click(&mut window, "settings-motion-reduced");
+    render(&mut window);
+    assert_eq!(
+        svc.config_snapshot().settings.reduced_motion,
+        um_desktop::config::MotionPreference::Reduced
+    );
+    match load_config(&path) {
+        ConfigLoadOutcome::Loaded(saved) => assert_eq!(
+            saved.settings.reduced_motion,
+            um_desktop::config::MotionPreference::Reduced
+        ),
+        other => panic!("{other:?}"),
+    }
+
+    click(&mut window, "settings-motion-system");
+    render(&mut window);
+    assert_eq!(
+        svc.config_snapshot().settings.reduced_motion,
+        um_desktop::config::MotionPreference::System
+    );
+}

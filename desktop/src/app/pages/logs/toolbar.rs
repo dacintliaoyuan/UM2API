@@ -251,16 +251,13 @@ impl LogsPage {
                         .child(status),
                 )
                 .when(self.live.failure.is_some(), |row| {
-                    row.child(
-                        Button::new("logs-live-retry")
-                            .compact()
-                            .label("重试")
-                            .accessibility_label("重试读取本机日志")
-                            .on_click(cx.listener(|page, _, _, cx| {
-                                page.refresh_now(cx);
-                            }))
-                            .secondary(),
-                    )
+                    row.child(crate::app::components::retry_button(
+                        "logs-live-retry",
+                        "重试读取本机日志",
+                        cx.listener(|page, _, _, cx| {
+                            page.refresh_now(cx);
+                        }),
+                    ))
                 })
                 .child(buttons),
         )

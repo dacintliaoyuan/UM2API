@@ -3062,13 +3062,13 @@ fn active_filters_survive_collapsing_and_can_be_removed_one_at_a_time(cx: &mut T
     render(&mut window);
     window.update(|w, cx| {
         assert_eq!(page.read(cx).filters().keyword, "beta");
-        assert!(w.try_find("requests-search-clear").is_some());
+        assert!(w.try_find("requests-keyword-clear").is_some());
     });
-    click(&mut window, "requests-search-clear");
+    click(&mut window, "requests-keyword-clear");
     render(&mut window);
     window.update(|w, cx| {
         assert_eq!(page.read(cx).rows().len(), 2);
-        assert!(w.try_find("requests-search-clear").is_none());
+        assert!(w.try_find("requests-keyword-clear").is_none());
         w.click("requests-refresh", cx);
         assert_eq!(w.find("requests-refresh").label(), Some("正在刷新请求列表"));
         assert_eq!(w.find("requests-export").disabled(), Some(true));

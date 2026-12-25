@@ -19,7 +19,7 @@ use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::chart::AreaChart;
 use gpui_kit::component::h_flex;
-use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::table::{Column, DataTable, TableDelegate, TableEvent, TableState};
 use gpui_kit::component::v_flex;
 use gpui_kit::component::Sizable as _;
@@ -1503,15 +1503,15 @@ impl RequestsPage {
             cx.theme().muted_foreground
         };
         let weak = cx.entity().downgrade();
-        let retry = Button::new("requests-retry")
-            .small()
-            .label("重试")
-            .on_click(move |_, _, cx| {
+        let retry = crate::app::components::retry_button(
+            "requests-retry",
+            "重试读取请求列表",
+            move |_, _, cx| {
                 if let Some(this) = weak.upgrade() {
                     this.update(cx, |this, cx| this.retry_now(cx));
                 }
-            })
-            .secondary();
+            },
+        );
         let scope_summary = {
             let result_label = RequestResult::from_index(self.filters.result).label();
             let mut parts = vec![
