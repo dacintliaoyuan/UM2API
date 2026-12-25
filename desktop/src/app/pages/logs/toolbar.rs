@@ -224,7 +224,8 @@ impl LogsPage {
                     page.live.expanded = None;
                     page.live.new_count = 0;
                     cx.notify();
-                })),
+                }))
+                .secondary(),
         );
         let tone = if self.live.failure.is_some() {
             Tone::Bad
@@ -257,7 +258,8 @@ impl LogsPage {
                             .accessibility_label("重试读取本机日志")
                             .on_click(cx.listener(|page, _, _, cx| {
                                 page.refresh_now(cx);
-                            })),
+                            }))
+                            .secondary(),
                     )
                 })
                 .child(buttons),

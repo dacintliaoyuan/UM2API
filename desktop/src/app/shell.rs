@@ -385,9 +385,6 @@ fn nav_item(
         } else {
             gpui_kit::transparent_black()
         })
-        .when(selected && acrylic, |this| {
-            this.border_1().border_color(theme::panel_border(cx))
-        })
         .cursor_pointer()
         .hover(move |style| style.bg(hover_bg).text_color(ink))
         .active(move |style| style.bg(pressed))

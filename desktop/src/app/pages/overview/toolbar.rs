@@ -91,7 +91,8 @@ impl OverviewPage {
                                 })
                                 .on_click(
                                     cx.listener(|page, _, _, cx| page.run_connectivity_probe(cx)),
-                                ),
+                                )
+                                .secondary(),
                         ),
                 )
                 .child(
@@ -105,7 +106,8 @@ impl OverviewPage {
                                 .label("维护")
                                 .on_click(cx.listener(|page, _, window, cx| {
                                     page.toggle_maintenance(window, cx)
-                                })),
+                                }))
+                                .secondary(),
                         ),
                 );
         }

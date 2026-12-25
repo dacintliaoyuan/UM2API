@@ -688,7 +688,8 @@ impl ConsoleApp {
                                     w,
                                     cx,
                                 )
-                            })),
+                            }))
+                            .secondary(),
                     )
                 })
                 .when_some(action, |s, label| {
@@ -698,7 +699,8 @@ impl ConsoleApp {
                             .label(label)
                             .on_click(cx.listener(move |app, _, window, cx| {
                                 app.open_recovery(window, cx);
-                            })),
+                            }))
+                            .secondary(),
                     )
                 })
                 .when(
@@ -746,8 +748,6 @@ impl ConsoleApp {
             .rounded_md()
             .occlude()
             .bg(cx.theme().background)
-            .border_1()
-            .border_color(cx.theme().border)
             .child(
                 div()
                     .id("account-menu-name")
@@ -766,7 +766,8 @@ impl ConsoleApp {
                         app.paused_login = None;
                         app.open_login(false, w, cx);
                         app.run_login(None, cx);
-                    })),
+                    }))
+                    .secondary(),
             )
             .child(
                 Button::new("account-change")
@@ -778,7 +779,8 @@ impl ConsoleApp {
                             d.changing = true;
                             d.account.update(cx, |input, cx| input.set_value("", w, cx));
                         }
-                    })),
+                    }))
+                    .secondary(),
             )
             .child(
                 Button::new("account-signout")
@@ -790,12 +792,14 @@ impl ConsoleApp {
                             page.protect(super::pages::overview::Operation::SignOut, window, cx)
                         });
                         cx.notify();
-                    })),
+                    }))
+                    .secondary(),
             )
             .child(
                 Button::new("account-update")
                     .label("更新账号密码")
-                    .on_click(cx.listener(|app, _, w, cx| app.open_login(false, w, cx))),
+                    .on_click(cx.listener(|app, _, w, cx| app.open_login(false, w, cx)))
+                    .secondary(),
             )
     }
 
@@ -1031,22 +1035,25 @@ impl Dialog {
                             )
                         })
                         .when(!self.saving, |bar| {
-                            bar.child(Button::new("login-cancel").label("取消").on_click(
-                                cx.listener(|app, _, window, cx| {
-                                    if let Some(d) = app.login.as_mut() {
-                                        d.cancel.store(true, Ordering::Release);
-                                        d.account.update(cx, |field, cx| {
-                                            field.set_value("", window, cx)
-                                        });
-                                        d.password.update(cx, |field, cx| {
-                                            field.set_value("", window, cx)
-                                        });
-                                        d.step_hint = None;
-                                        d.progress = Some("正在取消…".into());
-                                        cx.notify();
-                                    }
-                                }),
-                            ))
+                            bar.child(
+                                Button::new("login-cancel")
+                                    .label("取消")
+                                    .on_click(cx.listener(|app, _, window, cx| {
+                                        if let Some(d) = app.login.as_mut() {
+                                            d.cancel.store(true, Ordering::Release);
+                                            d.account.update(cx, |field, cx| {
+                                                field.set_value("", window, cx)
+                                            });
+                                            d.password.update(cx, |field, cx| {
+                                                field.set_value("", window, cx)
+                                            });
+                                            d.step_hint = None;
+                                            d.progress = Some("正在取消…".into());
+                                            cx.notify();
+                                        }
+                                    }))
+                                    .secondary(),
+                            )
                         })
                     })
                     .when(self.progress.is_none(), |s| {

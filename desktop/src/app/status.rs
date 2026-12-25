@@ -192,7 +192,8 @@ impl ConsoleApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.save_error = None;
                                 cx.notify()
-                            })),
+                            }))
+                            .secondary(),
                     )
                     .into_any_element(),
             );
@@ -236,7 +237,8 @@ impl ConsoleApp {
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.popup = None;
                                 cx.notify()
-                            })),
+                            }))
+                            .secondary(),
                     )
             }
             Popup::Interval => {
@@ -265,7 +267,8 @@ impl ConsoleApp {
                                 this.popup = None;
                                 this.persist_preferences(config, cx);
                                 this.services.bump_refresh();
-                            })),
+                            }))
+                            .secondary(),
                     );
                 }
                 choices

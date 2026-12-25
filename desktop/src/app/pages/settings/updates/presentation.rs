@@ -123,7 +123,8 @@ impl SettingsPage {
                     {
                         this.run_update(Action::Channel(item), cx);
                     }
-                }));
+                }))
+                .secondary();
             choices = choices.item(key, label, channel == item, button);
         }
         let mut rows = v_flex()
@@ -145,13 +146,15 @@ impl SettingsPage {
                             .disabled(busy || ready || !p.view.packaged)
                             .on_click(cx.listener(|this, _, _, cx| {
                                 this.run_update(Action::Check(CheckTrigger::Manual), cx)
-                            })),
+                            }))
+                            .secondary(),
                     )
                     .when(can_cancel, |row| {
                         row.child(
                             Button::new("updates-cancel")
                                 .label("取消")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel_update(cx))),
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_update(cx)))
+                                .secondary(),
                         )
                     }),
                 cx,
@@ -221,8 +224,6 @@ impl SettingsPage {
             .px_4()
             .py_3()
             .rounded_lg()
-            .border_1()
-            .border_color(theme::panel_border(cx))
             .bg(theme::panel_surface(cx))
             .child(
                 h_flex()
@@ -300,7 +301,8 @@ impl SettingsPage {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.updates.confirm = false;
                                     cx.notify();
-                                })),
+                                }))
+                                .secondary(),
                         ),
                 );
         }
@@ -323,7 +325,8 @@ impl SettingsPage {
                         .disabled(busy)
                         .on_click(
                             cx.listener(|this, _, _, cx| this.run_update(Action::Discard, cx)),
-                        ),
+                        )
+                        .secondary(),
                 );
         } else {
             buttons = buttons.child(
@@ -343,7 +346,8 @@ impl SettingsPage {
                         "稍后提醒"
                     })
                     .disabled(busy || p.view.prefs.is_none())
-                    .on_click(cx.listener(|this, _, _, cx| this.run_update(Action::Defer, cx))),
+                    .on_click(cx.listener(|this, _, _, cx| this.run_update(Action::Defer, cx)))
+                    .secondary(),
             ),
         )
     }
@@ -403,7 +407,8 @@ impl SettingsPage {
                                 cx.emit(SettingsEvent::ViewUpdate);
                             });
                         }
-                    }),
+                    })
+                    .secondary(),
             )
             .child(
                 Button::new("updates-remind")
@@ -413,7 +418,8 @@ impl SettingsPage {
                         if let Some(page) = later.upgrade() {
                             page.update(cx, |p, cx| p.run_update(Action::Defer, cx));
                         }
-                    }),
+                    })
+                    .secondary(),
             );
         Some(bar.into_any_element())
     }
@@ -455,7 +461,8 @@ impl SettingsPage {
                             if let Some(page) = weak.upgrade() {
                                 page.update(cx, |p, cx| p.cancel_update(cx));
                             }
-                        }),
+                        })
+                        .secondary(),
                 ),
             );
         }

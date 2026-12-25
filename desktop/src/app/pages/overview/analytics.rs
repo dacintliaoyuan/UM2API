@@ -30,7 +30,8 @@ impl OverviewPage {
                     config.settings.usage_range = range;
                     page.scope_error = page.services.save_config(&config).err();
                     page.reset_scope_view(cx);
-                }));
+                }))
+                .secondary();
             ranges = ranges.item(
                 format!("usage-range-cell-{key}"),
                 title,
@@ -47,7 +48,8 @@ impl OverviewPage {
                     page.services.set_request_source(scope);
                     page.source = scope;
                     page.reset_scope_view(cx);
-                }));
+                }))
+                .secondary();
             sources = sources.item(
                 format!("usage-source-cell-{key}"),
                 title,
@@ -90,7 +92,8 @@ impl OverviewPage {
                         page.pinned = None;
                     }
                     cx.notify();
-                }));
+                }))
+                .secondary();
             metrics = metrics.item(id, metric.label(), self.metric == metric, button);
         }
         let mut modes = Segmented::new("overview-chart-modes");
@@ -103,7 +106,8 @@ impl OverviewPage {
                     page.mode = mode;
                     page.spotlight = None;
                     cx.notify();
-                }));
+                }))
+                .secondary();
             modes = modes.item(id, mode.label(), self.mode == mode, button);
         }
         h_flex()

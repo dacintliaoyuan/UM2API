@@ -1446,7 +1446,8 @@ impl SettingsPage {
                     Button::new("settings-account-on-demand")
                         .compact()
                         .label("按需登录")
-                        .on_click(cx.listener(|this, _, _, cx| this.on_demand_login(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.on_demand_login(cx)))
+                        .secondary(),
                 )
             })
             .when(view.manual_takeover, |this| {
@@ -1454,7 +1455,8 @@ impl SettingsPage {
                     Button::new("settings-account-manual")
                         .compact()
                         .label("人工接管")
-                        .on_click(cx.listener(|this, _, _, cx| this.manual_takeover(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.manual_takeover(cx)))
+                        .secondary(),
                 )
             });
         let stored = h_flex()
@@ -1502,7 +1504,8 @@ impl SettingsPage {
                     Button::new("settings-account-clear")
                         .compact()
                         .label("清除")
-                        .on_click(cx.listener(|this, _, _, cx| this.begin_clear(cx))),
+                        .on_click(cx.listener(|this, _, _, cx| this.begin_clear(cx)))
+                        .secondary(),
                 )
             });
         v_flex()
@@ -1650,9 +1653,8 @@ impl SettingsPage {
                             } else {
                                 "连通自测"
                             })
-                            .on_click(
-                                cx.listener(|this, _, _, cx| this.run_connectivity_probe(cx)),
-                            ),
+                            .on_click(cx.listener(|this, _, _, cx| this.run_connectivity_probe(cx)))
+                            .secondary(),
                     ),
                 cx,
             ))
@@ -1738,7 +1740,8 @@ impl SettingsPage {
                             .label("端口审计")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_port_audit(window, cx)),
-                            ),
+                            )
+                            .secondary(),
                     ),
                 cx,
             ))
@@ -2052,7 +2055,8 @@ impl SettingsPage {
                         Button::new("settings-export-dir-save")
                             .compact()
                             .label("保存目录")
-                            .on_click(cx.listener(|this, _, _, cx| this.save_export_dir(cx))),
+                            .on_click(cx.listener(|this, _, _, cx| this.save_export_dir(cx)))
+                            .secondary(),
                     ),
                 cx,
             ))
@@ -2110,7 +2114,8 @@ impl Render for SettingsPage {
                                     .label("关闭")
                                     .on_click(
                                         cx.listener(|this, _, _, cx| this.close_port_audit(cx)),
-                                    ),
+                                    )
+                                    .secondary(),
                             ),
                         ),
                 )
@@ -2245,8 +2250,6 @@ fn setting_card(
             row.flex_col().flex_nowrap().items_start().gap_2()
         })
         .rounded_lg()
-        .border_1()
-        .border_color(theme::panel_border(cx))
         .bg(theme::panel_surface(cx))
         .px_4()
         .py_3()
@@ -2272,7 +2275,8 @@ where
         let button = Button::new(format!("{choice_id}-button"))
             .compact()
             .label(choice_label)
-            .on_click(cx.listener(move |this, _, window, cx| on_click(this, index, window, cx)));
+            .on_click(cx.listener(move |this, _, window, cx| on_click(this, index, window, cx)))
+            .secondary();
         row = row.item(choice_id, choice_label, selected, button);
     }
     setting_row_card(id, icon, label, subtitle, row, cx)

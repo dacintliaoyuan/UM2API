@@ -1070,7 +1070,8 @@ impl LogsPage {
                 .label(tab.label())
                 .compact()
                 .accessibility_label(label.clone())
-                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)));
+                .on_click(cx.listener(move |this, _, _, cx| this.set_tab(tab, cx)))
+                .secondary();
             tabs = tabs.item(format!("{id}-control"), label, self.tab == tab, button);
         }
         div()
@@ -1333,8 +1334,6 @@ impl LogsPage {
                     .min_h_0()
                     .w_full()
                     .rounded_lg()
-                    .border_1()
-                    .border_color(crate::app::theme::panel_border(cx))
                     .bg(crate::app::theme::panel_surface(cx))
                     .px_2()
                     .child(list)
@@ -1476,7 +1475,8 @@ impl LogsPage {
                                 .accessibility_label("重试读取历史日志")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.retry_history(cx);
-                                })),
+                                }))
+                                .secondary(),
                         ))
                     })
                     .when(earlier.is_some() && self.history_ready(), |this| {
@@ -1489,7 +1489,8 @@ impl LogsPage {
                                 .accessibility_label("加载更早的历史日志")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.load_earlier_history(cx);
-                                })),
+                                }))
+                                .secondary(),
                         ))
                     }),
             )
@@ -1502,8 +1503,6 @@ impl LogsPage {
                     .when(!stacked, |d| d.flex_1())
                     .when(stacked, |d| d.h(px(248.)).flex_shrink_0())
                     .rounded_lg()
-                    .border_1()
-                    .border_color(crate::app::theme::panel_border(cx))
                     .bg(crate::app::theme::panel_surface(cx))
                     .px_2()
                     .child(
@@ -1674,7 +1673,8 @@ impl LogsPage {
                                 .accessibility_label("重试读取登录轮次")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.retry_rounds(cx);
-                                })),
+                                }))
+                                .secondary(),
                         ))
                     }),
             )
@@ -1703,8 +1703,6 @@ impl LogsPage {
                     .when(!stacked, |d| d.flex_1())
                     .when(stacked, |d| d.h(px(248.)).flex_shrink_0())
                     .rounded_lg()
-                    .border_1()
-                    .border_color(crate::app::theme::panel_border(cx))
                     .bg(crate::app::theme::panel_surface(cx))
                     .px_2()
                     .child(

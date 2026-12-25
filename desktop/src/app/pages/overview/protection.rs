@@ -91,9 +91,14 @@ impl OverviewPage {
                         ("maintenance-force", "立即中断", Mode::Force),
                     ] {
                         let page = page.clone();
-                        let btn = Button::new(id).label(label).on_click(move |_, window, cx| {
-                            page.update(cx, |page, cx| page.run_protection(op, mode, window, cx));
-                        });
+                        let btn = Button::new(id)
+                            .label(label)
+                            .on_click(move |_, window, cx| {
+                                page.update(cx, |page, cx| {
+                                    page.run_protection(op, mode, window, cx)
+                                });
+                            })
+                            .secondary();
                         actions = actions.child(if matches!(mode, Mode::Wait) {
                             btn.primary()
                         } else {
@@ -114,22 +119,22 @@ impl OverviewPage {
                 Some(Protection::Error(e)) => body = body.child(e.clone()),
                 _ => return dialog.child("正在检查在途请求…"),
             }
-            let cancel =
-                Button::new("maintenance-cancel")
-                    .label("取消")
-                    .on_click(move |_, window, cx| {
-                        page.update(cx, |page, cx| {
-                            if let Some(Protection::Waiting(_, flag)) = &page.protection {
-                                flag.store(true, Ordering::Release);
-                                page.protection = Some(Protection::Checking);
-                            } else {
-                                page.candidate = None;
-                                page.protection = None;
-                                window.close_dialog(cx);
-                            }
-                            cx.notify();
-                        });
+            let cancel = Button::new("maintenance-cancel")
+                .label("取消")
+                .on_click(move |_, window, cx| {
+                    page.update(cx, |page, cx| {
+                        if let Some(Protection::Waiting(_, flag)) = &page.protection {
+                            flag.store(true, Ordering::Release);
+                            page.protection = Some(Protection::Checking);
+                        } else {
+                            page.candidate = None;
+                            page.protection = None;
+                            window.close_dialog(cx);
+                        }
+                        cx.notify();
                     });
+                })
+                .secondary();
             dialog.child(body.child(actions.child(cancel)))
         });
         self.run_protection(op, Mode::Check, window, cx);
