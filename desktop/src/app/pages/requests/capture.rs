@@ -181,7 +181,13 @@ impl RequestsPage {
                     );
                 }
             }
-            Detail::Loading(_) => group = group.child("正在读取正文…"),
+            Detail::Loading(_) => {
+                group = group.child(crate::app::components::state_view::loading_state(
+                    "request-body-loading",
+                    "正在读取正文…",
+                    cx,
+                ))
+            }
             Detail::Deleting(_) => group = group.child("正在删除正文…"),
             Detail::Visible {
                 text,

@@ -183,11 +183,16 @@ impl Sample {
                 self.total_ms - first,
             )
         });
+        let first_ms_display = self
+            .first_ms
+            .map(crate::usage::format_ms_f64)
+            .unwrap_or_else(|| "未知".into());
+        let total_ms_display = crate::usage::format_ms_f64(self.total_ms);
         ProbeHistoryRow {
             model:self.model.clone(), time:self.time.clone(),
             result:format!("{} · {}",if self.standard {"标准测速"}else{"快速测速"},self.result),
-            summary:format!("{}首字耗时 {} ms · 生成 {} Token/秒 · 输出速度（整次平均） {} Token/秒 · 总耗时 {:.1} ms · 输出 {} Token · 请求 {}",
-                self.report.as_deref().unwrap_or(""),metric(self.first_ms),metric(generation),metric(rate(self.output,self.total_ms)),self.total_ms,
+            summary:format!("{}首字耗时 {} · 生成 {} Token/秒 · 输出速度（整次平均） {} Token/秒 · 总耗时 {} · 输出 {} Token · 请求 {}",
+                self.report.as_deref().unwrap_or(""),first_ms_display,metric(generation),metric(rate(self.output,self.total_ms)),total_ms_display,
                 self.output.map(|n|n.to_string()).unwrap_or_else(||"未知".into()),
                 self.request_id.as_deref().unwrap_or("未知")),
             tone:if self.result=="成功"{Tone::Good}else{Tone::Bad},

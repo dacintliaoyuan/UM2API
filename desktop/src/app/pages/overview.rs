@@ -1918,33 +1918,36 @@ fn restart_controls(state: &RestartState, cx: &mut Context<OverviewPage>) -> Any
             .text_color(cx.theme().warning)
             .child("正在重启…")
             .into_any_element(),
-        RestartState::Failed(reason) => v_flex()
-            .gap_1()
-            .child(
-                div()
-                    .id("overview-restart-failed")
-                    .test_support()
-                    .aria_label(format!("重启失败：{reason}"))
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(format!("重启失败：{reason}")),
-            )
-            .child(
-                div()
-                    .id("overview-restart-gateway")
-                    .test_support()
-                    .aria_label("重启网关")
-                    .child(
-                        Button::new("overview-restart-gateway-button")
-                            .danger()
-                            .compact()
-                            .label("重启网关")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.restart_gateway(window, cx)),
-                            ),
-                    ),
-            )
-            .into_any_element(),
+        RestartState::Failed(reason) => {
+            let message = format!("重启失败：{reason}，请点击下方「重启网关」重试或检查运行日志。");
+            v_flex()
+                .gap_1()
+                .child(
+                    div()
+                        .id("overview-restart-failed")
+                        .test_support()
+                        .aria_label(message.clone())
+                        .text_xs()
+                        .text_color(cx.theme().danger)
+                        .child(message),
+                )
+                .child(
+                    div()
+                        .id("overview-restart-gateway")
+                        .test_support()
+                        .aria_label("重启网关")
+                        .child(
+                            Button::new("overview-restart-gateway-button")
+                                .danger()
+                                .compact()
+                                .label("重启网关")
+                                .on_click(cx.listener(|this, _, window, cx| {
+                                    this.restart_gateway(window, cx)
+                                })),
+                        ),
+                )
+                .into_any_element()
+        }
     }
 }
 

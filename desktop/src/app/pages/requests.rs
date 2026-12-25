@@ -290,28 +290,9 @@ impl TableDelegate for RequestsTableDelegate {
                     )
             }
             3 => {
-                let raw_ft = row
-                    .first_token
-                    .trim_start_matches("约 ")
-                    .trim_start_matches("≥ ");
-                let slow_ms = raw_ft
-                    .trim_end_matches(" ms")
-                    .trim()
-                    .replace(',', "")
-                    .parse::<f64>()
-                    .ok()
-                    .or_else(|| {
-                        raw_ft
-                            .trim_end_matches(" s")
-                            .trim()
-                            .replace(',', "")
-                            .parse::<f64>()
-                            .ok()
-                            .map(|s| s * 1000.0)
-                    });
-                let heat = match slow_ms {
-                    Some(ms) if ms >= 3000.0 => Some(Tone::Bad),
-                    Some(ms) if ms >= 1000.0 => Some(Tone::Warn),
+                let heat = match row.first_ms {
+                    Some(ms) if ms >= 3000 => Some(Tone::Bad),
+                    Some(ms) if ms >= 1000 => Some(Tone::Warn),
                     _ => None,
                 };
                 let mut cell = div()

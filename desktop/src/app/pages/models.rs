@@ -402,6 +402,14 @@ impl ModelsPage {
         }
     }
 
+    fn empty_table_kind(&self) -> crate::app::components::state_view::EmptyKind {
+        if self.catalog.as_ref().is_some_and(|c| c.tone == Tone::Bad) {
+            crate::app::components::state_view::EmptyKind::Failed
+        } else {
+            crate::app::components::state_view::EmptyKind::NoData
+        }
+    }
+
     fn ensure_list_state(
         &mut self,
         window: &mut Window,
@@ -412,6 +420,7 @@ impl ModelsPage {
         }
         let entries = self.table_entries(cx);
         let empty_label = self.empty_table_label();
+        let empty_kind = self.empty_table_kind();
         let weak = cx.entity().downgrade();
         let on_toggle: Rc<dyn Fn(&str, &mut Window, &mut gpui_kit::App)> =
             Rc::new(move |id, _window, cx| {
@@ -419,7 +428,7 @@ impl ModelsPage {
                     page.update(cx, |page, cx| page.toggle_model(id, cx));
                 }
             });
-        let delegate = ModelTableDelegate::new(entries, empty_label, Some(on_toggle));
+        let delegate = ModelTableDelegate::new(entries, empty_label, empty_kind, Some(on_toggle));
         let state = cx.new(|cx| ListState::new(delegate, window, cx));
         self.list_state = Some(state.clone());
         state
@@ -428,13 +437,19 @@ impl ModelsPage {
     fn sync_table(&mut self, cx: &mut Context<Self>) {
         let entries = self.table_entries(cx);
         let empty_label = self.empty_table_label();
+        let empty_kind = self.empty_table_kind();
         let Some(list) = self.list_state.clone() else {
             return;
         };
         list.update(cx, |state, cx| {
-            if state.delegate().entries() != entries.as_slice() {
+            let entries_changed = state.delegate().entries() != entries.as_slice();
+            if entries_changed {
                 state.delegate_mut().set_entries(entries);
-                state.delegate_mut().set_empty_label(empty_label);
+            }
+            state
+                .delegate_mut()
+                .set_empty_state(empty_label, empty_kind);
+            if entries_changed {
                 cx.notify();
             }
         });

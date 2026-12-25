@@ -1067,7 +1067,7 @@ pub(crate) fn format_ms_f64(value: f64) -> String {
     }
 }
 
-fn first_token_display(reading: &Value) -> String {
+fn ms_reading_display(reading: &Value) -> String {
     // Individual events carry integers, averages may include tenths of a millisecond.
     match float_amount(reading).filter(|value| *value >= 0.) {
         Some(value) => format!("{}{}", reading_prefix(reading), format_ms_f64(value)),
@@ -1694,7 +1694,7 @@ pub(crate) fn request_summary(value: &Value, models: &Value) -> RequestSummary {
         cache_hit_rate: percent_display(&value["cache"]["hitRate"]),
         speed: float_display(&value["speed"]["value"]),
         speed_note: text(&value["speed"]["coverage"]["note"], ""),
-        first_token: first_token_display(&value["firstTokenMs"]),
+        first_token: ms_reading_display(&value["firstTokenMs"]),
         token_total_exact: amount(&value["tokens"]["total"]),
         request_total_exact: amount(&value["requests"]["recorded"]),
     }
@@ -1706,7 +1706,7 @@ fn model_speed(row: &Value) -> ModelSpeed {
         requests: amount_display(&row["requests"]),
         output: amount_display(&row["output"]),
         speed: float_display(&row["speed"]),
-        first_token: first_token_display(&row["firstTokenMs"]),
+        first_token: ms_reading_display(&row["firstTokenMs"]),
     }
 }
 
@@ -1751,7 +1751,7 @@ fn request_chart(value: &Value) -> RequestChart {
 }
 
 fn request_row(row: &Value) -> RequestRow {
-    let duration = first_token_display(&row["durationMs"]);
+    let duration = ms_reading_display(&row["durationMs"]);
     let result = match row["result"].as_str() {
         Some("success") => "成功",
         Some("failed") => "失败",
@@ -1766,7 +1766,7 @@ fn request_row(row: &Value) -> RequestRow {
         Some(count) => format!("{note}\n已关联的物理重试 {count} 次"),
         None => note,
     };
-    let first_token = first_token_display(&row["firstTokenMs"]);
+    let first_token = ms_reading_display(&row["firstTokenMs"]);
     let first_token_note = if first_token == "—" {
         reading_note(&row["firstTokenMs"])
     } else {

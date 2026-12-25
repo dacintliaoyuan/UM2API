@@ -69,19 +69,22 @@ pub struct ModelTableDelegate {
     entries: Vec<ModelTableEntry>,
     two_lines: bool,
     empty_label: gpui_kit::SharedString,
+    empty_kind: super::state_view::EmptyKind,
     on_toggle: Option<Callback>,
 }
 
 impl ModelTableDelegate {
-    pub fn new(
+    pub(crate) fn new(
         entries: Vec<ModelTableEntry>,
         empty_label: impl Into<gpui_kit::SharedString>,
+        empty_kind: super::state_view::EmptyKind,
         on_toggle: Option<Callback>,
     ) -> Self {
         Self {
             two_lines: entries.iter().any(|row| row.name != row.id),
             entries,
             empty_label: empty_label.into(),
+            empty_kind,
             on_toggle,
         }
     }
@@ -96,8 +99,13 @@ impl ModelTableDelegate {
         self.entries = entries;
     }
 
-    pub fn set_empty_label(&mut self, label: impl Into<gpui_kit::SharedString>) {
+    pub(crate) fn set_empty_state(
+        &mut self,
+        label: impl Into<gpui_kit::SharedString>,
+        kind: super::state_view::EmptyKind,
+    ) {
         self.empty_label = label.into();
+        self.empty_kind = kind;
     }
 }
 
@@ -218,15 +226,10 @@ impl ListDelegate for ModelTableDelegate {
         _window: &mut Window,
         cx: &mut Context<gpui_kit::component::list::ListState<Self>>,
     ) -> impl IntoElement {
-        let kind = if self.empty_label.contains("失败") {
-            super::state_view::EmptyKind::Failed
-        } else {
-            super::state_view::EmptyKind::NoData
-        };
         super::state_view::empty_state(
             "models-table-empty",
             self.empty_label.clone(),
-            kind,
+            self.empty_kind,
             self.empty_label.clone(),
             None,
             cx,

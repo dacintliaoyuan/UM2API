@@ -122,28 +122,11 @@ impl RenderOnce for StatusCard {
                     ),
             )
             .when(self.loading, |this| {
-                this.child(
-                    div()
-                        .id(format!("{id}-skeleton"))
-                        .test_support()
-                        .aria_label("正在读取…")
-                        .flex()
-                        .flex_col()
-                        .gap_2()
-                        .child(
-                            div()
-                                .h(px(12.))
-                                .w(px(112.))
-                                .rounded_sm()
-                                .bg(cx.theme().muted),
-                        )
-                        .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("正在读取…"),
-                        ),
-                )
+                this.child(super::state_view::skeleton_loading(
+                    format!("{id}-skeleton"),
+                    "正在读取…",
+                    cx,
+                ))
             })
             .when(!self.loading && self.tone != StatusTone::Good, |this| {
                 this.child(

@@ -110,9 +110,10 @@ impl SettingsPage {
                     Err(reason) if reason.is_cancelled() => {
                         page.migration.finish(reason.to_string(), Tone::Neutral)
                     }
-                    Err(reason) => page
-                        .migration
-                        .finish(format!("导出失败：{reason}"), Tone::Bad),
+                    Err(reason) => page.migration.finish(
+                        format!("导出失败：{reason}，请检查目标目录权限后重试。"),
+                        Tone::Bad,
+                    ),
                 }
                 cx.notify();
             });
@@ -155,7 +156,10 @@ impl SettingsPage {
                         panel.preview = Some(preview);
                         panel.preview_binding = Some(source);
                     }
-                    Err(reason) => panel.finish(format!("预览失败：{reason}"), Tone::Bad),
+                    Err(reason) => panel.finish(
+                        format!("预览失败：{reason}，请确认文件可读且格式正确后重试。"),
+                        Tone::Bad,
+                    ),
                 }
                 cx.notify();
             });
@@ -252,9 +256,10 @@ impl SettingsPage {
                                 page.migration.finish(message.into(), Tone::Good);
                             }
                         }
-                        Err(error) => page
-                            .migration
-                            .finish(format!("导入失败：{error}"), Tone::Bad),
+                        Err(error) => page.migration.finish(
+                            format!("导入失败：{error}，请修正配置项或路径后重试。"),
+                            Tone::Bad,
+                        ),
                     }
                     if switching {
                         let (status, identity, generation) =

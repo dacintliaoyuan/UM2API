@@ -783,7 +783,10 @@ impl SettingsPage {
                         (format!("{applied}；本机网关已重启"), Tone::Good)
                     }
                     Ok(_) => (
-                        format!("{applied}；网关重启失败：{}", status.state.detail()),
+                        format!(
+                            "{applied}；网关重启失败：{}，请前往总览手动重启。",
+                            status.state.detail()
+                        ),
                         Tone::Bad,
                     ),
                 });
@@ -827,7 +830,10 @@ impl SettingsPage {
                 self.apply_clear(generation, cx);
             }
             Err(error) => {
-                self.account_message = Some((format!("清除失败：{error}"), Tone::Bad));
+                self.account_message = Some((
+                    format!("清除失败：{error}，请确认配置文件未被占用后重试。"),
+                    Tone::Bad,
+                ));
             }
         }
         cx.notify();
@@ -947,7 +953,10 @@ impl SettingsPage {
                         page.auth = Some(AuthRead::Status(status));
                         ("已打开可见登录窗口".to_string(), Tone::Good)
                     }
-                    Err(reason) => (format!("打开可见登录窗口失败：{reason}"), Tone::Bad),
+                    Err(reason) => (
+                        format!("打开可见登录窗口失败：{reason}，请确认 Edge 可用后重试。"),
+                        Tone::Bad,
+                    ),
                 });
                 cx.notify();
             })
@@ -1234,7 +1243,10 @@ impl SettingsPage {
                 self.launch_status = Some(save_message(label, result));
             }
             Err(reason) => {
-                self.launch_status = Some((format!("更新开机自启失败：{reason}"), Tone::Bad));
+                self.launch_status = Some((
+                    format!("更新开机自启失败：{reason}，请检查系统权限后重试。"),
+                    Tone::Bad,
+                ));
             }
         }
         cx.notify();

@@ -229,18 +229,9 @@ fn x_tick_indices(bucket_count: usize, ticks: usize) -> Vec<usize> {
         return vec![0];
     }
     if bucket_count == 24 {
-        // Choose an even whole-hour step so 24h axis ticks are evenly spaced (#227).
-        let step = match ticks {
-            0..=2 => 23,
-            3 => 12,
-            4 => 8,
-            5 => 6,
-            6 | 7 => 4,
-            8..=10 => 3,
-            11..=14 => 2,
-            _ => 1,
-        };
-        let mut out = Vec::new();
+        // Choose an even whole-hour step and anchor 00:00 / 23:00 at both ends (#227).
+        let step = ((23 + (ticks - 1) / 2) / (ticks - 1).max(1)).max(1);
+        let mut out = Vec::with_capacity(ticks);
         let mut h = 0usize;
         while h < 23 && out.len() + 1 < ticks {
             out.push(h);
@@ -843,10 +834,23 @@ mod tests {
     #[test]
     fn x_tick_indices_uses_even_intervals_for_24h() {
         assert_eq!(x_tick_indices(24, 7), vec![0, 4, 8, 12, 16, 20, 23]);
-        assert_eq!(x_tick_indices(24, 6), vec![0, 4, 8, 12, 16, 23]);
+        assert_eq!(x_tick_indices(24, 6), vec![0, 5, 10, 15, 20, 23]);
         assert_eq!(x_tick_indices(24, 5), vec![0, 6, 12, 18, 23]);
         assert_eq!(x_tick_indices(24, 4), vec![0, 8, 16, 23]);
         assert_eq!(x_tick_indices(24, 3), vec![0, 12, 23]);
+        assert_eq!(x_tick_indices(24, 2), vec![0, 23]);
+        for ticks in 2..=7 {
+            let indices = x_tick_indices(24, ticks);
+            assert_eq!(indices.first(), Some(&0));
+            assert_eq!(indices.last(), Some(&23));
+            // Every interior step is identical.
+            let interior = &indices[..indices.len() - 1];
+            let diffs: Vec<usize> = interior.windows(2).map(|w| w[1] - w[0]).collect();
+            assert!(
+                diffs.windows(2).all(|w| w[0] == w[1]),
+                "24h 刻度数 {ticks} 内部应等间隔，实际 {indices:?}"
+            );
+        }
         assert_eq!(x_tick_indices(7, 7), vec![0, 1, 2, 3, 4, 5, 6]);
     }
 

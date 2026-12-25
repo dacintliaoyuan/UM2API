@@ -1529,16 +1529,22 @@ impl LogsPage {
                                     .min_w_0()
                                     .gap_1()
                                     .when(empty && !self.history.loading, |this| {
-                                        let kind = if failed {
-                                            crate::app::components::state_view::EmptyKind::Failed
+                                        let (kind, message) = if failed {
+                                            (
+                                                crate::app::components::state_view::EmptyKind::Failed,
+                                                "读取历史日志失败，请重试或缩小时间范围",
+                                            )
                                         } else {
-                                            crate::app::components::state_view::EmptyKind::NoMatch
+                                            (
+                                                crate::app::components::state_view::EmptyKind::NoMatch,
+                                                "读取范围内没有符合条件的日志",
+                                            )
                                         };
                                         this.child(crate::app::components::state_view::empty_state(
                                             "logs-history-empty",
                                             "历史日志空态",
                                             kind,
-                                            "读取范围内没有符合条件的日志",
+                                            message,
                                             None,
                                             cx,
                                         ))
@@ -1547,14 +1553,14 @@ impl LogsPage {
                                         view_has_rows && rows.is_empty() && !self.history.loading,
                                         |this| {
                                             this.child(
-                                                div()
-                                                    .id("logs-history-filtered-empty")
-                                                    .test_support()
-                                                    .aria_label("关键词无匹配")
-                                                    .py_12()
-                                                    .text_sm()
-                                                    .text_color(theme.muted_foreground)
-                                                    .child("没有匹配关键词的行"),
+                                                crate::app::components::state_view::empty_state(
+                                                    "logs-history-filtered-empty",
+                                                    "关键词无匹配",
+                                                    crate::app::components::state_view::EmptyKind::NoMatch,
+                                                    "没有匹配关键词的行",
+                                                    None,
+                                                    cx,
+                                                ),
                                             )
                                         },
                                     )

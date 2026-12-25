@@ -92,7 +92,8 @@ impl SettingsPage {
                 match result {
                     Ok(run) => page.receive_cleanup(run.report, run.generation, cx),
                     Err(error) => {
-                        page.retention.automatic_error = Some(format!("到期清理失败：{error}"))
+                        page.retention.automatic_error =
+                            Some(format!("到期清理失败：{error}，请稍后重试。"))
                     }
                 }
                 cx.notify();

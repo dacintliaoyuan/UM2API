@@ -2,11 +2,14 @@
 //!
 //! Keeps empty states compact (no tall blank placeholders) while preserving
 //! distinct semantics for no data, no filter matches, and read failures.
+//! Loading states split cleanly into two roles:
+//! - `skeleton_loading`: skeleton bar + label for primary status cards;
+//! - `loading_state`: compact text label for inline sections and drawers.
 
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
-use gpui_kit::{div, AnyElement, App, IntoElement, ParentElement, SharedString, Styled};
+use gpui_kit::{div, px, AnyElement, App, IntoElement, ParentElement, SharedString, Styled};
 
 /// Semantic category for an empty view so pages never collapse failures into
 /// legal empty results.
@@ -68,18 +71,49 @@ pub(crate) fn inline_empty(
         .into_any_element()
 }
 
-/// Shared loading state view used across pages and cards (#239).
+/// Shared loading state view with a compact skeleton bar for primary cards (#239).
+pub(crate) fn skeleton_loading(
+    id: impl Into<gpui_kit::ElementId>,
+    message: impl Into<SharedString>,
+    cx: &App,
+) -> AnyElement {
+    let message = message.into();
+    div()
+        .id(id)
+        .test_support()
+        .aria_label(message.clone())
+        .flex()
+        .flex_col()
+        .gap_2()
+        .child(
+            div()
+                .h(px(12.))
+                .w(px(112.))
+                .rounded_sm()
+                .bg(cx.theme().muted),
+        )
+        .child(
+            div()
+                .text_xs()
+                .text_color(cx.theme().muted_foreground)
+                .child(message),
+        )
+        .into_any_element()
+}
+
+/// Shared compact loading state view used across inline sections and drawers (#239).
 pub(crate) fn loading_state(
     id: impl Into<gpui_kit::ElementId>,
     message: impl Into<SharedString>,
     cx: &App,
 ) -> AnyElement {
+    let message = message.into();
     div()
         .id(id)
         .test_support()
-        .aria_label("正在读取…")
+        .aria_label(message.clone())
         .text_sm()
         .text_color(cx.theme().muted_foreground)
-        .child(message.into())
+        .child(message)
         .into_any_element()
 }
