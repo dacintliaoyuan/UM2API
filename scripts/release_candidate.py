@@ -235,9 +235,24 @@ def check_app(root, target, *, online=False):
             f"未通过应用验签或更新源检查 {test}\n{run.stdout[-600:]}\n{run.stderr[-600:]}")
 
 
+def check_no_running_desktop():
+    """Fail fast before running tests/builds if a local UM2API desktop instance holds the mutex."""
+    if os.name != "nt":
+        return
+    import ctypes
+
+    SYNCHRONIZE = 0x00100000
+    kernel32 = ctypes.windll.kernel32
+    handle = kernel32.OpenMutexW(SYNCHRONIZE, False, r"Local\UM2API")
+    if handle:
+        kernel32.CloseHandle(handle)
+        raise ValueError("已有运行中的桌面实例（Local\\UM2API），请先从托盘退出后再运行 prepare")
+
+
 def prepare(args):
     require(os.name == "nt" and args.previous and args.compiler and args.compiler.is_file(),
             "准备成品需要 Windows、上版成品目录和 Inno Setup")
+    check_no_running_desktop()
     build.check_source(args.commit)
     env = dict(os.environ, UM2API_ISCC=str(args.compiler.resolve()))
     subprocess.run([sys.executable, "-B", "scripts/check_release_tests.py", "--require-windows"],

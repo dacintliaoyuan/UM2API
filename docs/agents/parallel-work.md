@@ -48,6 +48,10 @@ python -X utf8 scripts/check_agent_work.py preflight --plan tmp/batch.json
 
 ## 每张票交付时
 
+- **票枝测试范围**：桌面票枝先跑 `python scripts/check_desktop_clipboard.py`，通过后跑 `CARGO_INCREMENTAL=0 cargo test -j 2 --manifest-path desktop/Cargo.toml --lib --tests`；`bash scripts/check-rust.sh` 只在集成枝跑。改文件后跑 `python scripts/check_line_endings.py`，保持原行尾，不跑全仓格式化。
+- **等待 subagent**：总控用完成通知或后台等待，不逐秒轮询 `git log` / `sleep`。
+- **分派工具**：先读 `tdd`；并行时直接分派独立 subagent，不用 `CreateWorkflow`、`AmendWorkflow` 或 `ResumeWorkflowRun`。
+
 执行者先完成本票测试；按 `implement-spec` 第 4 步，在自己干净票枝上执行 `git merge -m "merge: 同步本地集成分支" <integration-branch>` 同步集成分支（已包含时记录 `already up to date`）。有冲突时保留现场并报告，不得反向合入集成分支或改写历史。同步后若引入相关变动，先复测，再回传 `git log --oneline -1`、`git rev-parse HEAD` 和 `git status --short` 的真实结果。
 
 计划中的原始 `base` 与 `pilot` 保持不变。不要把 `base` 改为同步基线，也不要伪造或重做试运行 probe 来匹配新基线；`preflight` 只核对开工起点，同步后仍用原计划的 `delivery` 和 `landed`。总控按下面的顺序核对，计划与分支名称沿用本批记录。

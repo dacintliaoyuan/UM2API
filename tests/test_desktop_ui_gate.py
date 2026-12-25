@@ -306,6 +306,29 @@ fn split_binding() {
         good = 'format!("输出速度（整次平均） {:.1} Token/秒", v)'
         self.assertEqual([], GATE.check_metric_terminology(Path("src/usage.rs"), good))
 
+    def test_components_cannot_infer_state_from_chinese_business_substrings(self):
+        bad = 'fn render_empty(&mut self) { if self.empty_label.contains("失败") {} }'
+        findings = GATE.check_component_business_substrings(
+            Path("src/app/components/model_table.rs"), bad
+        )
+        self.assertEqual(1, len(findings))
+        self.assertIn("通用组件禁止", findings[0])
+
+        # Pages and inline unit tests are exempt.
+        self.assertEqual(
+            [],
+            GATE.check_component_business_substrings(
+                Path("src/app/pages/models.rs"), bad
+            ),
+        )
+        in_test = "fn render_empty() {}\n#[cfg(test)]\nmod tests { fn t() { assert!(s.contains(\"失败\")); } }"
+        self.assertEqual(
+            [],
+            GATE.check_component_business_substrings(
+                Path("src/app/components/model_table.rs"), in_test
+            ),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

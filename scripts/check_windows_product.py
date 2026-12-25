@@ -144,8 +144,19 @@ def uninstall(run, evidence, *, log_name="uninstall.log"):
     subprocess.run([run / "unins000.exe", *SILENT, f"/LOG={evidence / log_name}"],
                    timeout=150, check=True, cwd=evidence)
     # Inno 的临时卸载进程会在启动器退出后清理自身，等待这次异步交接。
+    # Windows 上正在被异步删除的 unins000.exe 会短暂处于 STATUS_DELETE_PENDING，
+    # 此时打开它算摘要会触发 PermissionError，应继续轮询直到彻底消失或超时。
     deadline = time.monotonic() + 20
-    while snapshot(run) != kept:
+    while True:
+        try:
+            current = snapshot(run)
+        except (PermissionError, FileNotFoundError):
+            if time.monotonic() >= deadline:
+                raise RuntimeError("卸载残留程序文件或仍被文件锁占用")
+            time.sleep(0.2)
+            continue
+        if current == kept:
+            break
         if time.monotonic() >= deadline:
             raise RuntimeError("卸载残留程序文件或改变了用户数据")
         time.sleep(0.2)

@@ -8,11 +8,8 @@
 - **桌面 App** 使用独立的 GPUI Kit crate `desktop/`（不在 `rust/` workspace 内），二进制为 `um-desktop`。支持首启跳过、单个 UM 账号登录与更换、六页控制台和托盘驻留。安装版设置保存在 `%LOCALAPPDATA%\UM2API\desktop.json`，便携版保存在程序目录下的 `data/desktop.json`。账号保存与本实例的数据边界见 [desktop/README.md](desktop/README.md#账号和数据)。
 - **运行形态**：本机使用原生桌面 App（`desktop/` + `um-gateway` `Role::Local`）。旧本机 `8000/8001` 网页控制台部署已退役并清理。`um-gateway` 内核仍保留 `Role::Cloud` 能力，作为共享 crate 供 `UM2API-Cloud` 使用；本仓库不再有云端部署路径。
 - **凭据与运行数据不入库**：`data/`、`profile/`、`tmp/`、`output/`、`chat2api/token.json`、`chat2api/.edge-profile/` 都由根 `.gitignore` 覆盖。
-- **验证**：Python 回归 `python -m unittest discover -s tests -p "test_*.py"`。Rust 全量测试用 `bash scripts/check-rust.sh`（串行，避开既有 login flake），真实 Edge 回归用 `bash scripts/check-rust.sh --edge`（`#[ignore]`，隔离 profile + loopback 夹具，不访问真实 UM）。
-- **implement-spec 分派** 按本轮授权确定实现、评审与集成负责人。先读 `tdd`。并行时用 `Agent` 直接分派，不用 `CreateWorkflow`、`AmendWorkflow` 或 `ResumeWorkflowRun`。每票独立工作树和分支。先核对工作树、起点和允许改动的路径。单人任务可使用 `execution: single`。并行分派前另做一次只读试运行，核对实际模型和工具结果，见[并行任务的分工和验收](docs/agents/parallel-work.md)。
-- **交付与集成** 执行者提交前处理钩子失败，交付时附 `git log --oneline -1`、`git rev-parse HEAD` 与 `git status --short` 的真实输出。总控用 `scripts/check_agent_work.py` 的 `delivery` 核对票枝尖端与文件范围，合入后用 `landed` 确认提交已在本轮指定的集成分支中。
-- **等待 subagent**：总控用后台 `until` 循环或完成通知等待，不逐秒轮询 `git log`/`sleep`。
-- **票枝测试范围**：桌面票枝先跑 `python scripts/check_desktop_clipboard.py`，通过后跑 `CARGO_INCREMENTAL=0 cargo test -j 2 --manifest-path desktop/Cargo.toml --lib --tests`；`bash scripts/check-rust.sh` 只在集成枝跑。改文件后跑 `python scripts/check_line_endings.py`，保持原行尾，不跑全仓格式化。
+- **验证**：快速门禁在 Windows `pwsh` 下用 `.\scripts\check.ps1 --quick`（Unix/Git Bash 用 `bash scripts/check.sh --quick`）；Python 回归 `python -m unittest discover -s tests -p "test_*.py"`；Rust 全量测试 `bash scripts/check-rust.sh`（串行，避开既有 login flake），真实 Edge 回归 `bash scripts/check-rust.sh --edge`（`#[ignore]`，隔离 profile + loopback 夹具，不访问真实 UM）。
+- **并行分派、票枝测试与交付核对**：多票并行分派、`implement-spec` 试运行、票枝测试范围、`check_agent_work.py`（`delivery`/`landed`）及 subagent 等待约定见[并行任务的分工和验收](docs/agents/parallel-work.md)。
 
 ## 2. 导航
 

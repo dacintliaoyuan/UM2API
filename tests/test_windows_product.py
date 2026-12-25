@@ -119,3 +119,12 @@ class ProductTests(unittest.TestCase):
             self.assertEqual(run.call_args.args[2], {"expected": "digest"})
             uninstall.assert_called_once()
             self.assertTrue((self.root / "用户文件.txt").is_file())
+
+    def test_uninstall_retries_transient_delete_pending_permission_error(self):
+        before = {name: "old" for name in set(product.PAYLOAD) | {"unins000.exe", "unins000.dat"}}
+        before["用户文件.txt"] = "preserve"
+        kept = {"用户文件.txt": "preserve"}
+        with (patch.object(product.subprocess, "run"),
+              patch.object(product.time, "sleep"),
+              patch.object(product, "snapshot", side_effect=[before, PermissionError("delete pending"), kept])):
+            product.uninstall(self.root, self.root)

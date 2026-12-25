@@ -248,3 +248,22 @@ class ReleaseCandidate(unittest.TestCase):
             app.assert_called_once()
             gh.assert_not_called()
             sign.assert_not_called()
+
+    def test_prepare_fails_fast_when_desktop_instance_is_running(self):
+        from types import SimpleNamespace
+        compiler = self.root / "ISCC.exe"
+        compiler.write_bytes(b"")
+        args = SimpleNamespace(
+            commit=self.commit,
+            candidate=self.root / "tmp" / "rc-test",
+            target_dir=self.root / "target",
+            previous=self.root,
+            compiler=compiler,
+            fetch=False,
+        )
+        with (patch.object(rc.os, "name", "nt"),
+              patch.object(rc, "check_no_running_desktop", side_effect=ValueError("已有运行中的桌面实例")),
+              patch.object(rc.build, "build") as build_fn):
+            with self.assertRaisesRegex(ValueError, "已有运行中的桌面实例"):
+                rc.prepare(args)
+            build_fn.assert_not_called()
