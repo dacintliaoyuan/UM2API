@@ -4,17 +4,17 @@ English | [简体中文](README.md)
 
 UM2API gives UM users on Windows x64 a local model gateway and a native desktop console. Download the installer or portable package, sign in to UM, copy the model API URL, and call models from your own client. Regular use does not require running deployment scripts or installing Python, Node.js, or Rust development tools.
 
-> **[Windows x64 release candidate v1.0.0-rc.2](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.2)** · [Validation report in Chinese](docs/um2api-v1/rc2-validation.md)
+> **[Windows x64 release candidate v1.0.0-rc.3](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.3)** · [Validation report in Chinese](docs/um2api-v1/rc2-validation.md)
 >
 > First sign-in requires Microsoft Edge and an active UM account.
 
-[Download the installer](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.2/UM2API-Setup-x64.exe) · [Download the portable ZIP](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.2/UM2API-Windows-x64.zip) · [SHA-256 checksums](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.2/SHA256SUMS.txt)
+[Download the installer](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.3/UM2API-Setup-x64.exe) · [Download the portable ZIP](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.3/UM2API-Windows-x64.zip) · [SHA-256 checksums](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.3/SHA256SUMS.txt)
 
 [Quick Start](#quick-start) · [Screenshots](#screenshots) · [First Use](#first-use) · [Client Setup](#client-setup) · [UM Sign-in and Duo](#um-sign-in-and-duo) · [Tray and Exit](#tray-and-exit) · [Limits and Privacy](#limits-and-privacy) · [Troubleshooting](#troubleshooting) · [Development and Operations](#development-and-operations) · [Attribution and Licensing](#attribution-and-licensing)
 
 ## Quick Start
 
-1. Choose a package on the [release page](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.2) and compare its SHA-256 hash after downloading.
+1. Choose a package on the [release page](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.3) and compare its SHA-256 hash after downloading.
 2. Use the installer wizard for the installed build. For the portable build, extract the entire archive to a writable folder, keep `portable.flag` and `data/` together, and run `UM2API.exe`.
 3. You can choose **暂时跳过** on first launch. To call models, sign in to UM from **UM 账号** at the bottom of the sidebar.
 4. In Overview, choose **复制模型 API 地址**, enter the URL ending in `/v1` as your client's Base URL, and use **接入配置** to copy a snippet and run the local connectivity test.
@@ -147,7 +147,7 @@ The app uses `UM2API-update.json` and its signature `UM2API-update.json.sig` for
 
 | Symptom | Check first | What to do |
 | --- | --- | --- |
-| Missing installer or checksums | Check the release tag `v1.0.0-rc.2` | Expand **Assets** and look for the installer or portable ZIP and `SHA256SUMS.txt`. The **Source code** archives contain the project files and cannot be used as installers. |
+| Missing installer or checksums | Check the release tag `v1.0.0-rc.3` | Expand **Assets** and look for the installer or portable ZIP and `SHA256SUMS.txt`. The **Source code** archives contain the project files and cannot be used as installers. |
 | A client cannot connect | Gateway status, model API URL, and port in Overview | Confirm the gateway is running, then copy the URL from Overview again. Update the client after changing the port. |
 | HTTP `401` or `403` | Access requirements and UM sign-in state in Overview | Configure the API key if required, then check or restore UM sign-in. |
 | Model not found or invalid parameters | Whether the model ID came from the current catalog | Read `/v1/models` again and copy an exact ID. Check account permissions and upstream status. |
@@ -183,7 +183,7 @@ The desktop app manages its own loopback instance and does not take over local `
 ### Existing Local and Cloud Routes
 
 - Architecture, product, and design boundaries: [GLOSSARY.md](GLOSSARY.md), [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md), [ADR 0016](docs/adr/0016-retire-local-web-console.md), [ADR 0018](docs/adr/0018-desktop-gpui-kit-and-six-page-architecture.md), [ADR 0019](docs/adr/0019-desktop-um-account-change-and-sign-out.md), [ADR 0020](docs/adr/0020-desktop-temporary-content-capture.md), [ADR 0021](docs/adr/0021-desktop-gateway-maintenance.md).
-- Plan, progress, and release notes: [UM2API v1.0.0 plan](docs/um2api-v1/README.md), [decisions](docs/um2api-v1/decisions.md), [progress](docs/um2api-v1/progress.md), [RC.2 release notes](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.2).
+- Plan, progress, and release notes: [UM2API v1.0.0 plan](docs/um2api-v1/README.md), [decisions](docs/um2api-v1/decisions.md), [progress](docs/um2api-v1/progress.md), [RC.3 release notes](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.3).
 
 ### Repository and Verification
 
@@ -207,6 +207,6 @@ kept as history and do not describe the current build closure.
 
 ### Third-Party and License Scope
 
-- The root [LICENSE](LICENSE) is the standard MIT text with `Copyright (c) 2026 UM2API contributors`. It covers only parts owned by the project that the project is entitled to license under MIT. It does not cover or change historical `chat2api` attribution, the existing copyright notice in [web/LICENSE](web/LICENSE), or any third-party code, fonts, icons, or license texts.
+- The root [LICENSE](LICENSE) is the standard MIT text with `Copyright (c) 2026 UM2API contributors`. It covers only parts owned by the project that the project is entitled to license under MIT. It does not cover or change historical `chat2api` attribution, the existing copyright notice in `web/LICENSE` (moved to `UM2API-Cloud`), or any third-party code, fonts, icons, or license texts.
 - Third-party Rust crates, GPUI Kit, Lucide, MiSans, JetBrains Mono, rolling-number, historical sources, and materials whose ownership is not yet confirmed remain under their original directories, [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md), and the notices actually shipped in release packages. Do not read the root MIT license as a unified license for the whole repository or all assets.
 - Both packages include `ThirdParty.zip` with the project license, third-party notices, license texts, and `manifest.json`. See [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md) and the bundled texts for individual terms.
