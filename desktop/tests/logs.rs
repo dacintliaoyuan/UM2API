@@ -896,6 +896,17 @@ fn deep_serialized_secrets_and_long_safe_lines_stay_bounded() {
 }
 
 #[test]
+fn request_summary_explains_known_errors_and_preserves_unknown_codes() {
+    for (code, expected) in [
+        ("upstream_first_byte_timeout", "上游响应超时"),
+        ("new_unmapped_code", "new_unmapped_code"),
+    ] {
+        let entry=parse_log_line(&json!({"event":"request_summary", "protocol":"chat", "request_id":"req-1","final":code,"tries":1}).to_string());
+        assert!(entry.text.contains(expected), "{}", entry.text);
+    }
+}
+
+#[test]
 fn request_summary_line_becomes_a_compact_entry() {
     let entry = parse_log_line(
         &json!({

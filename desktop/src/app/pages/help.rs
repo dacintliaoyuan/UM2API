@@ -9,8 +9,11 @@ use std::sync::Arc;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::v_flex;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    v_flex, IconName,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
@@ -239,6 +242,7 @@ pub struct HelpPage {
     page_scroll: gpui_kit::ScrollHandle,
     services: Arc<Services>,
     query: String,
+    expanded: Option<&'static str>,
     search_input: Option<Entity<InputState>>,
     search_subscription: Option<Subscription>,
 }
@@ -249,6 +253,7 @@ impl HelpPage {
             page_scroll: Default::default(),
             services,
             query: String::new(),
+            expanded: None,
             search_input: None,
             search_subscription: None,
         }
@@ -273,6 +278,7 @@ impl HelpPage {
             return;
         }
         self.query = query.to_string();
+        self.page_scroll.set_offset(Default::default());
         cx.notify();
     }
 
@@ -300,6 +306,7 @@ impl Render for HelpPage {
         let query = self.query.clone();
         let muted = cx.theme().muted_foreground;
 
+        let stacked = window.viewport_size().width < crate::app::theme::metric(cx, 540., 540.);
         let mut categories = Vec::new();
         let mono = cx.theme().mono_font_family.clone();
         let border = cx.theme().border;
@@ -318,16 +325,21 @@ impl Render for HelpPage {
                         .aria_label("快捷键列表")
                         .w_full()
                         .gap_1()
-                        .child(
-                            gpui_kit::component::h_flex()
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(div().w(px(160.)).flex_shrink_0().child("按键"))
-                                .child(div().flex_1().child("作用")),
-                        );
+                        .when(!stacked, |table| {
+                            table.child(
+                                gpui_kit::component::h_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(
+                                        div().w(gpui_kit::rems(9.5)).flex_shrink_0().child("按键"),
+                                    )
+                                    .child(div().flex_1().child("作用")),
+                            )
+                        });
                     for (index, (keys, action)) in SHORTCUT_BINDINGS.iter().enumerate() {
                         table = table.child(
                             gpui_kit::component::h_flex()
@@ -337,13 +349,14 @@ impl Render for HelpPage {
                                 .w_full()
                                 .items_center()
                                 .gap_3()
+                                .when(stacked, |row| row.flex_col().items_start().gap_1())
                                 .px_2()
-                                .py(px(6.))
+                                .py_1()
                                 .border_t_1()
                                 .border_color(border)
                                 .child(
                                     gpui_kit::component::h_flex()
-                                        .w(px(160.))
+                                        .w(gpui_kit::rems(9.5))
                                         .flex_shrink_0()
                                         .child(
                                             div()
@@ -356,18 +369,71 @@ impl Render for HelpPage {
                                                 .child(*keys),
                                         ),
                                 )
-                                .child(div().flex_1().min_w_0().text_sm().child(*action)),
+                                .child(
+                                    div()
+                                        .when(!stacked, |v| v.flex_1())
+                                        .when(stacked, |v| v.w_full())
+                                        .min_w_0()
+                                        .text_sm()
+                                        .child(*action),
+                                ),
                         );
                     }
                     cards.push(
                         SectionCard::new(format!("help-section-{}", section.title), section.title)
-                            .child(table),
+                            .child(table)
+                            .into_any_element(),
                     );
                 } else {
-                    cards.push(
-                        SectionCard::new(format!("help-section-{}", section.title), section.title)
-                            .child(div().text_sm().child(section.body)),
-                    );
+                    let title = section.title;
+                    let searching = !query.trim().is_empty();
+                    let expanded = searching || self.expanded == Some(title);
+                    let item = v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .id(format!("help-section-{title}"))
+                        .test_support()
+                        .aria_label(title)
+                        .when(searching, |item| {
+                            item.child(div().text_sm().font_semibold().px_3().py_2().child(title))
+                        })
+                        .when(!searching, |item| {
+                            item.child(
+                                Button::new(format!("help-toggle-{title}"))
+                                    .ghost()
+                                    .w_full()
+                                    .icon(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .label(title)
+                                    .child(div().flex_1())
+                                    .accessibility_label(format!(
+                                        "{}{}",
+                                        if expanded { "收起" } else { "展开" },
+                                        title
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.expanded = (!expanded).then_some(title);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(expanded, |item| {
+                            item.child(
+                                div()
+                                    .id(format!("help-answer-{title}"))
+                                    .test_support()
+                                    .aria_label(section.body)
+                                    .px_3()
+                                    .pb_3()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .child(section.body),
+                            )
+                        });
+                    cards.push(item.into_any_element());
                 }
             }
             categories.push(
@@ -375,9 +441,14 @@ impl Render for HelpPage {
                     .id(format!("help-category-{}", category.title))
                     .test_support()
                     .aria_label(category.title)
-                    .gap_3()
+                    .gap_2()
                     .child(div().text_sm().font_semibold().child(category.title))
-                    .children(cards),
+                    .child(
+                        v_flex()
+                            .rounded_lg()
+                            .bg(crate::app::theme::panel_surface(cx))
+                            .children(cards),
+                    ),
             );
         }
         let empty = categories.is_empty();
@@ -436,7 +507,7 @@ impl Render for HelpPage {
                                 v_flex()
                                     .id("help-results")
                                     .test_support()
-                                    .gap_5()
+                                    .gap_3()
                                     .children(categories)
                                     .when(empty, |this| {
                                         this.child(crate::app::components::state_view::empty_state(

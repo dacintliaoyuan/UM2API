@@ -19,7 +19,7 @@ pub(crate) use protection::Operation;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex, IconName};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
@@ -882,7 +882,7 @@ impl OverviewPage {
             let confirm = page.maintenance_confirm.and_then(|index| {
                 menu.items
                     .iter()
-                    .find(|item| item.action.index() == index)
+                    .find(|item| item.action.index() == index && item.enabled)
                     .map(|item| {
                         (
                             index,
@@ -898,23 +898,52 @@ impl OverviewPage {
                 .test_support()
                 .aria_label("维护菜单")
                 .gap_2();
-            for item in &menu.items {
-                let action = item.action;
-                let index = action.index();
-                let mut button = Button::new(format!("overview-maintenance-action-{index}-button"))
-                    .compact()
-                    .label(item.label.clone())
-                    .disabled(!item.enabled)
-                    .secondary();
-                if action.danger() {
-                    button = button.danger();
-                }
-                let weak = weak.clone();
-                body = body.child(v_flex().gap_1().child(button.on_click(move |_, _, cx| {
-                    if let Some(this) = weak.upgrade() {
-                        this.update(cx, |page, cx| page.choose_maintenance(action, cx));
+            if confirm.is_none() {
+                for (heading, login) in [("UM 登录", true), ("本机网关", false)] {
+                    let mut actions = h_flex().items_center().flex_wrap().gap_2();
+                    for item in menu.items.iter().filter(|item| {
+                        matches!(item.action, Action::Verify | Action::Login) == login
+                    }) {
+                        let action = item.action;
+                        let index = action.index();
+                        let weak = weak.clone();
+                        actions = actions.child(
+                            Button::new(format!("overview-maintenance-action-{index}-button"))
+                                .compact()
+                                .label(item.label.clone())
+                                .disabled(!item.enabled)
+                                .tooltip(if item.enabled {
+                                    item.impact.clone()
+                                } else {
+                                    item.reason.clone()
+                                })
+                                .secondary()
+                                .when(action == Action::Stop, |b| b.text_color(cx.theme().danger))
+                                .on_click(move |_, _, cx| {
+                                    if let Some(this) = weak.upgrade() {
+                                        this.update(cx, |page, cx| {
+                                            page.choose_maintenance(action, cx)
+                                        });
+                                    }
+                                }),
+                        );
                     }
-                })));
+                    body = body.child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(heading),
+                            )
+                            .child(actions),
+                    );
+                }
             }
             if let Some((index, title, body_text, label, action)) = confirm {
                 let weak_confirm = weak.clone();
@@ -925,13 +954,13 @@ impl OverviewPage {
                         .test_support()
                         .aria_label(title.clone())
                         .gap_2()
-                        .rounded_md()
-                        .border_1()
-                        .p_2()
                         .child(div().font_semibold().child(title))
                         .child(div().text_sm().child(body_text))
                         .child(
                             h_flex()
+                                .justify_end()
+                                .pt_2()
+                                .flex_wrap()
                                 .gap_2()
                                 .child(
                                     Button::new(format!(
@@ -982,12 +1011,18 @@ impl OverviewPage {
                                 ),
                         ),
                 );
+                return dialog.title("网关维护").width(px(420.)).child(body);
             }
             let weak_records = weak.clone();
             body = body.child(
                 Button::new("overview-maintenance-records-button")
                     .ghost()
                     .compact()
+                    .icon(if page.records_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
                     .label("维护记录")
                     .on_click(move |_, _, cx| {
                         if let Some(this) = weak_records.upgrade() {
@@ -2461,7 +2496,7 @@ impl OverviewPage {
                                 .header_right(crate::app::components::info_button(
                                     "overview-pulse-help",
                                     "实时状态说明",
-                                    "并发和排队显示当前请求数。最近首字耗时与最近输出速率反映最近一次完成的请求（包括首字等待），与下方所选范围的均值分别统计。",
+                                    "并发和排队显示当前请求数。最近一次完成的请求提供首字耗时和输出速率（含首字等待）。下方为所选范围的平均值。",
                                 ))
                                 .when(loading, |this| {
                                     this.child(crate::app::components::state_view::loading_state(

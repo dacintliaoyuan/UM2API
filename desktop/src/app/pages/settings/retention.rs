@@ -453,7 +453,9 @@ impl SettingsPage {
                         Button::new("settings-export-usage")
                             .ghost()
                             .w_full()
-                            .label(usage.clone())
+                            .child(div().flex_1())
+                            .label(format!("CSV   {}用量", range.label()))
+                            .accessibility_label(usage.clone())
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);
                                 csv.update(cx, |page, cx| page.export_usage(cx));
@@ -463,7 +465,9 @@ impl SettingsPage {
                         Button::new("inventory-export")
                             .ghost()
                             .w_full()
-                            .label(records)
+                            .child(div().flex_1())
+                            .label("JSON   本实例全部脱敏记录")
+                            .accessibility_label(records)
                             .disabled(!ready)
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);
@@ -584,7 +588,11 @@ impl SettingsPage {
                 .child(
                     Button::new(format!("edit-keep-{key}"))
                         .compact()
-                        .label(keep)
+                        .label(if keep == "长期" {
+                            "长期保留".to_owned()
+                        } else {
+                            format!("保留 {keep}")
+                        })
                         .accessibility_label(format!("修改{name}保留期限"))
                         .disabled(blocked)
                         .on_click(cx.listener(move |p, _, w, cx| p.edit_duration(category, w, cx)))
@@ -644,7 +652,11 @@ impl SettingsPage {
                                         ),
                                 ),
                         )
-                        .child(actions),
+                        .when(
+                            state.editor.as_ref().is_none_or(|(c, _)| *c != category)
+                                && state.pending.is_none_or(|(c, _)| c != category),
+                            |r| r.child(actions),
+                        ),
                 );
             if let Some((_, input)) = state.editor.as_ref().filter(|(c, _)| *c == category) {
                 row = row.child(
@@ -652,6 +664,8 @@ impl SettingsPage {
                         .items_center()
                         .gap_2()
                         .flex_wrap()
+                        .justify_end()
+                        .child(div().text_sm().child("保留"))
                         .child(
                             Input::new(input)
                                 .id("keep-duration")
@@ -695,10 +709,12 @@ impl SettingsPage {
                             .test_support()
                             .aria_label(question.clone())
                             .text_sm()
+                            .text_color(cx.theme().danger)
                             .child(question),
                     )
                     .child(
                         h_flex()
+                            .justify_end()
                             .gap_2()
                             .flex_wrap()
                             .child(

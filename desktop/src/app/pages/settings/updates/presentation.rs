@@ -180,7 +180,7 @@ impl SettingsPage {
             "updates-channel",
             IconName::Globe,
             "更新频道",
-            "稳定版只接收正式发布。预览版也会收到候选版本。",
+            "预览版还会接收候选版本。",
             choices,
             cx,
         ))
@@ -188,7 +188,7 @@ impl SettingsPage {
             "updates-automatic",
             IconName::Bell,
             "自动检查更新",
-            "每天最多检查一次。发现新版本时提醒，由你决定何时下载和安装。",
+            "每天最多检查一次。仅提醒，下载和安装由你决定。",
             Switch::new("updates-auto-switch")
                 .accessibility_label("自动检查更新")
                 .checked(prefs.is_some_and(UpdatePreferences::auto_check_enabled))
@@ -280,10 +280,12 @@ impl SettingsPage {
                         .id("updates-confirmation")
                         .test_support()
                         .text_sm()
-                        .child("安装时会暂停接收新请求，等待在途请求结束，再退出并重启 UM2API。"),
+                        .text_color(cx.theme().warning)
+                        .child("安装会暂停接收新请求，等当前请求结束后重启 UM2API。"),
                 )
                 .child(
                     h_flex()
+                        .justify_end()
                         .gap_2()
                         .flex_wrap()
                         .child(

@@ -383,6 +383,8 @@ fn thousands(value: i64) -> String {
 /// One row of the collapsible history table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProbeHistoryRow {
+    pub reading: String,
+    pub failed_request: Option<String>,
     pub time: String,
     pub model: String,
     pub result: String,

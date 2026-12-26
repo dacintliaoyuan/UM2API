@@ -1224,7 +1224,13 @@ impl RequestsPage {
         let speeds_toggle = Button::new("requests-model-speeds-toggle")
             .ghost()
             .compact()
-            .label(if speeds_open {
+            .icon(if speeds_open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .label("按模型对比")
+            .accessibility_label(if speeds_open {
                 "收起按模型表"
             } else {
                 "展开按模型表"

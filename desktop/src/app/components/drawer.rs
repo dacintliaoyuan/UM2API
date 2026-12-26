@@ -82,6 +82,8 @@ impl RenderOnce for Drawer {
             crate::app::theme::progress(self.opened, 200, window, cx)
         };
         let active = self.exit.is_none();
+        // 面板边缘滑入时保持正文排版宽度，避免文字反复换行、下方按钮上下跳动。
+        let reveal = px(48. * (1. - t));
         let state = window.use_keyed_state(format!("{}-focus", self.id), cx, |window, cx| {
             let previous = window.focused(cx);
             let focus = cx.focus_handle();
@@ -136,48 +138,64 @@ impl RenderOnce for Drawer {
                     }),
             )
             .child(
-                v_flex()
-                    .relative()
-                    .opacity(t)
-                    .when(self.exit.is_none(), |s| s.occlude())
-                    .h_full()
-                    // Keep the close button anchored at the right edge while
-                    // the leading edge of the drawer slides into view.
-                    .w(px(382. + 48. * t))
+                div()
+                    .w(px(430.))
                     .max_w(relative(0.92))
-                    .bg(cx.theme().tokens.background)
-                    .border_l_1()
-                    .border_color(cx.theme().border)
-                    .shadow_xl()
+                    .h_full()
+                    .pl(reveal)
                     .child(
-                        h_flex()
-                            .justify_between()
-                            .items_center()
-                            .px_4()
-                            .py_3()
-                            .border_b_1()
-                            .border_color(cx.theme().border)
-                            .child(div().font_semibold().child(self.title))
-                            .child(
-                                super::icon_button(close_id, IconName::Close, "关闭详情")
-                                    .on_click(move |_, window, cx| on_button_close(window, cx)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_h_0()
-                            .w_full()
+                        v_flex()
                             .relative()
+                            .opacity(t)
+                            .when(self.exit.is_none(), |s| s.occlude())
+                            .h_full()
+                            .w_full()
+                            .overflow_hidden()
+                            .bg(cx.theme().tokens.background)
+                            .border_l_1()
+                            .border_color(cx.theme().border)
+                            .shadow_xl()
                             .child(
-                                div()
-                                    .id(format!("{}-scroll", self.id))
-                                    .size_full()
-                                    .overflow_y_scroll()
-                                    .track_scroll(&self.scroll)
-                                    .child(div().p_4().children(self.children)),
-                            )
-                            .vertical_scrollbar(&self.scroll),
+                                v_flex()
+                                    .h_full()
+                                    .ml(-reveal)
+                                    .child(
+                                        h_flex()
+                                            .justify_between()
+                                            .items_center()
+                                            .px_4()
+                                            .py_3()
+                                            .border_b_1()
+                                            .border_color(cx.theme().border)
+                                            .child(div().font_semibold().child(self.title))
+                                            .child(
+                                                super::icon_button(
+                                                    close_id,
+                                                    IconName::Close,
+                                                    "关闭详情",
+                                                )
+                                                .on_click(move |_, window, cx| {
+                                                    on_button_close(window, cx)
+                                                }),
+                                            ),
+                                    )
+                                    .child(
+                                        div()
+                                            .flex_1()
+                                            .min_h_0()
+                                            .w_full()
+                                            .relative()
+                                            .child(
+                                                div()
+                                                    .id(format!("{}-scroll", self.id))
+                                                    .size_full()
+                                                    .overflow_y_scroll()
+                                                    .track_scroll(&self.scroll)
+                                                    .child(div().p_4().children(self.children)),
+                                            )
+                                            .vertical_scrollbar(&self.scroll),
+                                    ),
+                            ),
                     ),
             )
     }

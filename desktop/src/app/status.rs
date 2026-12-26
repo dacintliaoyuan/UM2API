@@ -1,6 +1,7 @@
 //! Shell controls share the same config and completed read as the pages.
 use super::{theme, ConsoleApp};
 use crate::config::AutoRefresh;
+use gpui_kit::base::{Selectable as _, StyledExt as _};
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex, v_flex, ActiveTheme as _,
@@ -244,26 +245,56 @@ impl ConsoleApp {
                     .left_2()
                     .max_w_full()
                     .aria_label("本机网关详情")
-                    .child(format!("本机网关 · {}", status.state.value()))
+                    .child(
+                        h_flex()
+                            .gap_3()
+                            .items_center()
+                            .justify_between()
+                            .child(
+                                div()
+                                    .font_semibold()
+                                    .child(format!("本机网关 · {}", status.state.value())),
+                            )
+                            .child(
+                                super::components::icon_button(
+                                    "gateway-details-close",
+                                    gpui_kit::component::IconName::Close,
+                                    "关闭网关详情",
+                                )
+                                .on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        this.popup = None;
+                                        cx.notify()
+                                    },
+                                )),
+                            ),
+                    )
                     .child(
                         div()
                             .font_family(cx.theme().mono_font_family.clone())
                             .child(status.base_url.clone()),
                     )
-                    .child(status.card().detail)
                     .child(
-                        Button::new("gateway-details-close")
-                            .compact()
-                            .label("关闭")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.popup = None;
-                                cx.notify()
-                            }))
-                            .secondary(),
+                        div()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(status.card().detail),
                     )
             }
             Popup::Interval => {
-                let mut choices = panel.id("refresh-intervals").test_support().right_2();
+                let mut choices = panel
+                    .id("refresh-intervals")
+                    .test_support()
+                    .right_2()
+                    .gap_0()
+                    .child(
+                        div()
+                            .px_2()
+                            .py_1()
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child("自动刷新"),
+                    );
                 let active = self.services.config_snapshot().settings.auto_refresh;
                 for mode in [
                     AutoRefresh::Five,
@@ -276,11 +307,27 @@ impl ConsoleApp {
                     choices = choices.child(
                         Button::new(format!("status-refresh-{seconds}"))
                             .compact()
-                            .when(mode == active, |b| b.primary())
-                            .label(if seconds == 0 {
-                                "关闭自动刷新".to_string()
+                            .ghost()
+                            .selected(mode == active)
+                            .w_full()
+                            .child(div().flex_1())
+                            .when(mode == active, |b| {
+                                b.child(
+                                    gpui_kit::component::Icon::from(
+                                        gpui_kit::component::IconName::Check,
+                                    )
+                                    .size(px(14.)),
+                                )
+                            })
+                            .accessibility_label(if seconds == 0 {
+                                "关闭自动刷新".to_owned()
                             } else {
                                 format!("每 {seconds} 秒刷新")
+                            })
+                            .label(if seconds == 0 {
+                                "关闭".to_string()
+                            } else {
+                                format!("每 {seconds} 秒")
                             })
                             .on_click(cx.listener(move |this, _, _, cx| {
                                 let mut config = this.services.config_snapshot();
@@ -288,8 +335,7 @@ impl ConsoleApp {
                                 this.popup = None;
                                 this.persist_preferences(config, cx);
                                 this.services.bump_refresh();
-                            }))
-                            .secondary(),
+                            })),
                     );
                 }
                 choices

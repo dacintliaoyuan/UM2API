@@ -486,7 +486,11 @@ impl Render for ModelsPage {
         let model_count = self.catalog.as_ref().map_or(0, |c| c.models.len());
 
         let speed = &self.speed;
-        let history: Vec<_> = speed.samples.iter().rev().map(|s| s.history()).collect();
+        let history = if self.history_expanded {
+            speed.samples.iter().rev().map(|s| s.history()).collect()
+        } else {
+            Vec::new()
+        };
         let mut status = speed.status.clone();
         if let Some(error) = &speed.error {
             if !status.is_empty() {
@@ -695,36 +699,11 @@ impl Render for ModelsPage {
                                 .on_select_all(on_select_all)
                                 .on_clear_selection(on_clear_selection)
                                 .on_toggle_history(on_toggle_history)
+                                .on_request(cx.listener(|_, id: &String, _, cx| {
+                                    cx.emit(crate::app::evidence::Target::Request(id.clone()))
+                                }))
                                 .on_speed(on_speed),
                             )
-                            .when(history_expanded, |list| {
-                                list.children(
-                                    self.speed.samples.iter().rev().enumerate().filter_map(
-                                        |(i, sample)| {
-                                            if sample.result == "成功" {
-                                                return None;
-                                            }
-                                            let id = sample.request_id.clone()?;
-                                            Some(
-                                                Button::new(format!("speed-evidence-{i}"))
-                                                    .compact()
-                                                    .label(format!(
-                                                        "{} · {} · 查看请求 {}",
-                                                        sample.model, sample.result, id
-                                                    ))
-                                                    .on_click(cx.listener(move |_, _, _, cx| {
-                                                        cx.emit(
-                                                            crate::app::evidence::Target::Request(
-                                                                id.clone(),
-                                                            ),
-                                                        )
-                                                    }))
-                                                    .secondary(),
-                                            )
-                                        },
-                                    ),
-                                )
-                            })
                             .when(
                                 catalog_tone == Tone::Bad || catalog_tone == Tone::Warn,
                                 |list| {

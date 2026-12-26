@@ -1705,6 +1705,7 @@ impl LogsPage {
                     .id("logs-rounds-status")
                     .test_support()
                     .aria_label("登录轮次状态")
+                    .flex_wrap()
                     .gap_2()
                     .child(div().text_sm().text_color(status_color).child(status))
                     .when(!scope.is_empty(), |this| {
@@ -1712,6 +1713,9 @@ impl LogsPage {
                             div()
                                 .text_xs()
                                 .text_color(theme.muted_foreground)
+                                .flex_1()
+                                .min_w(px(190.))
+                                .whitespace_normal()
                                 .child(scope),
                         )
                     }),
@@ -1863,6 +1867,7 @@ impl Render for LogsPage {
                     .when(stacked, |d| d.flex_shrink_0())
                     .w_full()
                     .px_5()
+                    .pt_2()
                     .pb_4()
                     .child(content),
             );

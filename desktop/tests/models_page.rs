@@ -252,6 +252,16 @@ fn catalog_uses_the_remaining_height_and_reflows_with_history(cx: &mut TestAppCo
     render(&mut window);
     assert!(find(&mut window, "models-history-row-0").visible());
     assert!(remaining_height(&mut window) < tall);
+    assert!(try_find(&mut window, "models-history-summary-0").is_none());
+    click(&mut window, "models-history-details-0");
+    render(&mut window);
+    assert!(find(&mut window, "models-history-summary-0")
+        .label()
+        .unwrap()
+        .contains("整次平均"));
+    click(&mut window, "models-history-details-0");
+    render(&mut window);
+    assert!(try_find(&mut window, "models-history-summary-0").is_none());
     click(&mut window, "models-history-toggle");
     render(&mut window);
     assert_eq!(remaining_height(&mut window), tall);

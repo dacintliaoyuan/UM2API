@@ -351,15 +351,27 @@ impl SettingsPage {
             .gap_2()
             .pb_2()
             .w_full()
-            .child(setting_group_title("排查请求问题", cx))
-            .child(setting_row_card(
-                "capture-row",
-                IconName::Eye,
-                "临时记录正文",
-                "仅记录本机的请求和回答，可能含私人内容。可在请求详情中查看或删除。",
-                choices,
-                cx,
-            ))
+            .rounded_lg()
+            .bg(crate::app::theme::panel_surface(cx))
+            .px_2()
+            .pt_2()
+            .child(
+                h_flex()
+                    .id("capture-row")
+                    .test_support()
+                    .justify_between()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_2()
+                    .child(setting_label(
+                        IconName::Eye,
+                        "临时记录正文",
+                        "仅保存在本机。请求和回答可能含私人内容，可在请求详情中查看或删除。",
+                        cx,
+                    ))
+                    .child(choices),
+            )
             .child(
                 h_flex()
                     .gap_2()

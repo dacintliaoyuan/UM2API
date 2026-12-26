@@ -3958,6 +3958,13 @@ fn the_port_audit_dialog_is_opened_on_demand(cx: &mut TestAppContext) {
         window.update(|window, _| window.try_find("settings-port-audit-row-7999").is_none()),
         "关闭后端口审计必须消失"
     );
+    click(&mut window, "settings-port-audit");
+    render(&mut window);
+    assert!(visible(&mut window, "settings-port-audit-overlay"));
+    window.update(|w, cx| w.press("escape", cx));
+    render(&mut window);
+    assert!(window.update(|w, _| w.try_find("settings-port-audit-overlay").is_none()));
+    assert!(visible(&mut window, "settings-port-switch"));
 }
 
 #[gpui_kit::test]

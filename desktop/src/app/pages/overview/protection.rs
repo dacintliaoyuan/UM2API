@@ -66,7 +66,7 @@ impl OverviewPage {
                 return dialog;
             };
             let mut body = v_flex().gap_3();
-            let mut actions = h_flex().gap_2().flex_wrap();
+            let mut actions = h_flex().gap_2().flex_wrap().justify_end();
             match page.read(cx).protection.as_ref() {
                 Some(Protection::Choice(count)) => {
                     let impact =
@@ -77,6 +77,8 @@ impl OverviewPage {
                                 .id("maintenance-impact")
                                 .test_support()
                                 .aria_label(impact.clone())
+                                .text_sm()
+                                .text_color(cx.theme().danger)
                                 .child(impact),
                         )
                         .child(
@@ -84,7 +86,8 @@ impl OverviewPage {
                                 .id("maintenance-choice")
                                 .test_support()
                                 .aria_label("等待请求完成")
-                                .child("等待请求完成"),
+                                .text_sm()
+                                .child(format!("默认等待请求完成后再{}。", op.title())),
                         );
                     for (id, label, mode) in [
                         ("maintenance-apply", op.title(), Mode::Wait),

@@ -27,6 +27,8 @@ impl OverviewPage {
                         Button::new("overview-connectivity-probe-button")
                             .ghost()
                             .w_full()
+                            .child(gpui_kit::div().flex_1())
+                            .icon(IconName::Globe)
                             .disabled(probing)
                             .label(if probing {
                                 "自测中…"
@@ -44,6 +46,8 @@ impl OverviewPage {
                         Button::new("overview-maintenance-toggle-button")
                             .ghost()
                             .w_full()
+                            .child(gpui_kit::div().flex_1())
+                            .icon(IconName::Settings)
                             .label("网关维护")
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);

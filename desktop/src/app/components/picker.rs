@@ -3,7 +3,7 @@ use gpui_kit::base::Selectable as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     popover::Popover,
-    v_flex, Sizable as _,
+    v_flex, IconName, Sizable as _,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::{px, App, IntoElement, ParentElement, Styled, Window};
@@ -70,7 +70,7 @@ fn picker_inner<T: Clone + PartialEq + 'static>(
             let mut body = v_flex()
                 .id(format!("{id}-options"))
                 .overflow_y_scroll()
-                .min_w(px(120.))
+                .min_w(px(144.))
                 .max_w(px(300.))
                 .max_h(window.viewport_size().height * 0.66);
             if show_title {
@@ -94,6 +94,12 @@ fn picker_inner<T: Clone + PartialEq + 'static>(
                         .small()
                         .w_full()
                         .label(text.clone())
+                        .child(div().flex_1())
+                        .when(active, |button| {
+                            button.child(
+                                gpui_kit::component::Icon::from(IconName::Check).size(px(14.)),
+                            )
+                        })
                         .tooltip(text.clone())
                         .selected(active)
                         .on_click(cx.listener(move |popup, _, window, cx| {

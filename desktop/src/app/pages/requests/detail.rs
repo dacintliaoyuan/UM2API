@@ -179,11 +179,11 @@ fn timeline(row: &RequestRow, cx: &App) -> impl IntoElement {
 }
 
 fn technical(row: &RequestRow, cx: &App) -> Div {
-    let mut body = v_flex().w_full().gap_1().child(field(
+    let mut body = section("响应与重试", cx).child(field(
         "HTTP 状态",
         row.http_status
             .as_deref()
-            .unwrap_or("不可用（连接在响应前结束或没有记录）"),
+            .unwrap_or("未记录，或连接在响应前已结束"),
         cx,
     ));
     if let Some(code) = &row.error_code {
@@ -198,7 +198,7 @@ fn technical(row: &RequestRow, cx: &App) -> Div {
         body = body.child(field("错误信息", message, cx));
     }
     if row.timeline.is_empty() {
-        body = body.child(field("时间线", "未记录各阶段的时间", cx));
+        body = body.child(field("时间线", "未记录各阶段耗时", cx));
     }
     let retry = match &row.retries {
         None => "缺少请求 ID，无法关联重试".into(),
@@ -271,7 +271,7 @@ pub(super) fn content(detail: &DetailState, cx: &mut Context<RequestsPage>) -> A
         .when(!row.timeline.is_empty(), |s| s.child(timeline(row, cx)))
         .when(open || row.result == "成功", |s| {
             s.child(
-                section("性能", cx)
+                section("响应耗时与速度", cx)
                     .child(field("首字耗时", first, cx))
                     .child(field("输出速度", row.speed.display(" Token/秒", ""), cx))
                     .child(field("统计口径", &row.speed_basis, cx)),

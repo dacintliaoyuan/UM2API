@@ -111,9 +111,15 @@ impl LogsPage {
     }
 
     pub(super) fn live_controls(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
-        let mut controls = v_flex().gap_1().w_full().min_w_0().flex_shrink_0();
+        let mut controls = v_flex().gap_2().w_full().min_w_0().flex_shrink_0();
+        let mut filters = h_flex().flex_wrap().items_center().gap_2().w_full();
         if let Some(input) = &self.live.input {
-            controls = controls.child(search_input("logs-live-keyword", "筛选实时日志", input, cx));
+            filters = filters.child(div().min_w(px(150.)).flex_1().child(search_input(
+                "logs-live-keyword",
+                "筛选实时日志",
+                input,
+                cx,
+            )));
         }
         let labels = source_labels(
             self.live.filters_open,
@@ -124,11 +130,11 @@ impl LogsPage {
         if self.live.filters_open {
             let choices = std::iter::once((None, "全部来源".into(), "all".into())).chain(
                 labels
-                    .into_iter()
+                    .iter()
                     .enumerate()
-                    .map(|(i, (key, label))| (Some(key), label, i.to_string())),
+                    .map(|(i, (key, label))| (Some(key.clone()), label.clone(), i.to_string())),
             );
-            controls = controls.child(
+            filters = filters.child(
                 h_flex()
                     .gap_1()
                     .flex_wrap()
@@ -159,7 +165,9 @@ impl LogsPage {
                         }),
                     )),
             );
-        } else if self.live.level != 0 || self.live.source.is_some() {
+        }
+        controls = controls.child(filters);
+        if !self.live.filters_open && (self.live.level != 0 || self.live.source.is_some()) {
             controls = controls.child(
                 h_flex()
                     .flex_wrap()

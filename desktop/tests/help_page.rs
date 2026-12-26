@@ -261,6 +261,7 @@ fn typing_in_the_search_box_filters_sections_and_browsing_stays_available(cx: &m
         "Duo"
     );
     assert!(visible(&mut window, "help-section-Duo 推送等待"));
+    assert!(visible(&mut window, "help-answer-Duo 推送等待"));
     assert!(
         window.update(|window, _| window.try_find("help-section-导航").is_none()),
         "搜索必须过滤不匹配的条目"
@@ -289,6 +290,16 @@ fn typing_in_the_search_box_filters_sections_and_browsing_stays_available(cx: &m
     assert!(visible(&mut window, "help-section-导航"));
     assert!(visible(&mut window, "help-shortcuts-table"));
     assert!(window.update(|w, _| w.try_find("help-search-clear").is_none()));
+
+    let answer = "help-answer-关闭与恢复窗口";
+    assert!(window.update(|w, _| w.try_find(answer).is_none()));
+    window.update(|w, cx| w.click("help-toggle-关闭与恢复窗口", cx));
+    render(&mut window);
+    assert!(visible(&mut window, answer));
+    window.update(|w, cx| w.click("help-toggle-网关状态与登录状态", cx));
+    render(&mut window);
+    assert!(window.update(|w, _| w.try_find(answer).is_none()));
+    assert!(visible(&mut window, "help-answer-网关状态与登录状态"));
 
     // #226：键位表覆盖全部真实绑定，删去虚假的分段按钮方向键描述，且搜索可命中键位条目。
     let sections = all_sections();

@@ -2020,12 +2020,15 @@ fn the_maintenance_menu_confirms_destructive_actions_and_opens_records(cx: &mut 
         window.update(|window, _| window.try_find("overview-maintenance-confirm-4").is_some()),
         "破坏性动作必须先进入确认态"
     );
+    assert!(window.update(|w, _| w.try_find("overview-maintenance-action-3-button").is_none()));
+    assert!(window.update(|w, _| w.try_find("overview-maintenance-records-button").is_none()));
     click(&mut window, "overview-maintenance-cancel-4-button");
     render(&mut window);
     assert!(
         window.update(|window, _| window.try_find("overview-maintenance-confirm-4").is_none()),
         "取消确认必须恢复原菜单"
     );
+    assert!(visible(&mut window, "overview-maintenance-action-3-button"));
 
     click(&mut window, "overview-maintenance-records-button");
     window.cx.run_until_parked();

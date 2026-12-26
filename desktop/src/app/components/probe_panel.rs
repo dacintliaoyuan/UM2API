@@ -20,6 +20,7 @@ use crate::app::components::status_dot::StatusDot;
 use crate::models::ProbeHistoryRow;
 use crate::overview::Tone;
 
+type OpenRequest = Rc<dyn Fn(&String, &mut Window, &mut App)>;
 type Callback = Rc<dyn Fn(&mut Window, &mut App)>;
 
 /// The speed-test action bar and history card.
@@ -34,6 +35,7 @@ pub struct ProbePanel {
     selection_count: usize,
     history: Vec<ProbeHistoryRow>,
     history_expanded: bool,
+    on_request: Option<OpenRequest>,
     on_speed: Option<Callback>,
     on_stop: Option<Callback>,
     on_select_all: Option<Callback>,
@@ -64,12 +66,21 @@ impl ProbePanel {
             selection_count,
             history,
             history_expanded,
+            on_request: None,
             on_speed: None,
             on_stop: None,
             on_select_all: None,
             on_clear_selection: None,
             on_toggle_history: None,
         }
+    }
+
+    pub fn on_request(
+        mut self,
+        callback: impl Fn(&String, &mut Window, &mut App) + 'static,
+    ) -> Self {
+        self.on_request = Some(Rc::new(callback));
+        self
     }
 
     pub fn on_speed(mut self, callback: impl Fn(&mut Window, &mut App) + 'static) -> Self {
@@ -102,7 +113,7 @@ impl ProbePanel {
 }
 
 impl RenderOnce for ProbePanel {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let mono = cx.theme().mono_font_family.clone();
         let muted = cx.theme().muted_foreground;
         let running = self.running;
@@ -218,39 +229,37 @@ impl RenderOnce for ProbePanel {
                     .justify_between()
                     .flex_wrap()
                     .gap_1()
-                    .child(self.mode)
-                    .child(super::text_icon_button(
-                        "models-history-toggle",
-                        if history_expanded {
-                            IconName::ChevronDown
-                        } else {
-                            IconName::ChevronRight
-                        },
-                        Button::new("models-history-toggle")
-                            .ghost()
-                            .small()
-                            .compact()
-                            .label("历史")
-                            .accessibility_label(if history_expanded {
-                                "收起测试历史"
-                            } else {
-                                "展开测试历史"
-                            })
-                            .on_click(move |_, window, cx| {
-                                if let Some(action) = &toggle_history {
-                                    action(window, cx);
-                                }
-                            }),
-                    )),
-            )
-            .child(
-                h_flex()
-                    .w_full()
-                    .justify_between()
-                    .flex_wrap()
-                    .gap_1()
                     .child(selection)
-                    .child(actions),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .flex_wrap()
+                            .child(self.mode)
+                            .child(actions)
+                            .child(super::text_icon_button(
+                                "models-history-toggle",
+                                if history_expanded {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronRight
+                                },
+                                Button::new("models-history-toggle")
+                                    .ghost()
+                                    .small()
+                                    .compact()
+                                    .label("历史")
+                                    .accessibility_label(if history_expanded {
+                                        "收起测试历史"
+                                    } else {
+                                        "展开测试历史"
+                                    })
+                                    .on_click(move |_, window, cx| {
+                                        if let Some(action) = &toggle_history {
+                                            action(window, cx);
+                                        }
+                                    }),
+                            )),
+                    ),
             )
             .when(!self.status.is_empty(), |panel| {
                 panel.child(
@@ -313,7 +322,15 @@ impl RenderOnce for ProbePanel {
                             )
                         })
                         .children(self.history.iter().enumerate().map(|(index, row)| {
-                            h_flex()
+                            // 索引按写入顺序计算，新结果插到顶部时不把展开状态移到另一条。
+                            let state = window.use_keyed_state(
+                                format!("speed-details-{}", self.history.len() - index),
+                                cx,
+                                |_, _| false,
+                            );
+                            let expanded = *state.read(cx);
+                            let open = self.on_request.clone();
+                            v_flex()
                                 .id(format!("models-history-row-{index}"))
                                 .test_support()
                                 .aria_label(format!(
@@ -322,41 +339,99 @@ impl RenderOnce for ProbePanel {
                                 ))
                                 .w_full()
                                 .min_w_0()
-                                .items_center()
-                                .flex_wrap()
-                                .gap_2()
+                                .gap_1()
+                                .border_t_1()
+                                .border_color(cx.theme().border)
+                                .pt_1()
                                 .child(
-                                    div()
-                                        .w(px(110.))
-                                        .flex_shrink_0()
-                                        .font_family(mono.clone())
-                                        .text_xs()
-                                        .child(row.time.clone()),
+                                    h_flex()
+                                        .w_full()
+                                        .flex_wrap()
+                                        .gap_2()
+                                        .child(
+                                            super::icon_button(
+                                                format!("models-history-details-{index}"),
+                                                if expanded {
+                                                    IconName::ChevronDown
+                                                } else {
+                                                    IconName::ChevronRight
+                                                },
+                                                format!(
+                                                    "{} {} 的测速详情",
+                                                    if expanded { "收起" } else { "展开" },
+                                                    row.model
+                                                ),
+                                            )
+                                            .on_click(
+                                                move |_, window, cx| {
+                                                    state.update(cx, |value, _| *value = !*value);
+                                                    window.refresh();
+                                                },
+                                            ),
+                                        )
+                                        .child(
+                                            div()
+                                                .w(px(130.))
+                                                .text_xs()
+                                                .font_family(mono.clone())
+                                                .truncate()
+                                                .child(row.model.clone()),
+                                        )
+                                        .child(
+                                            StatusDot::new(
+                                                format!("models-history-tone-{index}"),
+                                                row.tone.into(),
+                                            )
+                                            .label(row.result.clone()),
+                                        )
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(mono.clone())
+                                                .child(row.reading.clone()),
+                                        )
+                                        .when_some(row.failed_request.clone(), |bar, id| {
+                                            bar.child(
+                                                Button::new(format!("speed-evidence-{index}"))
+                                                    .small()
+                                                    .compact()
+                                                    .secondary()
+                                                    .label("查看请求")
+                                                    .accessibility_label(format!(
+                                                        "{} · 查看请求 {}",
+                                                        row.model, id
+                                                    ))
+                                                    .on_click(move |_, window, cx| {
+                                                        if let Some(action) = &open {
+                                                            action(&id, window, cx)
+                                                        }
+                                                    }),
+                                            )
+                                        })
+                                        .child(div().flex_1().min_w_0())
+                                        .child(
+                                            div()
+                                                .text_xs()
+                                                .font_family(mono.clone())
+                                                .text_color(muted)
+                                                .child(row.time.clone()),
+                                        ),
                                 )
-                                .child(
-                                    div()
-                                        .w(px(120.))
-                                        .flex_shrink_0()
-                                        .text_xs()
-                                        .truncate()
-                                        .child(row.model.clone()),
-                                )
-                                .child(
-                                    StatusDot::new(
-                                        format!("models-history-tone-{index}"),
-                                        row.tone.into(),
+                                .when(expanded, |card| {
+                                    card.child(
+                                        div()
+                                            .id(format!("models-history-summary-{index}"))
+                                            .test_support()
+                                            .aria_label(row.summary.clone())
+                                            .rounded_md()
+                                            .bg(cx.theme().muted.opacity(0.5))
+                                            .p_2()
+                                            .text_xs()
+                                            .font_family(mono.clone())
+                                            .whitespace_normal()
+                                            .child(format!("{}\n{}", row.model, row.summary)),
                                     )
-                                    .label(row.result.clone()),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w(px(150.))
-                                        .text_xs()
-                                        .text_color(muted)
-                                        .font_family(mono.clone())
-                                        .child(row.summary.clone()),
-                                )
+                                })
                         })),
                 )
             })

@@ -160,7 +160,7 @@ impl SettingsPage {
                     }
                     cx.notify();
                 }))
-                .secondary();
+                .when(narrow, |btn| btn.secondary());
             list = list.child(div().w_full().flex_shrink_0().rounded(px(4.)).child(row));
         }
         v_flex()
@@ -191,32 +191,72 @@ impl SettingsPage {
                     .test_support()
                     .w_full()
                     .gap_2();
-                for (index, (key, title, _)) in config::NOTICES.iter().enumerate() {
-                    let (icon, hint) = match *key {
-                        "enabled" => (IconName::Bell, "关闭后保留各项通知的选择。"),
-                        "duo" | "manual" | "password" | "auth_restored" => (IconName::User, ""),
-                        "batch" => (IconName::Bot, ""),
-                        "request_failed" => (IconName::ChartPie, ""),
-                        _ => (IconName::Globe, ""),
-                    };
-                    items = items.child(setting_row_card(
-                        format!("notify-row-{key}"),
-                        icon,
-                        title,
-                        hint,
-                        Switch::new(format!("notify-{key}"))
-                            .accessibility_label(*title)
-                            .checked(settings.0[index])
-                            .disabled(index != 0 && !settings.0[0])
-                            .on_change(cx.listener(move |page, value, _, cx| {
-                                let mut cfg = page.services.config_snapshot();
-                                cfg.settings.notifications.0[index] = *value;
-                                let result = page.services.save_config(&cfg);
-                                page.set_preference_status("通知偏好已更新", result, cx);
-                                cx.notify();
-                            })),
-                        cx,
-                    ));
+                // 只改变展示顺序，读写仍按 NOTICES 的持久化顺序。
+                let switch = |index: usize, cx: &mut Context<Self>| {
+                    let (key, title, _) = config::NOTICES[index];
+                    Switch::new(format!("notify-{key}"))
+                        .accessibility_label(title)
+                        .checked(settings.0[index])
+                        .disabled(index != 0 && !settings.0[0])
+                        .on_change(cx.listener(move |page, value, _, cx| {
+                            let mut cfg = page.services.config_snapshot();
+                            cfg.settings.notifications.0[index] = *value;
+                            let result = page.services.save_config(&cfg);
+                            page.set_preference_status("通知偏好已更新", result, cx);
+                            cx.notify();
+                        }))
+                };
+                items = items.child(setting_row_card(
+                    "notify-row-enabled",
+                    IconName::Bell,
+                    config::NOTICES[0].1,
+                    if settings.0[0] {
+                        ""
+                    } else {
+                        "通知已关闭，以下选择已保留。"
+                    },
+                    switch(0, cx),
+                    cx,
+                ));
+                let group_for = |key: &str| match key {
+                    "duo" | "manual" | "password" | "auth_restored" => "登录与验证",
+                    "batch" | "request_failed" => "请求与测速",
+                    _ => "网关与上游",
+                };
+                for name in ["登录与验证", "网关与上游", "请求与测速"] {
+                    let mut group = v_flex()
+                        .w_full()
+                        .rounded_lg()
+                        .bg(theme::panel_surface(cx))
+                        .px_4()
+                        .py_1();
+                    for (index, &(key, title, _)) in config::NOTICES.iter().enumerate().skip(1) {
+                        if group_for(key) != name {
+                            continue;
+                        }
+                        group = group.child(
+                            h_flex()
+                                .id(format!("notify-row-{key}"))
+                                .test_support()
+                                .w_full()
+                                .py(px(5.))
+                                .items_center()
+                                .justify_between()
+                                .gap_2()
+                                .child(
+                                    div()
+                                        .text_sm()
+                                        .text_color(if settings.0[0] {
+                                            cx.theme().foreground
+                                        } else {
+                                            cx.theme().muted_foreground
+                                        })
+                                        .child(title),
+                                )
+                                .child(switch(index, cx)),
+                        );
+                    }
+                    items = items.child(setting_group_title(name, cx)).child(group);
                 }
                 items.into_any_element()
             }
@@ -232,7 +272,7 @@ impl SettingsPage {
                     "settings-about-row",
                     IconName::Info,
                     "UM2API",
-                    "",
+                    "当前版本",
                     div()
                         .id("settings-version")
                         .test_support()

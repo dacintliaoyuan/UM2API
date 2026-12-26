@@ -330,6 +330,9 @@ pub struct SettingsPage {
     port_status: Option<(String, Tone)>,
     port_audit_rows: Option<Vec<PortAuditRow>>,
     port_audit_open: bool,
+    audit_focus: gpui_kit::FocusHandle,
+    audit_scroll: gpui_kit::ScrollHandle,
+    audit_previous: Option<gpui_kit::FocusHandle>,
     probe_state: LocalProbeState,
     probe_seq: u64,
     launch_enabled: Option<bool>,
@@ -393,6 +396,9 @@ impl SettingsPage {
             port_status: None,
             port_audit_rows: None,
             port_audit_open: false,
+            audit_focus: cx.focus_handle(),
+            audit_scroll: Default::default(),
+            audit_previous: None,
             probe_state: LocalProbeState::Idle,
             probe_seq: 0,
             launch_enabled: None,
@@ -1171,9 +1177,12 @@ impl SettingsPage {
         }
     }
 
-    fn open_port_audit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
+    fn open_port_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let own_port = self.services.port.load(Ordering::SeqCst);
         self.port_audit_rows = Some(port_audit::audit_rows(own_port, &*self.sources.port_probe));
+        self.audit_scroll.set_offset(Default::default());
+        self.audit_previous = window.focused(cx);
+        self.audit_focus.focus(window, cx);
         self.port_audit_open = true;
         cx.notify();
     }
@@ -1211,8 +1220,11 @@ impl SettingsPage {
         cx.notify();
     }
 
-    fn close_port_audit(&mut self, cx: &mut Context<Self>) {
+    fn close_port_audit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.port_audit_open = false;
+        if let Some(previous) = self.audit_previous.take() {
+            previous.focus(window, cx);
+        }
         cx.notify();
     }
 
@@ -1489,7 +1501,8 @@ impl SettingsPage {
                 this.child(
                     Button::new("settings-account-on-demand")
                         .compact()
-                        .label("按需登录")
+                        .label("继续登录")
+                        .tooltip("使用本机保存的账号按需登录")
                         .on_click(cx.listener(|this, _, _, cx| this.on_demand_login(cx)))
                         .secondary(),
                 )
@@ -1498,7 +1511,8 @@ impl SettingsPage {
                 this.child(
                     Button::new("settings-account-manual")
                         .compact()
-                        .label("人工接管")
+                        .label("手动登录")
+                        .tooltip("打开登录窗口，手动完成验证")
                         .on_click(cx.listener(|this, _, _, cx| this.manual_takeover(cx)))
                         .secondary(),
                 )
@@ -1543,11 +1557,11 @@ impl SettingsPage {
                         )
                     }),
             )
-            .when(view.can_clear, |this| {
+            .when(view.can_clear && !self.clear_confirm, |this| {
                 this.child(
                     Button::new("settings-account-clear")
                         .compact()
-                        .label("清除")
+                        .label("清除账号密码")
                         .on_click(cx.listener(|this, _, _, cx| this.begin_clear(cx)))
                         .secondary(),
                 )
@@ -1559,11 +1573,10 @@ impl SettingsPage {
             .w_full()
             .min_w_0()
             .gap(px(6.))
-            .child(setting_group_title("登录与恢复", cx))
             .child(setting_row_card(
                 "settings-account-session-row",
                 IconName::Globe,
-                "当前会话",
+                "登录状态",
                 "",
                 session,
                 cx,
@@ -1581,7 +1594,7 @@ impl SettingsPage {
             .child(setting_row_card(
                 "settings-account-storage-row",
                 IconName::User,
-                "UM 账号",
+                "账号与密码",
                 "",
                 stored,
                 cx,
@@ -1590,6 +1603,12 @@ impl SettingsPage {
                 this.child(
                     h_flex()
                         .id("settings-account-clear-confirm")
+                        .w_full()
+                        .justify_end()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(cx.theme().danger.opacity(0.08))
                         .flex_wrap()
                         .test_support()
                         .items_center()
@@ -1597,8 +1616,10 @@ impl SettingsPage {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(cx.theme().warning)
-                                .child("再次点击「确认清除」才会删除已保存的账号密码。"),
+                                .text_color(cx.theme().danger)
+                                .flex_1()
+                                .min_w(px(180.))
+                                .child("清除本机保存的账号和密码？下次登录需重新填写。"),
                         )
                         .child(
                             Button::new("settings-account-clear-confirm-button")
@@ -1662,7 +1683,6 @@ impl SettingsPage {
             .aria_label("本机网关")
             .w_full()
             .gap(px(6.))
-            .child(setting_group_title("本机网关", cx))
             .child(setting_row_card(
                 "settings-gateway-address-row",
                 IconName::Globe,
@@ -1748,7 +1768,7 @@ impl SettingsPage {
             .child(setting_row_card(
                 "settings-port-row",
                 IconName::Settings,
-                "本机网关端口与审计",
+                "本机网关端口",
                 "切换前检查占用并等待当前请求结束。",
                 h_flex()
                     .gap_2()
@@ -1781,7 +1801,9 @@ impl SettingsPage {
                     .child(
                         Button::new("settings-port-audit")
                             .compact()
-                            .label("端口审计")
+                            .label("检查占用")
+                            .accessibility_label("端口审计")
+                            .tooltip("检查已知端口的占用情况")
                             .on_click(
                                 cx.listener(|this, _, window, cx| this.open_port_audit(window, cx)),
                             )
@@ -1825,16 +1847,6 @@ impl SettingsPage {
             .test_support()
             .w_full()
             .gap(px(6.))
-            .child(setting_group_title("常规", cx))
-            .child(
-                div()
-                    .id("settings-tray-guide")
-                    .test_support()
-                    .aria_label("关闭到系统托盘")
-                    .text_sm()
-                    .text_color(muted)
-                    .child("关闭主窗口后网关继续运行。点击任务栏右下角或上箭头菜单中的程序图标可恢复窗口。"),
-            )
             .child(setting_row_card(
                 "settings-launch-row",
                 IconName::LayoutDashboard,
@@ -1912,8 +1924,11 @@ impl SettingsPage {
                         _ => AutoRefresh::Five,
                     };
                     this.set_auto_refresh(mode, cx);
-                },
-            ))
+            },
+        ))
+        .child(div().id("settings-tray-guide").test_support().aria_label("关闭到系统托盘")
+            .px_2().pt_2().text_xs().text_color(muted)
+            .child("关闭窗口后，网关仍在运行。点击任务栏右下角或隐藏图标中的 UM2API 可恢复窗口。"))
     }
 
     fn appearance_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1978,7 +1993,7 @@ impl SettingsPage {
                 "settings-zoom",
                 IconName::Settings,
                 "界面缩放",
-                "Ctrl 加减调整，Ctrl 0 还原。",
+                "Ctrl + / − 调整，Ctrl 0 还原。",
                 [
                     ("zoom-90", "90%", 90),
                     ("zoom-100", "100%", 100),
@@ -2046,12 +2061,11 @@ impl SettingsPage {
         v_flex()
             .w_full()
             .gap(px(6.))
-            .child(setting_group_title("高级", cx))
             .child(self.migration_card(cx))
             .child(setting_row_card(
                 "settings-data-paths-row",
                 IconName::Folder,
-                "本实例数据与配置路径",
+                "数据与配置文件",
                 "",
                 v_flex()
                     .w_full()
@@ -2158,6 +2172,16 @@ impl Render for SettingsPage {
             let rows = self.port_audit_rows.clone().unwrap_or_default();
             div()
                 .id("settings-port-audit-overlay")
+                .occlude()
+                .track_focus(&self.audit_focus)
+                .on_key_down(cx.listener(|this, event: &gpui_kit::KeyDownEvent, w, cx| {
+                    if event.keystroke.key == "escape"
+                        && !crate::app::components::has_shortcut_modifier(event)
+                    {
+                        cx.stop_propagation();
+                        this.close_port_audit(w, cx);
+                    }
+                }))
                 .test_support()
                 .absolute()
                 .inset_0()
@@ -2167,27 +2191,53 @@ impl Render for SettingsPage {
                 .p_4()
                 .bg(gpui_kit::black().opacity(0.28))
                 .child(
-                    div()
+                    v_flex()
                         .id("settings-port-audit-card")
                         .w_full()
                         .max_w(px(640.))
                         .max_h(relative(0.92))
-                        .overflow_y_scroll()
+                        .min_h_0()
                         .rounded_lg()
                         .bg(cx.theme().background)
                         .p_4()
-                        .child(div().text_lg().font_semibold().child("端口审计"))
-                        .child(port_audit_body(rows))
                         .child(
-                            h_flex().justify_end().child(
-                                Button::new("settings-port-audit-close")
-                                    .compact()
-                                    .label("关闭")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.close_port_audit(cx)),
+                            h_flex()
+                                .items_center()
+                                .justify_between()
+                                .flex_shrink_0()
+                                .pb_2()
+                                .child(div().text_lg().font_semibold().child("端口占用情况"))
+                                .child(
+                                    icon_button(
+                                        "settings-port-audit-close",
+                                        IconName::Close,
+                                        "关闭端口审计",
                                     )
-                                    .secondary(),
-                            ),
+                                    .on_click(cx.listener(
+                                        |this, _, window, cx| this.close_port_audit(window, cx),
+                                    )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .relative()
+                                .w_full()
+                                .min_h_0()
+                                .flex()
+                                .flex_col()
+                                .child(
+                                    div()
+                                        .id("settings-audit-scroll")
+                                        .pr_3()
+                                        .overflow_y_scroll()
+                                        .min_h_0()
+                                        .track_scroll(&self.audit_scroll)
+                                        .child(port_audit_body(rows, cx)),
+                                )
+                                .child(crate::app::components::scroll_rail(
+                                    "settings-audit-rail",
+                                    &self.audit_scroll,
+                                )),
                         ),
                 )
         });
@@ -2435,7 +2485,7 @@ where
     setting_row_card(id, icon, label, subtitle, row, cx)
 }
 
-fn port_audit_body(rows: Vec<PortAuditRow>) -> impl IntoElement {
+fn port_audit_body(rows: Vec<PortAuditRow>, cx: &App) -> impl IntoElement {
     let mut list = v_flex()
         .id("settings-port-audit-dialog")
         .test_support()
@@ -2444,6 +2494,9 @@ fn port_audit_body(rows: Vec<PortAuditRow>) -> impl IntoElement {
         .min_w_0()
         .gap_2();
     for row in rows {
+        let show_note = !row.note.is_empty()
+            && row.note != format!("127.0.0.1:{} 已被占用", row.port)
+            && row.note != "本实例正在使用";
         list = list.child(
             h_flex()
                 .id(format!("settings-port-audit-row-{}", row.port))
@@ -2457,11 +2510,26 @@ fn port_audit_body(rows: Vec<PortAuditRow>) -> impl IntoElement {
                 ))
                 .gap_3()
                 .items_center()
-                .child(div().text_sm().child(format!("127.0.0.1:{}", row.port)))
-                .child(div().text_sm().child(row.label))
+                .flex_wrap()
+                .border_t_1()
+                .border_color(cx.theme().border)
+                .pt_2()
+                .child(
+                    div()
+                        .font_family(cx.theme().mono_font_family.clone())
+                        .text_sm()
+                        .child(format!("127.0.0.1:{}", row.port)),
+                )
+                .child(div().text_sm().flex_1().min_w(px(90.)).child(row.label))
                 .child(div().text_sm().child(row.state.label()))
-                .when(!row.note.is_empty(), |this| {
-                    this.child(div().text_xs().child(row.note))
+                .when(show_note, |this| {
+                    this.child(
+                        div()
+                            .w_full()
+                            .text_color(cx.theme().muted_foreground)
+                            .text_xs()
+                            .child(row.note),
+                    )
                 }),
         );
     }
@@ -2475,7 +2543,7 @@ fn port_audit_body(rows: Vec<PortAuditRow>) -> impl IntoElement {
         .child(
             div()
                 .text_sm()
-                .child("只检查已知回环端口；「本实例」不探测，避免把当前网关误报为占用。"),
+                .child("仅检查已知的本机端口，跳过当前网关使用的端口。"),
         )
         .child(list)
 }

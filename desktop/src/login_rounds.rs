@@ -417,6 +417,7 @@ fn matches_query(round: &LoginRound, query: &LoginRoundsQuery) -> bool {
     let mut fields = Vec::new();
     if let Some(reason) = &round.reason {
         fields.push(reason.to_lowercase());
+        fields.push(reason_label(reason).to_lowercase());
     }
     if let Some(outcome) = &round.outcome {
         fields.push(outcome.to_lowercase());
@@ -428,6 +429,15 @@ fn matches_query(round: &LoginRound, query: &LoginRoundsQuery) -> bool {
         fields.push(format!("旧凭据尚未到期，已被 um 拒绝 http {status}"));
     }
     fields.iter().any(|field| field.contains(&search))
+}
+
+pub(crate) fn reason_label(reason: &str) -> &str {
+    match reason {
+        "duo_approved" => "Duo 验证通过",
+        "duo_denied" => "Duo 验证被拒绝",
+        "upstream_rejected" => "上游拒绝登录",
+        _ => reason,
+    }
 }
 
 fn row_from_round(round: &LoginRound) -> LoginRoundRow {
