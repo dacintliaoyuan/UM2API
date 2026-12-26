@@ -2,7 +2,7 @@
   "ticket": 200,
   "parent": 178,
   "source": "https://github.com/dacintliaoyuan/Chat2API-GatewayConsole/issues/178",
-  "report": "docs/acceptance/178-windows.md",
+  "report": "docs/acceptance.md",
   "stories": [
     {
       "id": 1,

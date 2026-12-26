@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
@@ -121,6 +122,11 @@ def check_desktop_version_sync() -> list[str]:
 
 def main() -> int:
     problems = [name for name in REQUIRED if not (ROOT / name).is_file()]
+    matrix = ROOT / "desktop/acceptance/178-matrix.json"
+    if matrix.is_file():
+        report = json.loads(matrix.read_text(encoding="utf-8"))["report"]
+        if not (ROOT / report).is_file():
+            problems.append(f"{matrix.relative_to(ROOT)}: report -> {report}")
     for path in _markdown_files():
         relative = path.relative_to(ROOT).as_posix()
         text = path.read_text(encoding="utf-8", errors="replace")

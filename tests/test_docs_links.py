@@ -38,6 +38,15 @@ class DocsLinksTests(unittest.TestCase):
         self.assertEqual(len(issues), 1)
         self.assertIn(":9: missing.md", issues[0])
 
+    def test_matrix_report_must_resolve_from_repository_root(self):
+        matrix = self.root / "desktop/acceptance/178-matrix.json"
+        matrix.parent.mkdir(parents=True)
+        matrix.write_text('{"report": "docs/acceptance.md"}', encoding="utf-8")
+        with patch.object(docs, "REQUIRED", ()), patch.object(docs.sys, "stderr"):
+            self.assertEqual(docs.main(), 1)
+            (self.path.parent / "acceptance.md").touch()
+            self.assertEqual(docs.main(), 0)
+
     def test_missing_required_entries_fail(self):
         with patch.object(docs.sys, "stderr") as output:
             self.assertEqual(docs.main(), 1)
