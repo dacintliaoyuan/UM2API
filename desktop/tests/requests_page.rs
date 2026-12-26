@@ -3270,6 +3270,10 @@ fn requests_first_screen_shows_rows_and_persists_chart_and_model_table_independe
             w.find("requests-sort-5").label(),
             Some("输出速度（整次平均）")
         );
+        assert_eq!(w.find("requests-rate-unit").label(), Some("tokens/s"));
+        let speed = w.find("requests-sort-5").bounds();
+        let unit = w.find("requests-rate-unit").bounds();
+        assert!(unit.left() >= speed.left() && unit.right() <= speed.right());
         let mut reached_sort = false;
         for _ in 0..80 {
             w.press("tab", cx);
@@ -3326,5 +3330,55 @@ fn initial_failure_does_not_claim_an_old_snapshot(cx: &mut TestAppContext) {
         assert_eq!(w.find("requests-state").label(), Some("读取失败"));
         assert!(w.try_find("requests-empty").is_none());
         assert!(w.find("requests-retry").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn model_menu_keyboard_filter_stays_local_until_selection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("picker-scope");
+    let data = sources(&dir);
+    let rows = (0..11)
+        .map(|i| {
+            ledger_row(
+                &beijing(noon_ms(), i),
+                &format!("fixture-{i:02}"),
+                "ok",
+                &format!("{i:032x}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    write_rows(&data.ledger, &rows);
+    let (mut window, page, _) = open_page(cx, services(&dir), data);
+    refresh(&mut window, &page);
+    click(&mut window, "requests-filter");
+    click(&mut window, "requests-model-menu");
+    window.update(|w, cx| {
+        assert!(w.find("requests-model-search").visible());
+        w.input("fixture-09", cx);
+    });
+    render(&mut window);
+    window.update(|w, cx| {
+        assert!(page.read(cx).filters().keyword.is_empty());
+        assert!(page.read(cx).filters().model.is_empty());
+        assert_eq!(page.read(cx).rows().len(), 11);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("requests-model-search").is_none());
+    });
+    click(&mut window, "requests-model-menu");
+    window.update(|w, cx| w.input("fixture-0", cx));
+    render(&mut window);
+    window.update(|w, cx| {
+        w.press("down", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    });
+    render(&mut window);
+    window.update(|w, cx| {
+        assert!(w.try_find("requests-model-search").is_none());
+        assert_eq!(page.read(cx).filters().model, "fixture-01");
+        assert!(page.read(cx).filters().keyword.is_empty());
+        assert_eq!(page.read(cx).rows().len(), 1);
     });
 }

@@ -926,6 +926,10 @@ fn current_port_requires_verified_ownership_and_conflicts_get_nearby_candidates(
             ..
         }
     ));
+    let unknown = check_port(7999, 7999, false, &only_current);
+    let message = unknown.message(7999);
+    assert!(message.contains("无法确认程序") && message.contains("8000"));
+    assert!(!message.contains("PID"));
     let probe = FakePortProbe {
         occupied: HashSet::from([7999, 8000, 65535]),
     };
@@ -4103,6 +4107,9 @@ fn appearance_controls_apply_immediately_and_persist(cx: &mut TestAppContext) {
     click(&mut window, "settings-auto-refresh-15-button");
     window.cx.run_until_parked();
     render(&mut window);
+    assert!(label(&mut window, "settings-preference-status")
+        .unwrap()
+        .contains("自动刷新已设为 15 s"));
 
     let loaded = match load_config(&config_path) {
         ConfigLoadOutcome::Loaded(config) => config,

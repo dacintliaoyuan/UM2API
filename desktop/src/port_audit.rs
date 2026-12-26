@@ -150,6 +150,10 @@ mod windows_owner {
         // SAFETY: MIB_TCPROW_OWNER_PID 由连续的 DWORD 组成，行数已按实际缓冲容量检查。
         let rows =
             unsafe { std::slice::from_raw_parts(table.as_ptr().cast::<MIB_TCPROW_OWNER_PID>(), n) };
+        unique_listener(port, rows)
+    }
+
+    fn unique_listener(port: u16, rows: &[MIB_TCPROW_OWNER_PID]) -> Option<u32> {
         let mut pid = None;
         for r in rows {
             if u16::from_be(r.dwLocalPort as u16) != port
@@ -163,6 +167,27 @@ mod windows_owner {
             pid = Some(r.dwOwningPid);
         }
         pid
+    }
+
+    #[test]
+    fn listener_identity_requires_unique_local_ipv4_ownership() {
+        let row = |addr: [u8; 4], port: u16, pid: u32| MIB_TCPROW_OWNER_PID {
+            dwLocalAddr: u32::from_ne_bytes(addr),
+            dwLocalPort: port.to_be() as u32,
+            dwOwningPid: pid,
+            ..Default::default()
+        };
+        let specific = row([127, 0, 0, 1], 8000, 42);
+        let any = row([0, 0, 0, 0], 8000, 42);
+        let another = row([0, 0, 0, 0], 8000, 87);
+        let unrelated = [row([10, 0, 0, 5], 8000, 7), row([127, 0, 0, 1], 8001, 8)];
+        assert_eq!(unique_listener(8000, &unrelated), None);
+        assert_eq!(
+            unique_listener(8000, &[unrelated[0], specific, any]),
+            Some(42)
+        );
+        assert_eq!(unique_listener(8000, &[specific, another]), None);
+        assert_eq!(unique_listener(8000, &[another, specific]), None);
     }
 
     /// FileDescription 是文件自报的显示名，不能用于推断实例归属。

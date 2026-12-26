@@ -28,29 +28,6 @@ fn clock(at: Option<i64>, format: &str, missing: &str) -> String {
         .unwrap_or_else(|| missing.to_string())
 }
 
-/// The web console's elapsed copy: milliseconds, seconds or minutes+seconds.
-fn elapsed(millis: i64) -> String {
-    if millis < 0 {
-        return "—".to_string();
-    }
-    if millis < 1000 {
-        return format!("{millis} 毫秒");
-    }
-    let seconds = millis as f64 / 1000.0;
-    if seconds < 60.0 {
-        if seconds < 10.0 {
-            let text = format!("{seconds:.1}");
-            return format!("{} 秒", text.trim_end_matches(".0"));
-        }
-        return format!("{} 秒", seconds.round() as i64);
-    }
-    let minutes = (seconds / 60.0).floor() as i64;
-    format!(
-        "{minutes} 分 {} 秒",
-        (seconds - minutes as f64 * 60.0).round() as i64
-    )
-}
-
 fn action_label(action: &str) -> String {
     match action {
         "account.um_status" => "读取 UM 状态".to_string(),
@@ -474,7 +451,7 @@ fn record_row(row: &Value) -> Option<RecordRow> {
     let (state, state_tone) =
         state_label(object.get("state").and_then(Value::as_str).unwrap_or(""));
     let took = match (at, finished) {
-        (Some(at), Some(finished)) if finished >= at => elapsed(finished - at),
+        (Some(at), Some(finished)) if finished >= at => crate::usage::format_ms_i64(finished - at),
         _ => "—".to_string(),
     };
     let steps = object

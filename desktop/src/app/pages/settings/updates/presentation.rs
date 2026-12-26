@@ -11,15 +11,7 @@ fn progress_text(step: &InstallProgress) -> String {
     }
 }
 
-fn size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.)
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.)
-    } else {
-        format!("{bytes} B")
-    }
-}
+use super::super::retention::bytes as size;
 
 fn download_progress(got: u64, total: u64) -> (String, f32) {
     let ratio = if total > 0 {
@@ -275,6 +267,13 @@ impl SettingsPage {
         }
         if p.confirm {
             return card
+                .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.updates.dismiss_confirmation();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .child(
                     div()
                         .id("updates-confirmation")
@@ -289,21 +288,22 @@ impl SettingsPage {
                         .gap_2()
                         .flex_wrap()
                         .child(
+                            Button::new("updates-back")
+                                .track_focus(&self.install_or_back)
+                                .label("返回")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.updates.dismiss_confirmation();
+                                    cx.notify();
+                                }))
+                                .secondary(),
+                        )
+                        .child(
                             Button::new("updates-confirm")
                                 .primary()
                                 .label("确认安装并重启")
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.run_update(Action::Install, cx)
                                 })),
-                        )
-                        .child(
-                            Button::new("updates-back")
-                                .label("返回")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.updates.confirm = false;
-                                    cx.notify();
-                                }))
-                                .secondary(),
                         ),
                 );
         }
@@ -312,10 +312,12 @@ impl SettingsPage {
             buttons = buttons
                 .child(
                     Button::new("updates-install")
+                        .track_focus(&self.install_or_back)
                         .primary()
                         .label("安装并重启")
                         .disabled(busy || self.switching_port || p.view.prefs.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.install_or_back.focus(window, cx);
                             this.updates.confirm = true;
                             cx.notify();
                         })),
@@ -490,6 +492,64 @@ impl SettingsPage {
 mod tests {
     use super::*;
 
+    #[gpui_kit::test]
+    fn install_confirmation_is_reversible_and_never_survives_navigation(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{size, AppContext, VisualTestContext};
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let services = crate::app::pages::isolated_services(dir.path());
+        let page = cx.new(|cx| SettingsPage::new(cx, services));
+        page.update(cx, |page, cx| {
+            page.updates.view = View {
+                packaged: true,
+                prefs: Some(UpdatePreferences::initial_for_version("1.0.0")),
+                offer: Some(Offer {
+                    version: "1.0.1".into(),
+                    notes: "更新说明".into(),
+                    kind: AttachmentKind::Portable,
+                    bytes: 1_048_576,
+                    ready: true,
+                }),
+                ..View::default()
+            };
+            page.show_updates(cx);
+        });
+        let handle = cx.open_window(size(px(1060.), px(720.)), |w, cx| {
+            Root::new(page.clone(), w, cx)
+        });
+        let mut win = VisualTestContext::from_window(handle.into(), cx);
+        for action in ["updates-back", "escape", "settings-nav-general"] {
+            win.update(|w, cx| {
+                w.render_frame(cx);
+                assert!(w.find("updates-install").visible());
+                w.click("updates-install", cx);
+                w.render_frame(cx);
+                assert!(w.find("updates-confirmation").visible());
+                assert!(
+                    w.find("updates-back").bounds().right()
+                        <= w.find("updates-confirm").bounds().left()
+                );
+                if action == "escape" {
+                    w.press("escape", cx);
+                } else {
+                    w.click(action, cx);
+                }
+                w.render_frame(cx);
+                if action == "settings-nav-general" {
+                    w.click("settings-nav-about", cx);
+                    w.render_frame(cx);
+                }
+                assert!(w.try_find("updates-confirmation").is_none(), "{action}");
+                assert!(w.find("updates-install").visible());
+                assert!(page.read(cx).updates.busy.is_none());
+            });
+        }
+    }
+
     #[test]
     fn manual_result_survives_a_preferences_error() {
         let mut panel = Panel::default();
@@ -516,6 +576,8 @@ mod tests {
 
     #[test]
     fn download_bytes_alone_never_mean_verified() {
+        let (progress, _) = download_progress(1536, 2 * 1024 * 1024);
+        assert!(progress.contains("1.5 KiB / 2.0 MiB"));
         let (label, ratio) = download_progress(100, 100);
         assert_eq!(ratio, 1.);
         assert!(label.contains("正在校验"));

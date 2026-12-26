@@ -175,7 +175,7 @@ impl TableDelegate for RequestsTableDelegate {
         });
     }
 
-    fn column(&self, col_ix: usize, _: &App) -> Column {
+    fn column(&self, col_ix: usize, cx: &App) -> Column {
         if let Some(width) = self.summary_width {
             return Column::new("summary", "排序")
                 .width(width)
@@ -191,7 +191,7 @@ impl TableDelegate for RequestsTableDelegate {
                 .text_right(),
             4 => Column::new("duration", "耗时").width(px(100.)).text_right(),
             5 => Column::new("rate", "输出速度（整次平均）")
-                .width(px(148.))
+                .width(theme::metric(cx, 166., 166.))
                 .text_right(),
             6 => Column::new("tokens", "Token").width(px(106.)).text_right(),
             _ => Column::new("request_id", "请求 ID").width(px(300.)),
@@ -213,14 +213,14 @@ impl TableDelegate for RequestsTableDelegate {
                 "结果",
                 "首字耗时",
                 "耗时",
-                "输出速度",
+                "整次平均 · tokens/s",
                 "Tokens",
                 "请求 ID",
             ];
             let picker = crate::app::components::picker::picker(
                 "requests-sort",
                 "排序",
-                self.order.map(|p| p.0),
+                Some(key),
                 choices
                     .iter()
                     .enumerate()
@@ -277,6 +277,12 @@ impl TableDelegate for RequestsTableDelegate {
             .test_support()
             .role(gpui_kit::Role::Button)
             .aria_label(column.name.clone())
+            .when(col_ix == 5, |header| {
+                header.aria_description("单位 tokens/s").tooltip(|w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("输出速度（整次平均） · tokens/s")
+                        .build(w, cx)
+                })
+            })
             .track_focus(&focus.tab_index(0).tab_stop(true))
             .when(keyboard_focused, |d| d.bg(cx.theme().secondary_hover))
             .cursor_pointer()
@@ -304,7 +310,22 @@ impl TableDelegate for RequestsTableDelegate {
                     .items_center()
                     .when(right, |d| d.justify_end())
                     .gap_1()
-                    .child(column.name)
+                    .child(if col_ix == 5 {
+                        "整次平均".into()
+                    } else {
+                        column.name
+                    })
+                    .when(col_ix == 5, |row| {
+                        row.child(
+                            div()
+                                .id("requests-rate-unit")
+                                .test_support()
+                                .aria_label("tokens/s")
+                                .whitespace_nowrap()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child("tokens/s"),
+                        )
+                    })
                     .when_some(
                         self.order.filter(|(i, _)| *i == col_ix),
                         |row, (_, desc)| {
@@ -499,7 +520,11 @@ impl TableDelegate for RequestsTableDelegate {
             2 => row.result.clone().into(),
             3 => row.first_token.clone().into(),
             4 => row.duration.clone().into(),
-            5 => format!("{} tokens/s", row.measure(5)).into(),
+            5 => row
+                .speed_raw
+                .map(|_| format!("{} tokens/s", row.measure(5)))
+                .unwrap_or_else(|| "—".into())
+                .into(),
             6 => row
                 .tokens_raw
                 .map(|v| v.to_string())

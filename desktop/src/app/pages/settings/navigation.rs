@@ -146,7 +146,7 @@ impl SettingsPage {
                         this.navigation.scroll.set_offset(Default::default());
                         this.clear_preference_status(cx);
                     }
-                    this.port_check = None;
+                    this.dismiss_transient_controls();
                     this.navigation.active = Some(category);
                     if category == About {
                         this.updates.dismiss_banner();
@@ -288,8 +288,13 @@ impl SettingsPage {
         self.settings_scroll(content)
     }
 
-    fn back_to_categories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn dismiss_transient_controls(&mut self) {
         self.port_check = None;
+        self.updates.dismiss_confirmation();
+    }
+
+    fn back_to_categories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss_transient_controls();
         self.cancel_purge();
         self.clear_preference_status(cx);
         self.navigation.scroll.set_offset(Default::default());

@@ -1206,7 +1206,7 @@ fn a_health_timeout_keeps_the_child_and_reports_the_log() {
     let status = supervisor.start_or_attach();
     match status.state {
         GatewayState::HealthTimeout { reason } => {
-            assert!(reason.contains("20 秒"), "{reason}");
+            assert!(reason.contains("20 s"), "{reason}");
             assert!(reason.contains("127.0.0.1:7997"), "{reason}");
         }
         other => panic!("a health timeout must be distinct, got {other:?}"),
@@ -1451,7 +1451,7 @@ fn stop_keeps_an_attached_instance_that_does_not_stop() {
     let status = supervisor.stop(StopReason::UserRequested);
     match status.state {
         GatewayState::StopFailed { reason } => {
-            assert!(reason.contains("10 秒"), "{reason}");
+            assert!(reason.contains("10 s"), "{reason}");
         }
         other => panic!("an attached instance that does not stop must fail, got {other:?}"),
     }
@@ -1769,7 +1769,7 @@ fn drain_lease_owner_retry_stops_at_the_eight_second_ttl() {
     match outcome {
         PortSwitch::Unconfirmed { reason, .. } => {
             assert!(reason.contains("排空状态未确认"), "{reason}");
-            assert!(reason.contains("8 秒"), "{reason}");
+            assert!(reason.contains("8 s"), "{reason}");
         }
         other => panic!("an unconfirmed drain lease must be reported, got {other:?}"),
     }

@@ -2806,7 +2806,7 @@ fn gateway_restart_needs_a_second_click_and_cancels_after_three_seconds(cx: &mut
     assert!(visible(&mut window, "overview-restart-cancel-button"));
     assert_eq!(
         label(&mut window, "overview-restart-countdown").as_deref(),
-        Some("3 秒内再次点击确认")
+        Some("3 s 内再次点击确认")
     );
 
     window.cx.executor().advance_clock(Duration::from_secs(1));
@@ -2814,7 +2814,7 @@ fn gateway_restart_needs_a_second_click_and_cancels_after_three_seconds(cx: &mut
     render(&mut window);
     assert_eq!(
         label(&mut window, "overview-restart-countdown").as_deref(),
-        Some("2 秒内再次点击确认")
+        Some("2 s 内再次点击确认")
     );
 
     window.cx.executor().advance_clock(Duration::from_secs(2));

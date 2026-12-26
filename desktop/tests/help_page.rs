@@ -315,3 +315,71 @@ fn typing_in_the_search_box_filters_sections_and_browsing_stays_available(cx: &m
         );
     }
 }
+
+#[gpui_kit::test]
+fn narrow_help_collapses_without_losing_the_active_search(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let (mut window, page) = open_page(cx);
+    let handle = window.update(|w, _| w.window_handle());
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(540.), px(420.)));
+    render(&mut window);
+    let click = |window: &mut VisualTestContext, id: &'static str| {
+        window.update(|w, cx| w.click(id, cx));
+        window.cx.run_until_parked();
+        render(window);
+    };
+    click(&mut window, "help-search-toggle");
+    assert_eq!(
+        label(&mut window, "help-search-toggle").as_deref(),
+        Some("收起搜索")
+    );
+    window.update(|w, cx| w.input("端口", cx));
+    render(&mut window);
+    click(&mut window, "help-search-toggle");
+    assert!(window.update(|w, _| w.try_find("help-search").is_none()));
+    assert_eq!(
+        label(&mut window, "help-search-condition").as_deref(),
+        Some("搜索条件：端口")
+    );
+    assert_eq!(
+        window.cx.update(|cx| page.read(cx).query().to_owned()),
+        "端口"
+    );
+    click(&mut window, "help-search-toggle");
+    assert!(visible(&mut window, "help-search-clear"));
+    window.update(|w, cx| w.press("escape", cx));
+    render(&mut window);
+    assert!(visible(&mut window, "help-search-condition"));
+    click(&mut window, "help-clear-condition");
+    assert!(window.cx.update(|cx| page.read(cx).query().is_empty()));
+    assert!(window.update(|w, _| w.try_find("help-search-condition").is_none()));
+    assert!(visible(&mut window, "help-search"));
+    let query = "本机网关的端口被其他程序占用时怎么推荐可用端口";
+    window.update(|w, cx| w.input(query, cx));
+    render(&mut window);
+    assert_eq!(
+        window.cx.update(|cx| page.read(cx).query().to_owned()),
+        query
+    );
+    window.update(|w, cx| w.press("escape", cx));
+    render(&mut window);
+    assert_eq!(
+        label(&mut window, "help-search-condition"),
+        Some(format!("搜索条件：{query}"))
+    );
+    window.update(|w, _| {
+        assert!(
+            w.find("help-search-condition").bounds().right()
+                <= w.find("help-clear-condition").bounds().left()
+        );
+        assert!(w.find("help-search-toggle").bounds().right() <= px(540.));
+    });
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(1060.), px(720.)));
+    render(&mut window);
+    assert!(visible(&mut window, "help-search"));
+    assert!(window.update(|w, _| w.try_find("help-search-toggle").is_none()));
+}

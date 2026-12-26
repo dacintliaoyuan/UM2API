@@ -12,12 +12,8 @@ impl SettingsPage {
     pub(crate) fn open_gateway_settings(&mut self, cx: &mut Context<Self>) {
         self.navigation.active = Some(navigation::Category::Gateway);
         self.navigation.reset_content_scroll();
-        self.port_check = None;
+        self.dismiss_transient_controls();
         cx.notify();
-    }
-
-    pub(crate) fn leave_port_check(&mut self) {
-        self.port_check = None;
     }
 
     pub(super) fn port_waiting(&self) -> bool {

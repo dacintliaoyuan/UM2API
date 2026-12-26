@@ -93,6 +93,10 @@ pub(super) struct Panel {
 }
 
 impl Panel {
+    pub(super) fn dismiss_confirmation(&mut self) {
+        self.confirm = false;
+    }
+
     pub(super) fn dismiss_banner(&mut self) {
         self.banner = false;
     }
@@ -203,9 +207,9 @@ impl Backend {
                 let downloaded = self.download.is_some();
                 self.clear_download()?;
                 good(if downloaded {
-                    "已移除下载包，24 小时内不再提醒此版本"
+                    "已移除下载包，24 h 内不再提醒此版本"
                 } else {
-                    "24 小时内不再自动提醒此版本，仍可手动检查"
+                    "24 h 内不再自动提醒此版本，仍可手动检查"
                 })
             }
             Action::Discard => {

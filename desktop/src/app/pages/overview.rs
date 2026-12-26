@@ -1908,10 +1908,10 @@ fn restart_controls(state: &RestartState, cx: &mut Context<OverviewPage>) -> Any
                 div()
                     .id("overview-restart-countdown")
                     .test_support()
-                    .aria_label(format!("{remaining} 秒内再次点击确认"))
+                    .aria_label(format!("{remaining} s 内再次点击确认"))
                     .text_xs()
                     .text_color(cx.theme().warning)
-                    .child(format!("{remaining} 秒内再次点击确认")),
+                    .child(format!("{remaining} s 内再次点击确认")),
             )
             .child(
                 h_flex()

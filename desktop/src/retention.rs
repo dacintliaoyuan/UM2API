@@ -118,11 +118,11 @@ impl RetentionConfig {
             ("login_round_days", self.login_round_days),
         ] {
             if value.is_some_and(|value| !Self::is_valid_days(value)) {
-                return Err(format!("保留期限 {field} 必须在 1-3650 天或为长期"));
+                return Err(format!("保留期限 {field} 必须在 1-3650 d 或为长期"));
             }
         }
         if !Self::is_valid_capture_hours(self.content_capture_hours) {
-            return Err("临时正文保留期限必须在 1-720 小时".to_string());
+            return Err("临时正文保留期限必须在 1-720 h".to_string());
         }
         Ok(())
     }

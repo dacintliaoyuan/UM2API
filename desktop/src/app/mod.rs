@@ -472,7 +472,8 @@ impl ConsoleApp {
 
     fn set_page_inner(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
-            self.settings.update(cx, |s, _| s.leave_port_check());
+            self.settings
+                .update(cx, |s, _| s.dismiss_transient_controls());
             if self.page == Page::Settings {
                 self.settings
                     .update(cx, |settings, cx| settings.clear_preference_status(cx));

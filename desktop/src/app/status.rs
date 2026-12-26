@@ -137,6 +137,7 @@ impl ConsoleApp {
             .border_t_1()
             .border_color(bar_border)
             .text_xs()
+            .line_height(theme::metric(cx, 16., 16.))
             .text_color(bar_muted)
             .child(
                 h_flex()
@@ -151,6 +152,7 @@ impl ConsoleApp {
                             super::components::is_keyboard_focused(&gateway_focus, window);
                         h_flex()
                             .id("status-gateway")
+                            .h(px(26.))
                             .test_support()
                             .role(gpui_kit::Role::Button)
                             .aria_label(format!("{state}，查看详情"))
@@ -202,6 +204,7 @@ impl ConsoleApp {
                             super::components::is_keyboard_focused(&refresh_focus, window);
                         let item = h_flex()
                             .id("status-bar-refresh-toggle")
+                            .h(px(26.))
                             .test_support()
                             .role(gpui_kit::Role::Button)
                             .aria_label(label.clone())

@@ -333,6 +333,7 @@ pub struct SettingsPage {
     migration: migration::Panel,
     capture: capture::Panel,
     updates: updates::Panel,
+    install_or_back: gpui_kit::FocusHandle,
     started: bool,
     saved: LoadOutcome,
     auth: Option<AuthRead>,
@@ -394,6 +395,7 @@ impl SettingsPage {
             migration: Default::default(),
             capture: Default::default(),
             updates: Default::default(),
+            install_or_back: cx.focus_handle(),
             started: false,
             saved,
             auth: None,
@@ -1344,7 +1346,7 @@ impl SettingsPage {
         let label = if mode == AutoRefresh::Off {
             "自动刷新已关闭".to_string()
         } else {
-            format!("自动刷新已设为 {} 秒", mode.seconds())
+            format!("自动刷新已设为 {} s", mode.seconds())
         };
         self.set_preference_status(&label, result, cx);
         self.services.bump_refresh();

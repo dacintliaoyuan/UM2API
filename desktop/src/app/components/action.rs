@@ -456,3 +456,92 @@ mod tests {
         });
     }
 }
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        base::Root, component::h_flex, point, size, Context, Render, TestAppContext,
+        VisualTestContext,
+    };
+    use std::time::Duration;
+
+    struct Actions;
+    impl Render for Actions {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            h_flex()
+                .gap_1()
+                .child(icon_button("search", IconName::Search, "搜索"))
+                .child(icon_button("refresh", IconName::RefreshCw, "刷新列表"))
+        }
+    }
+
+    fn tooltip_width(win: &mut VisualTestContext) -> Option<gpui_kit::ScaledPixels> {
+        win.update(|w, cx| {
+            w.render_frame(cx);
+            let color: gpui_kit::Background = cx.theme().tokens.popover.into();
+            w.painted_quads()
+                .iter()
+                .find(|q| {
+                    q.background == color
+                        && q.bounds.size.width > px(32.).scale(w.scale_factor())
+                        && q.bounds.size.height < px(80.).scale(w.scale_factor())
+                })
+                .map(|q| q.bounds.size.width)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn hover_delay_grace_period_and_exit_are_visible_in_the_scene(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let handle = cx.open_window(size(px(540.), px(420.)), |w, cx| {
+            crate::app::theme::apply_metrics(&crate::config::DesktopConfig::default(), w, cx);
+            Root::new(cx.new(|_| Actions), w, cx)
+        });
+        let mut win = VisualTestContext::from_window(handle.into(), cx);
+        let (first, second) = win.update(|w, cx| {
+            w.render_frame(cx);
+            (
+                w.find("search").bounds().center(),
+                w.find("refresh").bounds().center(),
+            )
+        });
+        let outside = point(px(400.), px(300.));
+        let hover = |w: &mut VisualTestContext, at| {
+            w.simulate_mouse_move(at, None, Default::default());
+            w.cx.run_until_parked();
+        };
+        let advance = |w: &mut VisualTestContext, ms| {
+            w.cx.executor().advance_clock(Duration::from_millis(ms));
+            w.cx.run_until_parked();
+        };
+        hover(&mut win, outside);
+        assert!(tooltip_width(&mut win).is_none());
+        hover(&mut win, first);
+        advance(&mut win, 499);
+        assert!(tooltip_width(&mut win).is_none(), "首个气泡提前出现");
+        advance(&mut win, 1);
+        let width = tooltip_width(&mut win).expect("首个提示在 500 ms 后应可见");
+        hover(&mut win, outside);
+        advance(&mut win, 50);
+        hover(&mut win, second);
+        let new_width = tooltip_width(&mut win).expect("相邻按钮应直接显示提示");
+        assert!(new_width > width, "应显示新按钮的完整名称");
+        hover(&mut win, outside);
+        advance(&mut win, 100);
+        assert!(tooltip_width(&mut win).is_none(), "离开按钮后提示应消失");
+        hover(&mut win, first);
+        assert!(
+            tooltip_width(&mut win).is_none(),
+            "离开工具栏后恢复首次停留时间"
+        );
+        hover(&mut win, outside);
+        advance(&mut win, 500);
+        assert!(
+            tooltip_width(&mut win).is_none(),
+            "快速划过的提示不得延后出现"
+        );
+    }
+}

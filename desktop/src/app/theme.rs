@@ -479,6 +479,12 @@ pub fn apply_metrics(cfg: &DesktopConfig, window: &mut Window, cx: &mut App) {
         scale,
         motion: cfg.settings.reduced_motion,
     });
+    // 允许横跨相邻按钮的短距离移动，离开工具栏后尽快收起。
+    gpui_kit::base::TooltipDefaults::new()
+        .with_show_delay(std::time::Duration::from_millis(500))
+        .with_grace_period(std::time::Duration::from_millis(100))
+        .with_move_transition(motion_enabled(cx))
+        .install(cx);
     Theme::update(cx, |theme| theme.font_size = base * scale);
     window.set_rem_size(base * scale);
     window.refresh();

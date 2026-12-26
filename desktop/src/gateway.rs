@@ -1044,7 +1044,7 @@ enum DrainOwner {
 
 fn unconfirmed_drain_reason(detail: &str, error: &str) -> String {
     format!(
-        "排空状态未确认：{detail}；租约最长约 {} 秒，期间新请求可能被拒绝（{error}）",
+        "排空状态未确认：{detail}；租约最长约 {} s，期间新请求可能被拒绝（{error}）",
         DRAIN_LEASE_TTL.as_secs()
     )
 }
@@ -1417,7 +1417,7 @@ impl GatewaySupervisor {
                 );
             }
             HealthWait::Timeout => {
-                let reason = format!("20 秒内 127.0.0.1:{}  未通过健康与实例归属校验", self.port);
+                let reason = format!("20 s 内 127.0.0.1:{} 未通过健康与实例归属校验", self.port);
                 self.state = GatewayState::HealthTimeout {
                     reason: reason.clone(),
                 };
@@ -1570,7 +1570,7 @@ impl GatewaySupervisor {
                 let shutdown = shutdown_error
                     .map(|error| format!("；shutdown 请求失败：{error}"))
                     .unwrap_or_default();
-                let reason = format!("10 秒内未停止 127.0.0.1:{}{shutdown}", self.port);
+                let reason = format!("10 s 内未停止 127.0.0.1:{}{shutdown}", self.port);
                 self.state = GatewayState::StopFailed {
                     reason: reason.clone(),
                 };

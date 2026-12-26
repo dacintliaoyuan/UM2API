@@ -178,7 +178,7 @@ impl CaptureClient {
 
     pub fn start(&self, minutes: u64) -> Result<CaptureStatus, String> {
         if !CAPTURE_DURATIONS_MINUTES.contains(&minutes) {
-            return Err("采集时长必须是 5、15、30 或 60 分钟".to_string());
+            return Err("采集时长必须是 5、15、30 或 60 min".to_string());
         }
         let started: CaptureStatus = self.send_json(
             "POST",
@@ -208,7 +208,7 @@ impl CaptureClient {
 
     pub fn set_retention(&self, hours: u32) -> Result<CaptureStatus, String> {
         if !(1..=720).contains(&hours) {
-            return Err("临时正文保留时长必须在 1–720 小时".to_string());
+            return Err("临时正文保留时长必须在 1–720 h".to_string());
         }
         self.send_json(
             "POST",

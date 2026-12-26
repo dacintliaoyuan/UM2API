@@ -224,7 +224,7 @@ fn closed_set_preview_values_are_visible_in_chinese() {
     assert_eq!(imported("侧栏默认"), "仅图标");
     assert_eq!(imported("减少动画"), "减少动画");
     assert_eq!(imported("强调色"), "跟随 Windows");
-    assert_eq!(imported("自动刷新"), "30 秒");
+    assert_eq!(imported("自动刷新"), "30 s");
     assert_eq!(imported("用量范围"), "7 天");
     assert_eq!(imported("请求范围"), "30 天");
     assert_eq!(imported("请求结果"), "失败");
@@ -390,7 +390,11 @@ fn all_retention_fields_round_trip_and_a_partial_update_keeps_other_choices() {
     assert!(preview
         .changes
         .iter()
-        .any(|c| c.field.contains("临时正文") && c.imported == "720 小时"));
+        .any(|c| c.field.contains("临时正文") && c.imported == "720 h"));
+    assert!(preview
+        .changes
+        .iter()
+        .any(|c| c.field == "用量账本保留期限" && c.imported == "3650 d"));
     assert!(preview
         .changes
         .iter()

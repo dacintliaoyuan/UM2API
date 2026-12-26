@@ -103,7 +103,7 @@ fn a_source_with_records_lists_each_row_with_state_and_elapsed() {
     assert_eq!(first.state, "成功");
     assert_eq!(first.state_tone, Tone::Good);
     assert_eq!(first.result, "已确认当前登录有效");
-    assert_eq!(first.took, "2.5 秒");
+    assert_eq!(first.took, "2.5 s");
     assert_eq!(first.steps.len(), 2);
 
     let second = &view.rows[1];
@@ -187,4 +187,23 @@ fn a_gateway_without_a_record_source_says_not_applicable_and_draws_no_table() {
         "the gateway's concrete reason stays visible: {}",
         view.detail
     );
+}
+
+#[test]
+fn maintenance_times_share_the_dashboard_units_and_carry_boundaries() {
+    let mut value = source_payload();
+    let started = value["rows"][0]["at"].as_i64().unwrap();
+    for (ms, label) in [
+        (0, "0 ms"),
+        (999, "999 ms"),
+        (1_000, "1 s"),
+        (2_536, "2.54 s"),
+        (59_999, "1 min"),
+        (120_639, "2 min 1 s"),
+        (3_720_000, "1 h 2 min"),
+    ] {
+        value["rows"][0]["finishedAt"] = json!(started + ms);
+        let view = maintenance::records_from(&value);
+        assert_eq!(view.rows[0].took, label);
+    }
 }

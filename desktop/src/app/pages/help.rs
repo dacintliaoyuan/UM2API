@@ -12,7 +12,7 @@ use gpui_kit::component::input::{InputEvent, InputState};
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
-    v_flex, IconName,
+    h_flex, v_flex, IconName,
 };
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
@@ -293,6 +293,100 @@ impl HelpPage {
         }
         cx.notify();
     }
+
+    fn collapse_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn search_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::app::components::{icon_button, search_input};
+        let container = div()
+            .px(crate::app::theme::page_margin(cx))
+            .pt_4()
+            .pb_2()
+            .border_b_1()
+            .border_color(cx.theme().border.opacity(0.6));
+        let header = PageHeader::new("page-help-header", "帮助");
+        let Some(input) = self.search_input.clone() else {
+            return container.child(header);
+        };
+        let search = search_input("help-search", "搜索帮助", &input, cx);
+        if window.viewport_size().width >= crate::app::theme::metric(cx, 720., 720.) {
+            return container.child(
+                header.actions(
+                    div()
+                        .w(crate::app::theme::metric(cx, 280., 244.))
+                        .max_w_full()
+                        .child(search),
+                ),
+            );
+        }
+
+        let mut actions = h_flex().gap_1().min_w_0();
+        if !self.search_open && !self.query.is_empty() {
+            let clear = input.clone();
+            let query = self.query.clone();
+            actions = actions
+                .child(
+                    div()
+                        .id("help-search-condition")
+                        .test_support()
+                        .aria_label(format!("搜索条件：{query}"))
+                        .max_w(px(152.))
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(query.clone())
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(query.clone()).build(w, cx)
+                        }),
+                )
+                .child(
+                    icon_button("help-clear-condition", IconName::Close, "清空搜索").on_click(
+                        cx.listener(move |page, _, window, cx| {
+                            clear.update(cx, |field, cx| field.clean(window, cx));
+                            page.focus_search(window, cx);
+                        }),
+                    ),
+                );
+        }
+        let title = if self.search_open {
+            "收起搜索"
+        } else {
+            "搜索帮助"
+        };
+        let toggle = icon_button("help-search-toggle", IconName::Search, title).on_click(
+            cx.listener(|page, _, window, cx| {
+                if page.search_open {
+                    page.collapse_search(window, cx);
+                } else {
+                    page.focus_search(window, cx);
+                }
+            }),
+        );
+        container
+            .child(header.actions(actions.child(toggle)))
+            .when(self.search_open, |container| {
+                container.child(
+                    div()
+                        .w_full()
+                        .pt_2()
+                        .capture_key_down(cx.listener(
+                            move |page, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "escape" && !input.read(cx).is_composing()
+                                {
+                                    cx.stop_propagation();
+                                    page.collapse_search(window, cx);
+                                }
+                            },
+                        ))
+                        .child(search),
+                )
+            })
+    }
+
     fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_input.is_some() {
             return;
@@ -313,7 +407,6 @@ impl HelpPage {
 impl Render for HelpPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_search_input(window, cx);
-        let input = self.search_input.clone();
         let query = self.query.clone();
         let muted = cx.theme().muted_foreground;
 
@@ -464,34 +557,6 @@ impl Render for HelpPage {
         }
         let empty = categories.is_empty();
 
-        let actions = input.map(|input| {
-            div()
-                .w(px(280.))
-                .max_w_full()
-                .child(crate::app::components::search_input(
-                    "help-search",
-                    "搜索帮助",
-                    &input,
-                    cx,
-                ))
-        });
-        let header = PageHeader::new("page-help-header", "帮助");
-        let narrow = window.viewport_size().width < crate::app::theme::metric(cx, 720., 720.);
-        let header = if narrow && !self.search_open && query.is_empty() {
-            header.actions(
-                crate::app::components::icon_button(
-                    "help-search-toggle",
-                    gpui_kit::component::IconName::Search,
-                    "搜索帮助",
-                )
-                .on_click(cx.listener(|p, _, w, cx| p.focus_search(w, cx))),
-            )
-        } else if let Some(actions) = actions {
-            header.actions(actions)
-        } else {
-            header
-        };
-
         v_flex()
             .id("page-help")
             .test_support()
@@ -499,15 +564,7 @@ impl Render for HelpPage {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .child(
-                div()
-                    .px(crate::app::theme::page_margin(cx))
-                    .pt_4()
-                    .pb_2()
-                    .border_b_1()
-                    .border_color(cx.theme().border.opacity(0.6))
-                    .child(header),
-            )
+            .child(self.search_header(window, cx))
             .child(
                 gpui_kit::component::v_flex()
                     .relative()
@@ -548,5 +605,53 @@ impl Render for HelpPage {
                         &self.page_scroll,
                     )),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{base::Root, size, EntityInputHandler as _, TestAppContext, VisualTestContext};
+
+    #[gpui_kit::test]
+    fn marked_text_does_not_filter_until_the_ime_commits(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let svc = crate::app::pages::isolated_services(dir.path());
+        let page = cx.new(|cx| HelpPage::new(cx, svc));
+        let handle = cx.open_window(size(px(540.), px(420.)), |w, cx| {
+            Root::new(page.clone(), w, cx)
+        });
+        let mut win = VisualTestContext::from_window(handle.into(), cx);
+        let input = win.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("help-search-toggle", cx);
+            w.render_frame(cx);
+            page.read(cx).search_input.clone().unwrap()
+        });
+        for mark in ["duan", "duankou"] {
+            win.update(|w, cx| {
+                input.update(cx, |field, cx| {
+                    field.replace_and_mark_text_in_range(None, mark, None, w, cx);
+                    assert!(field.is_composing());
+                })
+            });
+            win.update(|w, cx| {
+                w.render_frame(cx);
+                assert_eq!(page.read(cx).query(), "");
+                assert!(w.try_find("help-empty").is_none());
+            });
+        }
+        win.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "端口", w, cx)
+            })
+        });
+        win.update(|w, cx| {
+            w.render_frame(cx);
+            assert_eq!(page.read(cx).query(), "端口");
+            assert!(w.try_find("help-answer-端口占用与自动刷新").is_some());
+        });
     }
 }

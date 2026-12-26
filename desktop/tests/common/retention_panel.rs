@@ -43,7 +43,7 @@ fn duration_changes_are_checked_and_clear_requires_consent(cx: &mut TestAppConte
     assert!(!path.exists());
     assert!(label(&mut w, "retention-feedback")
         .unwrap()
-        .contains("小时"));
+        .contains("1–720 h"));
     edit(&mut w, "12");
     assert!(label(&mut w, "keep-bodies").unwrap().contains("12 h"));
     assert_eq!(svc.config_snapshot().retention.content_capture_hours, 12);

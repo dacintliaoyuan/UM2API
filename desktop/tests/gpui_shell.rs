@@ -2776,3 +2776,119 @@ fn shell_interactive_controls_expose_roles_and_keyboard_activation(cx: &mut Test
         );
     });
 }
+
+#[gpui_kit::test]
+fn keyboard_search_preserves_context_through_fast_navigation_and_resizing(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("rapid-keyboard-search");
+    let (mut window, _, handle) = open_window(
+        cx,
+        services(&dir, LoadOutcome::Missing),
+        size(px(1060.), px(735.)),
+    );
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        w.click("nav-help", cx);
+        w.render_frame(cx);
+        w.press("ctrl-f", cx);
+        w.render_frame(cx);
+    });
+    window.update(|w, cx| w.input("端口", cx));
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.find("help-answer-端口占用与自动刷新").visible());
+        w.press("escape", cx);
+        for id in ["nav-requests", "nav-models", "nav-logs", "nav-help"] {
+            w.click(id, cx);
+            w.render_frame(cx);
+        }
+        assert!(w.try_find("page-help").is_some());
+        assert!(w.try_find("page-models").is_none());
+        assert!(w.try_find("help-answer-端口占用与自动刷新").is_some());
+    });
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(540.), px(420.)));
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        w.press("ctrl-f", cx);
+        w.render_frame(cx);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert_eq!(
+            w.find("help-search-condition").label(),
+            Some("搜索条件：端口")
+        );
+        w.press("ctrl-f", cx);
+        w.render_frame(cx);
+        w.click("help-search-clear", cx);
+        w.render_frame(cx);
+    });
+    window.update(|w, cx| w.input("Duo", cx));
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        assert!(w.try_find("help-answer-Duo 推送等待").is_some());
+        assert!(w.try_find("help-empty").is_none());
+    });
+}
+
+#[gpui_kit::test]
+fn search_and_navigation_stay_reachable_across_simulated_dpi_and_zoom(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let dir = TempDir::new("keyboard-dpi");
+    let svc = services(&dir, LoadOutcome::Missing);
+    let (mut window, _, handle) = open_window(cx, svc.clone(), size(px(1060.), px(720.)));
+    window.update(|w, cx| {
+        w.render_frame(cx);
+        w.click("nav-help", cx);
+    });
+    for factor in [1., 1.25, 1.5, 2.] {
+        window
+            .cx
+            .simulate_window_scale_factor_change(handle, factor);
+        for zoom in [90, 100, 110, 125, 150] {
+            let mut cfg = svc.config_snapshot();
+            cfg.settings.zoom = um_desktop::config::Zoom::new(zoom).unwrap();
+            window.update(|w, cx| theme::apply_metrics(&cfg, w, cx));
+            window
+                .cx
+                .simulate_window_resize(handle, size(px(540.), px(420.)));
+            window.update(|w, cx| {
+                w.render_frame(cx);
+                assert_eq!(w.scale_factor(), factor);
+                w.press("ctrl-f", cx);
+                w.render_frame(cx);
+                for id in [
+                    "nav-help",
+                    "help-search",
+                    "help-search-toggle",
+                    "status-gateway",
+                    "status-bar-refresh-toggle",
+                ] {
+                    let element = w.find(id);
+                    let bounds = element.bounds();
+                    assert!(
+                        element.visible()
+                            && bounds.left() >= px(0.)
+                            && bounds.right() <= px(540.)
+                            && bounds.bottom() <= px(420.),
+                        "{id} {bounds:?}, DPI {factor}, zoom {zoom}"
+                    );
+                }
+                w.press("escape", cx);
+                w.render_frame(cx);
+                assert!(w.try_find("help-search").is_none());
+            });
+            window
+                .cx
+                .simulate_window_resize(handle, size(px(1320.), px(865.)));
+            window.update(|w, cx| {
+                w.render_frame(cx);
+                assert!(w.find("help-search").visible());
+                assert!(w.try_find("help-search-toggle").is_none());
+                assert!(w.find("sidebar-toggle").visible());
+            });
+        }
+    }
+}

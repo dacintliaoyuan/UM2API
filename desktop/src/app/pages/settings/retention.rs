@@ -34,7 +34,7 @@ pub(super) struct Panel {
     automatic_error: Option<String>,
 }
 
-fn bytes(n: u64) -> String {
+pub(super) fn bytes(n: u64) -> String {
     if n < 1024 {
         format!("{n} B")
     } else if n < 1024 * 1024 {
@@ -210,19 +210,19 @@ impl SettingsPage {
         let updated = (|| {
             let value = value.map_err(|_| {
                 if hours {
-                    "请输入 1–720 小时"
+                    "请输入 1–720 h"
                 } else {
-                    "请输入 0–3650 天，0 表示长期保留"
+                    "请输入 0–3650 d，0 表示长期保留"
                 }
             })?;
             let mut cfg = self.services.config_snapshot();
             let days = (value > 0).then_some(value);
             match category {
                 ContentCapture if !RetentionConfig::is_valid_capture_hours(value) => {
-                    return Err("临时正文可保留 1–720 小时".to_owned())
+                    return Err("临时正文可保留 1–720 h".to_owned())
                 }
                 ContentCapture => cfg.retention.content_capture_hours = value,
-                _ if value > 3650 => return Err("请输入 0–3650 天，0 表示长期保留".to_owned()),
+                _ if value > 3650 => return Err("请输入 0–3650 d，0 表示长期保留".to_owned()),
                 UsageLedger => cfg.retention.usage_ledger_days = days,
                 RequestMetadata => cfg.retention.request_metadata_days = days,
                 ModelTestHistory => cfg.retention.model_test_history_days = days,

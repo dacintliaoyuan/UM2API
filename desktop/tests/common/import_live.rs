@@ -44,6 +44,22 @@ fn imported_preferences_reach_the_open_request_page_and_the_next_window(cx: &mut
     let (mut w, _, _) = open_window(cx, svc, bounds);
     act(&mut w, "nav-requests");
     w.update(|w, _| assert_eq!(w.find("requests-chart-state").label(), Some("已展开")));
+    // 保留展开侧栏时，默认窗口必须同时容纳速度读数和表头单位。
+    for sort in [false, true] {
+        if sort {
+            act(&mut w, "requests-sort-5");
+        }
+        w.update(|w, _| {
+            let unit = w.find("requests-rate-unit").bounds();
+            let table = w.find("requests-table").bounds();
+            let header = w.find("requests-sort-5").bounds();
+            assert!(
+                unit.left() >= header.left() && unit.right() <= table.right(),
+                "{unit:?} / {header:?} / {table:?}"
+            );
+            assert!(unit.top() >= header.top() && unit.bottom() <= header.bottom());
+        });
+    }
     for id in ["nav-settings", "settings-nav-advanced", "migration-file"] {
         act(&mut w, id);
     }
