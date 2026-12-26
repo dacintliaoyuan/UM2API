@@ -15,6 +15,10 @@
 
 升版同步清单（由 `scripts/check_docs_references.py` 校验）：升级 RC 版本前，先同步更新 `desktop/Cargo.toml`、`desktop/Cargo.lock`、`desktop/tests/update_release.rs`、`README.md`、`README_EN.md` 与 `desktop/README.md`，并在执行 `prepare` 前退出本机正在运行的 `UM2API` 实例。
 
+日常实例需要持续运行时，可从 GitHub Actions 手动触发 [prepare-rc](../../.github/workflows/prepare-rc.yml)，选择 main 并传入完整提交 SHA。独立 Windows 运行器执行同一套 `prepare` 隔离验收，另由 `check.yml` 验证原始注册安装器。工作流只有只读仓库权限，不签名、不发布。候选成品与两份验收摘要保留一天，不包含密钥、运行日志和用户数据。
+
+在本机核对工作流、main 提交、运行结果和附件摘要，解压到新的 `tmp/` 子目录。签名前复核 `build.json`、`acceptance.json` 与成品对应。后续签名、草稿、公开及复核仍使用下方入口，密钥仅在本机使用。
+
 从仓库根运行 [release_candidate.py](../../scripts/release_candidate.py)。它只处理形如 `1.0.0-rc.2` 的候选，不能公开正式版。Dev 需要相关测试通过。Preview 需要核心功能通过并列出已知缺陷。RC 需要完整验收、更新清单签名和对应提交的绿色 CI，任何例外都要重新确认。Stable 还需独立干净环境验证且无已知阻塞问题。
 
 打包需要 Windows x64、Rust MSVC 工具链、Python 3.14、`cryptography` 和包含中文语言文件的 Inno Setup 7。使用未修改的检出，准备独立的编译目录和未使用过的候选目录。先把上版两个原始附件放入 `tmp/previous`，脚本按 [固定摘要](../../scripts/check_windows_product.py) 核实。下次更换对照版本时要同时更新版本号、文件名与摘要。首次构建可传 `--fetch` 补齐锁定依赖。

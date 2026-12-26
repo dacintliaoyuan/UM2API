@@ -4,17 +4,17 @@
 
 UM2API 为 Windows x64 上的 UM 用户提供本机模型网关和原生桌面控制台。下载安装版或便携版后，登录 UM、复制模型 API 地址，即可在自己的客户端调用模型；普通使用不需要另跑部署脚本，也不需要安装 Python、Node.js 或 Rust 开发工具。
 
-> **[Windows x64 候选版 v1.0.0-rc.4](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4)**
+> **[Windows x64 候选版 v1.0.0-rc.5](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.5)**
 >
 > 首次登录需要 Microsoft Edge 和可用的 UM 账号。
 
-[下载安装版](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/UM2API-Setup-x64.exe) · [下载便携版](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/UM2API-Windows-x64.zip) · [SHA-256 校验清单](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/SHA256SUMS.txt)
+[下载安装版](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.5/UM2API-Setup-x64.exe) · [下载便携版](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.5/UM2API-Windows-x64.zip) · [SHA-256 校验清单](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.5/SHA256SUMS.txt)
 
 [快速开始](#快速开始) · [软件截图](#软件截图) · [首次使用](#首次使用) · [客户端接入](#客户端接入) · [UM 登录与 Duo](#um-登录与-duo) · [退出托盘](#退出托盘) · [限制与隐私](#限制与隐私) · [排查](#排查) · [开发者入口](#开发者入口) · [致谢与许可](#致谢与许可)
 
 ## 快速开始
 
-1. 在[发行页](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4)选择一个安装包，下载后核对文件摘要。
+1. 在[发行页](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.5)选择一个安装包，下载后核对文件摘要。
 2. 安装版按向导安装；便携版把整个压缩包解压到可写目录，保留 `portable.flag` 与 `data/`，再运行 `UM2API.exe`。
 3. 首次启动可「暂时跳过」登录；需要调用模型时，从侧栏底部「UM 账号」登录 UM。
 4. 在总览点「复制模型 API 地址」，把以 `/v1` 结尾的地址填入客户端 Base URL，按「接入配置」复制片段并做本地连通自测。
@@ -147,7 +147,7 @@ Invoke-RestMethod -Uri "$baseUrl/chat/completions" `
 
 | 现象 | 先检查 | 处理 |
 | --- | --- | --- |
-| 找不到安装包或校验文件 | 是否打开了 `v1.0.0-rc.4` 的发行页 | 展开 **Assets**，找到安装程序或便携 ZIP 和 `SHA256SUMS.txt`。若只看到 Source code，请勿用源码压缩包代替安装包。 |
+| 找不到安装包或校验文件 | 是否打开了 `v1.0.0-rc.5` 的发行页 | 展开 **Assets**，找到安装程序或便携 ZIP 和 `SHA256SUMS.txt`。若只看到 Source code，请勿用源码压缩包代替安装包。 |
 | 客户端连接被拒绝 | 总览的网关状态、模型 API 地址和端口 | 确认网关正在运行，重新从总览复制地址；改端口后同步更新客户端。 |
 | 返回 `401` 或 `403` | 总览的访问要求和 UM 登录状态 | 按要求配置调用密钥（如需要），再检查或恢复 UM 登录。 |
 | 模型不存在或参数错误 | 模型 ID 是否来自当前目录 | 重新读取 `/v1/models`，复制精确 ID；确认账号权限与上游状态。 |

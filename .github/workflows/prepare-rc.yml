@@ -1,0 +1,73 @@
+name: prepare-rc
+
+on:
+  workflow_dispatch:
+    inputs:
+      commit:
+        description: "待验收的 main 完整提交 SHA"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  prepare:
+    if: github.ref == 'refs/heads/main' && github.repository == 'dacintliaoyuan/UM2API'
+    runs-on: windows-latest
+    timeout-minutes: 75
+    env:
+      PYTHONUTF8: "1"
+      CARGO_BUILD_JOBS: "3"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
+      - uses: dtolnay/rust-toolchain@stable
+      - name: 核对提交、候选版本和上版成品
+        shell: pwsh
+        env:
+          EXPECTED_SHA: ${{ inputs.commit }}
+        run: |
+          if ($env:GITHUB_SHA -cne $env:EXPECTED_SHA) { throw 'main 提交已变化' }
+          python -m pip install cryptography
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          @'
+          import os
+          import re
+          from pathlib import Path
+          from scripts import build_windows_candidate, check_windows_product
+
+          version = build_windows_candidate.check_source(os.environ['GITHUB_SHA'])
+          if not re.fullmatch(r'\d+\.\d+\.\d+-rc\.[1-9]\d*', version):
+              raise SystemExit('只接受 RC 版本')
+          previous = Path('tmp/previous')
+          previous.parent.mkdir(exist_ok=True)
+          check_windows_product.download_previous(previous)
+          check_windows_product.verify_previous(previous)
+          '@ | python -B -
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./scripts/setup_inno.ps1 -Destination "$env:RUNNER_TEMP/um2api-inno"
+      - name: 构建并执行隔离安装、升级、回滚和托盘验收
+        shell: pwsh
+        env:
+          UM2API_ISCC: ${{ runner.temp }}/um2api-inno/compiler/ISCC.exe
+        run: |
+          python -B scripts/release_candidate.py prepare --commit "$env:GITHUB_SHA" --candidate "tmp/rc" --target-dir "$env:RUNNER_TEMP/um2api-target" --previous "tmp/previous" --fetch
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: 临时保留待本机验签的安装包、便携包和验收摘要
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: windows-rc-${{ github.sha }}
+          retention-days: 1
+          if-no-files-found: error
+          path: |
+            tmp/rc/build.json
+            tmp/rc/acceptance.json
+            tmp/rc/packages/UM2API-Setup-x64.exe
+            tmp/rc/packages/UM2API-Windows-x64.zip
+            tmp/rc/packages/SHA256SUMS.txt
