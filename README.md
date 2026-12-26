@@ -4,13 +4,13 @@
 
 UM2API 为 Windows x64 上的 UM 用户提供本机模型网关和原生桌面控制台。下载安装版或便携版后，登录 UM、复制模型 API 地址，即可在自己的客户端调用模型；普通使用不需要另跑部署脚本，也不需要安装 Python、Node.js 或 Rust 开发工具。
 
-> **[Windows x64 候选版 v1.0.0-rc.4](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4)** · [验收记录](docs/um2api-v1/rc2-validation.md)
+> **[Windows x64 候选版 v1.0.0-rc.4](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4)**
 >
 > 首次登录需要 Microsoft Edge 和可用的 UM 账号。
 
 [下载安装版](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/UM2API-Setup-x64.exe) · [下载便携版](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/UM2API-Windows-x64.zip) · [SHA-256 校验清单](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/SHA256SUMS.txt)
 
-[快速开始](#快速开始) · [软件截图](#软件截图) · [首次使用](#首次使用) · [客户端接入](#客户端接入) · [UM 登录与 Duo](#um-登录与-duo) · [退出托盘](#退出托盘) · [限制与隐私](#限制与隐私) · [排查](#排查) · [开发运维](#开发运维) · [致谢与许可](#致谢与许可)
+[快速开始](#快速开始) · [软件截图](#软件截图) · [首次使用](#首次使用) · [客户端接入](#客户端接入) · [UM 登录与 Duo](#um-登录与-duo) · [退出托盘](#退出托盘) · [限制与隐私](#限制与隐私) · [排查](#排查) · [开发者入口](#开发者入口) · [致谢与许可](#致谢与许可)
 
 ## 快速开始
 
@@ -61,7 +61,7 @@ UM2API 为 Windows x64 上的 UM 用户提供本机模型网关和原生桌面�
 
 ### 启动与界面
 
-1. 运行 `UM2API.exe`。桌面程序会启动并管理自己的本机回环网关，实际地址以总览显示为准；它不接管本机 `8000/8001` 或云端 `8002/8003`。
+1. 运行 `UM2API.exe`。桌面程序会启动并管理自己的本机回环网关，实际地址以总览显示为准。
 2. 首次可点「暂时跳过」，先查看总览、请求诊断、运行日志、模型目录、设置和帮助；调用模型前再完成 UM 登录。
 3. 总览显示网关状态、UM 登录状态、上游状态、用量分析和近期问题；模型 API 地址与访问要求也以总览为准。
 4. 网关使用真实转发，不含演示数据。模型调用会计入 UM 用量，并取决于账号权限和上游状态。
@@ -122,7 +122,7 @@ Invoke-RestMethod -Uri "$baseUrl/chat/completions" `
 
 ### 当前限制
 
-- 面向 Windows x64 本机使用；每个桌面实例只管理一个 UM 账号，不是多账号池，也不是对外分享网关。桌面实例只绑定本机回环地址，不接管本机 `8000/8001` 或云端 `8002/8003`。
+- 面向 Windows x64 本机使用；每个桌面实例只管理一个 UM 账号，不是多账号池，也不是对外分享网关。桌面实例只绑定本机回环地址。
 - 使用真实网关，不含演示数据；模型调用会消耗 UM 用量，并取决于账号权限和上游状态。
 - 此版本供试用。升级前请备份数据，反馈问题时请隐去账号、密钥和本机路径。
 - 旧 Chat2API 数据不会被扫描、迁移或删除；保留旧目录，避免混用两套安装。
@@ -159,37 +159,9 @@ Invoke-RestMethod -Uri "$baseUrl/chat/completions" `
 | 检查更新失败 | 「设置 → 关于」中的具体提示 | 检查能否连接 GitHub。遇到访问频率限制请稍后再试。签名或文件校验失败时停止安装，重新从发行页下载。 |
 | 安装版和便携版不能同时打开 | 单实例限制 | 先从托盘退出并等待网关停止，再切换版本。 |
 
-## 开发运维
+## 开发者入口
 
-普通用户无需本节。源码开发与验收不替代最终候选包的实机验收。
-
-> **2026-12-25 起云端功能已迁往私有仓库 `UM2API-Cloud`（#214）**：云端控制台 8002、分享网关 8003、broker、`um-cloud-deploy/`、`share/`、`web/` 与 `um-store`/`um-ops` crate 均不在本仓库。
-
-### 桌面开发
-
-- 构建、测试、隔离数据和原生窗口验收见 [desktop/README.md](desktop/README.md) 与[桌面构建、预览与安全重启](docs/agents/desktop-preview.md)。
-- 桌面 crate 为 `desktop/`，二进制为 `um-desktop`，不在 `rust/` workspace 内；Windows 发行包内程序名为 `UM2API.exe`，网关为 `um-gateway.exe`。桌面 crate 声明 Rust `1.95` 并需要 Windows 构建工具。
-- 从仓库根构建同版本的开发网关和桌面程序：
-
-```powershell
-cargo build --locked -j 2 --manifest-path rust/Cargo.toml -p um-gateway --bin um-gateway-candidate
-cargo build --locked -j 2 --manifest-path desktop/Cargo.toml --bin um-desktop
-$env:UM_DESKTOP_GATEWAY_BIN = (Resolve-Path 'rust/target/debug/um-gateway-candidate.exe').Path
-.\desktop\target\debug\um-desktop.exe
-```
-
-桌面程序管理自己的回环实例，不接管本机 `8000/8001`。开发构建会读取本机配置；隔离演练请使用 [desktop/README.md](desktop/README.md) 中的脚本。
-
-### 架构与规划
-
-- 架构、产品与设计边界：[GLOSSARY.md](GLOSSARY.md)、[PRODUCT.md](PRODUCT.md)、[DESIGN.md](DESIGN.md)、[ADR 0016](docs/adr/0016-retire-local-web-console.md)、[ADR 0018](docs/adr/0018-desktop-gpui-kit-and-six-page-architecture.md)、[ADR 0019](docs/adr/0019-desktop-um-account-change-and-sign-out.md)、[ADR 0020](docs/adr/0020-desktop-temporary-content-capture.md)、[ADR 0021](docs/adr/0021-desktop-gateway-maintenance.md)。
-- 规划、进度与发行说明：[UM2API v1.0.0 总体规划](docs/um2api-v1/README.md)、[决策记录](docs/um2api-v1/decisions.md)、[进度记录](docs/um2api-v1/progress.md)、[RC.4 发行说明](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4)。
-
-### 仓库与验证
-
-- `desktop/` 为独立桌面程序；`rust/` 为本机网关生产实现（`um-gateway` 内核保留 `Role::Cloud` 能力供 `UM2API-Cloud` 使用）；`scripts/` 为核验和检查脚本；`docs/`、`tests/`、`assets/` 分别为文档、回归测试和图标源文件。
-- 文档与行尾检查（仓库根）：`python scripts/check_line_endings.py`、`python scripts/check_docs_references.py`、`git -c core.whitespace=cr-at-eol diff --check`。
-- 完整门禁入口为 `scripts/check.sh`，首次使用可先运行 `bash scripts/install-hooks.sh`。桌面测试入口与 Python、Rust 单项检查见 [desktop/README.md](desktop/README.md) 与 [scripts/check.sh](scripts/check.sh)；真实 UM、干净机和正式发行仍需单独验收。
+构建、验证与架构见[开发者文档](docs/README.md)。Windows 发布见[打包步骤](packaging/windows/README.md)和[验收标准](docs/acceptance.md)。
 
 ## 致谢与许可
 

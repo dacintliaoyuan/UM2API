@@ -2,14 +2,6 @@
 
 本文件只写 review agent 需要执行的判断规则；能用 `scripts/check.sh` 机械检查的，不在这里重复。
 
-## 分享链
-
-- 改分享链名字前先跑 `python scripts/check_share_names.py`；它失败说明旧链/新链混了。
-- 生产 8100 只运行 `chat2api/chat2api.py`；纯 helper 在 `chat2api/share_auth.py`。
-- `share_gateway` 是读面组件键，不要改成 `share_auth`；模块名是 `share_auth`。
-- `chat2api.py` 只在 `--share-config` 分支内延迟 import `share_auth`，顶层 import 视为违规。
-- 旧链/新链的完整映射见 `docs/share-chain-map.md`；改名前先读它。
-
 ## Python
 
 - 新代码不得出现 `except ...: pass`；必须写明补偿的缺陷，或记录后继续。
@@ -55,6 +47,13 @@
 
 - 运行过测试、构建或脚本时，记录命令、工作目录、版本或状态、实际结果与未验证范围。
 - 本次回归、既有失败和环境缺失分别报告；不把未跑过的检查写成交付证据。
-- 生成物走生成器；契约夹具用 `python tests/generate_frontend_contract_fixture.py` 重新生成，不手改。
+- 生成物走生成器；网关契约按 [Rust 说明](rust/README.md#契约快照)更新，不手改夹具。
 - 新建或修改文件保持原行尾风格；提交前跑 `python scripts/check_line_endings.py`。
 - 只格式化本票改动的文件；不跑全仓 `cargo fmt --all`，也不格式化其他 crate 或 `rust/`。
+
+## 文档维护
+
+- 同一事实只维护一份权威说明，其他入口使用相对链接。移除或迁移功能时同步核对文档、测试与导航。
+- 临时方案和执行过程留在 Issue 或 Git。待核实事项见[待办](docs/backlog.md)，完成后移除。发布证据绑定实际版本与提交。
+- 仅当取舍难以逆转、缺少背景会令人困惑且确有备选方案时新增 ADR。新决策在现有最大编号后追加，保持引用稳定。
+- 文档改动运行 `python scripts/check_docs_references.py`，示例和历史引用应明确标注范围。

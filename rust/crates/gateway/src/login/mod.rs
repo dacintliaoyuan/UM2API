@@ -1336,7 +1336,7 @@ impl LoginService {
             }
             let now = Instant::now();
             if now >= deadline {
-                // ADR 0011: the request's own wait budget does not end the
+                // ADR 0004: the request's own wait budget does not end the
                 // round. A live Duo manual wait is reported as such so the
                 // client retries while the account holder is still confirming.
                 if let Some(reason) = self.manual_wait_reason() {
@@ -1894,7 +1894,7 @@ fn run_round(inner: Arc<LoginInner>, round: u64, session: Arc<LoginSession>) {
                 }
             }
             LoginOutcome::Manual { reason, .. } if reason == "duo_prompt_waiting" && !visible => {
-                // ADR 0011: a background round cannot show the Duo prompt and
+                // ADR 0004: a background round cannot show the Duo prompt and
                 // must not open Edge on its own. Keep this round waiting until
                 // the account holder explicitly chooses the visible continue.
                 let mut state = inner.state.lock().expect("login state poisoned");
@@ -2684,7 +2684,7 @@ fn drive_login(
         if stage == "duo" {
             stage_seen.entry(stage.clone()).or_insert_with(Instant::now);
             idle_deadline = Instant::now() + inner.config.idle_timeout;
-            // ADR 0011: entering Duo only publishes progress. A trusted
+            // ADR 0004: entering Duo only publishes progress. A trusted
             // device passes through without any interaction, so a manual reason
             // requires positive page evidence that persists past the short
             // transition window; the request-side auth wait must never mistake

@@ -24,4 +24,4 @@
 - 桌面集成回归：`desktop/tests/macro_compat.rs`
 - 依赖替换核对：`cargo tree -i mac --locked --offline --manifest-path desktop/Cargo.toml`
 
-仓库通知文档（`THIRD_PARTY_NOTICES.md` 与 `docs/um2api-v1/rust-notices.md`）仍保留对 registry `mac 0.1.1` 缺口的历史记录，不在本票范围内修改。
+仓库通知文档（`THIRD_PARTY_NOTICES.md` 与 `docs/licensing.md`）仍保留对 registry `mac 0.1.1` 缺口的历史记录，不在本票范围内修改。

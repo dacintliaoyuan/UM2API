@@ -262,7 +262,7 @@ pub struct MenuState {
     pub gateway: GatewayPhase,
     /// The service snapshot says 运行中, or the gateway itself is running.
     pub service_running: bool,
-    /// ADR 0011: the operator owns the visible window; no automatic submit.
+    /// ADR 0004: the operator owns the visible window; no automatic submit.
     pub manual_takeover: bool,
     pub login_running: bool,
 }

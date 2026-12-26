@@ -1,6 +1,6 @@
 # 桌面 App 构建、预览与安全重启
 
-`desktop/` 是独立的 GPUI Kit crate，二进制名为 `um-desktop`。从仓库根运行下面的命令。8000 和 8001 由其他启动器管理，桌面预览不操作它们。
+`desktop/` 是独立的 GPUI Kit crate，二进制名为 `um-desktop`。从仓库根运行下面的命令。预览仅操作隔离实例。
 
 ## 窗口测试与构建
 
@@ -35,7 +35,7 @@ if ($LASTEXITCODE) { throw '普通构建验收失败' }
 - 收起后必须保留原窗口所属进程和原网关的 7998 监听，进行中的回环请求仍应收到完整结尾。
 - 从托盘明确退出后，检查两个子进程正常结束、互斥量消失、无进程继续引用本轮实例目录，并对 7998 进行独占绑定与监听。退出计时包含托盘探测程序启动及菜单操作。
 - Gateway 专项在启动前和测试程序退出后检查 7997、7998、7999。摘要中的 `rebound_ports` 应包含三个端口，需同时核对 `test_exit` 和 `unmet`。只看没有 LISTEN 会漏掉已绑定的出站连接；仅有 TIME_WAIT 时以实际重绑为准。
-- 既有 8000/8001 属于另一套监督路径。若端口冲突，记录状态和归属，保留无关程序。
+- 若端口冲突，记录状态和归属，保留无关程序。
 
 已配置本机每分钟守护任务的环境可追加以下验收。脚本在退出检查完成后最多观察 90 秒，等到下一轮自然执行结束并核对返回码，再查进程、启动项、端口和 `AfterWatch.json`。任务状态与结果由两个系统调用读取，遇到[正在执行的返回值](https://learn.microsoft.com/en-us/windows/win32/taskschd/task-scheduler-error-and-success-constants)会继续等，不提前判定成功或失败。没有此任务的环境使用上面的普通命令即可。
 
@@ -68,4 +68,4 @@ if ($LASTEXITCODE) { throw '故障副本验收失败' }
 
 ## 动效与视觉核对
 
-用隔离窗口的截图检查窄窗、焦点和主题。录制翻页与侧栏收起过程检查动效。涉及本机账号或项目的参考画面只在本地查看。设计评审可用 `impeccable` 的 `critique`，`impeccable detect` 只覆盖 Web。历史测量见 [#168 验收](../acceptance/168-windows.md)和[图标与托盘验收](../acceptance/desktop-icons-tray-windows.md)。
+用隔离窗口的截图检查窄窗、焦点和主题。录制翻页与侧栏收起过程检查动效。涉及本机账号或项目的参考画面只在本地查看。设计评审可用 `impeccable` 的 `critique`，`impeccable detect` 只覆盖 Web。验收范围见[桌面回归](../acceptance.md#桌面回归)。
