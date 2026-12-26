@@ -18,7 +18,7 @@ mod updates;
 mod ports;
 use navigation::Navigation;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -63,6 +63,17 @@ use crate::usage;
 /// [`crate::gateway::GatewaySupervisor`]; the window tests inject a fake.
 pub trait PortSwitchBackend: Send + Sync {
     fn switch_port(&self, port: u16, progress: &mut dyn FnMut(PortSwitchProgress)) -> PortSwitch;
+
+    /// Only the explicit port editor exposes a cancellation handle. Import keeps its own transaction.
+    fn switch_with_cancel(
+        &self,
+        source: Option<GatewayInstanceBinding>,
+        port: u16,
+        progress: &mut dyn FnMut(PortSwitchProgress),
+        _cancelled: &dyn Fn() -> bool,
+    ) -> PortSwitchCompletion {
+        self.switch_port_observed(source, port, progress)
+    }
 
     fn switch_port_observed(
         &self,
@@ -109,6 +120,16 @@ impl PortSwitchBackend for SupervisorPortSwitch {
         new_port: u16,
         progress: &mut dyn FnMut(PortSwitchProgress),
     ) -> PortSwitchCompletion {
+        self.switch_with_cancel(source, new_port, progress, &|| false)
+    }
+
+    fn switch_with_cancel(
+        &self,
+        source: Option<GatewayInstanceBinding>,
+        new_port: u16,
+        progress: &mut dyn FnMut(PortSwitchProgress),
+        cancelled: &dyn Fn() -> bool,
+    ) -> PortSwitchCompletion {
         let mut guard = self
             .services
             .supervisor
@@ -154,7 +175,7 @@ impl PortSwitchBackend for SupervisorPortSwitch {
                 Ok(())
             },
             progress,
-            &|| false,
+            cancelled,
         );
         let status = supervisor.status();
         let transition = matches!(
@@ -223,6 +244,9 @@ pub fn switch_message(outcome: &PortSwitch) -> (String, Tone) {
             format!("已从 {from} 切换到 {to}，本机网关已重启"),
             Tone::Good,
         ),
+        PortSwitch::Rejected { from, reason, .. } if reason == "已取消端口切换" => {
+            (format!("已取消切换，继续使用端口 {from}"), Tone::Neutral)
+        }
         PortSwitch::Rejected { from, to, reason } => (
             format!("无法切换到 {to}：{reason}；仍使用 {from}"),
             Tone::Bad,
@@ -328,6 +352,7 @@ pub struct SettingsPage {
     switching_port: bool,
     port_progress: Arc<Mutex<Option<PortSwitchProgress>>>,
     port_progress_text: Option<String>,
+    port_cancel: Option<Arc<AtomicBool>>,
     port_status: Option<(String, Tone)>,
     port_check: Option<ports::Inspection>,
     probe_state: LocalProbeState,
@@ -390,6 +415,7 @@ impl SettingsPage {
             switching_port: false,
             port_progress: Arc::new(Mutex::new(None)),
             port_progress_text: None,
+            port_cancel: None,
             port_status: None,
             port_check: None,
             probe_state: LocalProbeState::Idle,
@@ -1032,6 +1058,8 @@ impl SettingsPage {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.port_cancel = Some(cancel.clone());
         let backend = Arc::clone(&self.sources.port_switch);
         let progress = Arc::clone(&self.port_progress);
         let handle = window.window_handle();
@@ -1042,7 +1070,9 @@ impl SettingsPage {
                     let mut callback = move |step| {
                         *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(step);
                     };
-                    backend.switch_port_observed(Some(binding), port, &mut callback)
+                    backend.switch_with_cancel(Some(binding), port, &mut callback, &|| {
+                        cancel.load(Ordering::Acquire)
+                    })
                 })
                 .await;
             let _ = handle.update(cx, |_, window, cx| {
@@ -1074,7 +1104,15 @@ impl SettingsPage {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                 {
-                    let text = progress_message(step);
+                    let text = if page
+                        .port_cancel
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Acquire))
+                    {
+                        "正在取消切换，等待网关确认…".to_owned()
+                    } else {
+                        progress_message(step)
+                    };
                     if page.port_progress_text.as_deref() != Some(text.as_str()) {
                         page.port_progress_text = Some(text);
                         cx.notify();
@@ -1111,6 +1149,7 @@ impl SettingsPage {
             publication,
         } = completion;
         self.switching_port = false;
+        self.port_cancel = None;
         self.port_progress_text = None;
         *self
             .port_progress
@@ -1837,6 +1876,17 @@ impl SettingsPage {
                         .text_xs()
                         .text_color(cx.theme().warning)
                         .child(text),
+                )
+            })
+            .when(self.port_waiting(), |panel| {
+                panel.child(
+                    h_flex().justify_end().child(
+                        Button::new("settings-port-cancel")
+                            .compact()
+                            .secondary()
+                            .label("取消切换")
+                            .on_click(cx.listener(|page, _, _, cx| page.cancel_waiting_port(cx))),
+                    ),
                 )
             })
             .when_some(self.port_status.as_ref(), |this, (message, tone)| {

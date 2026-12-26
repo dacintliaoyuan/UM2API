@@ -20,6 +20,28 @@ impl SettingsPage {
         self.port_check = None;
     }
 
+    pub(super) fn port_waiting(&self) -> bool {
+        self.port_cancel
+            .as_ref()
+            .is_some_and(|f| !f.load(Ordering::Acquire))
+            && matches!(
+                *self.port_progress.lock().unwrap_or_else(|e| e.into_inner()),
+                Some(PortSwitchProgress::Waiting { .. })
+            )
+    }
+
+    pub(super) fn cancel_waiting_port(&mut self, cx: &mut Context<Self>) {
+        let Some(flag) = &self.port_cancel else {
+            return;
+        };
+        // 和后台切换进度共用一把锁。进入 Switching 之后不再接受取消。
+        let slot = self.port_progress.lock().unwrap_or_else(|e| e.into_inner());
+        if matches!(*slot, Some(PortSwitchProgress::Waiting { .. })) {
+            flag.store(true, Ordering::Release);
+            cx.notify();
+        }
+    }
+
     pub(super) fn port_blocked(&self) -> bool {
         let Ok(port) = config::validate_port(&self.port_input) else {
             return true;

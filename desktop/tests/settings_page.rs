@@ -565,6 +565,8 @@ impl ChildProcess for FakeChildProcess {
 
 #[derive(Default)]
 struct FakeGatewayState {
+    waiting: AtomicBool,
+    cancelled: AtomicBool,
     healthy_ports: Mutex<HashSet<u16>>,
     fail_ports: Mutex<HashSet<u16>>,
     sabotage_on_health: Mutex<Option<PathBuf>>,
@@ -637,7 +639,11 @@ impl GatewayHttp for FakeGatewayHttp {
         assert_eq!(lease.len(), 32);
         match action {
             DrainAction::Commit => self.shutdown(base_url, token).map(|()| 0),
-            DrainAction::Wait | DrainAction::Cancel => Ok(0),
+            DrainAction::Wait => Ok(usize::from(self.state.waiting.load(Ordering::Acquire))),
+            DrainAction::Cancel => {
+                self.state.cancelled.store(true, Ordering::Release);
+                Ok(0)
+            }
         }
     }
 
@@ -5766,4 +5772,46 @@ fn identifies_only_the_process_owning_the_isolated_listener() {
     assert!(!owner.process.contains(['\\', '/']));
     drop(listener);
     assert!(GatewayPortProbe.owner(port).is_none());
+}
+
+#[gpui_kit::test]
+fn cancelling_a_waiting_port_switch_leaves_the_old_listener_and_preferences_intact(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("cancel-switch");
+    let old = free_port();
+    let next = free_port();
+    let config = DesktopConfig {
+        model_api_port: old,
+        ..Default::default()
+    };
+    let file = dir.path().join("desktop.json");
+    config::save_to(&file, &config).unwrap();
+    let (services, state) = supervised_services(&dir, config, Some(file.clone()));
+    state.waiting.store(true, Ordering::Release);
+    let backend = SettingsSources::production(services.clone()).port_switch;
+    let cancel = AtomicBool::new(false);
+    let result = backend.switch_with_cancel(
+        Some(services.gateway_instance_binding()),
+        next,
+        &mut |progress| {
+            assert!(matches!(
+                progress,
+                PortSwitchProgress::Waiting { in_flight: 1 }
+            ));
+            cancel.store(true, Ordering::Release);
+        },
+        &|| cancel.load(Ordering::Acquire),
+    );
+    assert!(
+        matches!(result.outcome,PortSwitch::Rejected{from,reason,..} if from==old && reason.contains("取消"))
+    );
+    assert!(state.cancelled.load(Ordering::Acquire));
+    assert!(state.shutdown_calls.lock().unwrap().is_empty());
+    assert_eq!(services.gateway_status().port, old);
+    assert!(services.gateway_running());
+    assert!(
+        matches!(config::load_from(&file),ConfigLoadOutcome::Loaded(cfg) if cfg.model_api_port==old)
+    );
 }
