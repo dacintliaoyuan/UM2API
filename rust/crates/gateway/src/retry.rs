@@ -2,7 +2,7 @@
 //!
 //! The gateway retries the same upstream request only while the client has not
 //! received the first substantive UM output. The matrix follows
-//! `docs/adr/0003-protocol-aware-error-contract.md` and spec #58:
+//! `docs/adr/0002-protocol-aware-error-contract.md` and spec #58:
 //!
 //! * 408, 429, 500, 502, 503, 504, 529, 520-524, transport failures and
 //!   gateway waits use the full fast/slow budget;

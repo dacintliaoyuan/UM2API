@@ -24,9 +24,6 @@ ROOT = Path(__file__).resolve().parents[1]
 # ---------------------------------------------------------------- allowlist
 # 逐文件列出，不使用通配符。新增断言“退役项不存在”的测试必须登记到这里。
 ALLOWLIST = frozenset({
-    # 追溯性文本（Git 历史 / ADR / service-worker / appearance）。
-    "docs/adr/0001-one-frontend-two-consoles-build-time-role.md",
-
     # 断言退役项不存在的测试与检查。
     "scripts/check_retired_features.py",
     "tests/test_retired_features.py",

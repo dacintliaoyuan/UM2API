@@ -4,13 +4,13 @@ English | [简体中文](README.md)
 
 UM2API gives UM users on Windows x64 a local model gateway and a native desktop console. Download the installer or portable package, sign in to UM, copy the model API URL, and call models from your own client. Regular use does not require running deployment scripts or installing Python, Node.js, or Rust development tools.
 
-> **[Windows x64 release candidate v1.0.0-rc.4](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4)** · [Validation report in Chinese](docs/um2api-v1/rc2-validation.md)
+> **[Windows x64 release candidate v1.0.0-rc.4](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4)**
 >
 > First sign-in requires Microsoft Edge and an active UM account.
 
 [Download the installer](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/UM2API-Setup-x64.exe) · [Download the portable ZIP](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/UM2API-Windows-x64.zip) · [SHA-256 checksums](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/SHA256SUMS.txt)
 
-[Quick Start](#quick-start) · [Screenshots](#screenshots) · [First Use](#first-use) · [Client Setup](#client-setup) · [UM Sign-in and Duo](#um-sign-in-and-duo) · [Tray and Exit](#tray-and-exit) · [Limits and Privacy](#limits-and-privacy) · [Troubleshooting](#troubleshooting) · [Development and Operations](#development-and-operations) · [Attribution and Licensing](#attribution-and-licensing)
+[Quick Start](#quick-start) · [Screenshots](#screenshots) · [First Use](#first-use) · [Client Setup](#client-setup) · [UM Sign-in and Duo](#um-sign-in-and-duo) · [Tray and Exit](#tray-and-exit) · [Limits and Privacy](#limits-and-privacy) · [Troubleshooting](#troubleshooting) · [Development](#development) · [Attribution and Licensing](#attribution-and-licensing)
 
 ## Quick Start
 
@@ -61,7 +61,7 @@ The overview shows gateway status, usage and trends by model. These screenshots 
 
 ### Launch and Interface
 
-1. Run `UM2API.exe`. The desktop app starts and manages its own local loopback gateway; use the address shown in Overview. It does not take over local `8000/8001` or cloud `8002/8003`.
+1. Run `UM2API.exe`. The desktop app starts and manages its own local loopback gateway; use the address shown in Overview.
 2. On first launch, you can choose **暂时跳过** to view Overview, Requests, Logs, Models, Settings, and Help first. Complete UM sign-in before calling models.
 3. Overview shows gateway status, UM sign-in status, upstream status, usage analysis, and recent issues. The model API URL and access requirements are also shown in Overview.
 4. The gateway uses real forwarding with no sample data. Model calls count toward your UM usage and depend on account permissions and upstream status.
@@ -122,7 +122,7 @@ After changing the gateway port, copy the updated URL from Overview. Do not gues
 
 ### Current Limits
 
-- For local use on Windows x64. Each desktop instance manages one UM account; it is not a multi-account pool or a sharing gateway. The desktop instance binds only to a local loopback address and does not take over local `8000/8001` or cloud `8002/8003`.
+- For local use on Windows x64. Each desktop instance manages one UM account; it is not a multi-account pool or a sharing gateway. The desktop instance binds only to a local loopback address.
 - It runs a real gateway with no sample data. Model calls count toward your UM usage and depend on account permissions and upstream status.
 - This is a release candidate. Back up your data before upgrading. Remove account details, keys, and local paths before sharing feedback.
 - Old Chat2API data is not scanned, migrated, or deleted. Keep the old directory and avoid mixing the two installations.
@@ -159,37 +159,9 @@ The app uses `UM2API-update.json` and its signature `UM2API-update.json.sig` for
 | Update check failed | Message in Settings → About | Check connectivity to GitHub. If rate limited, try again later. If signature or file verification fails, stop installation and download a fresh package from Releases. |
 | The installed and portable builds cannot run together | Single-instance limit | Exit from the tray and wait for the gateway to stop before switching packages. |
 
-## Development and Operations
+## Development
 
-Regular users do not need this section. Source development and acceptance do not replace final candidate acceptance.
-
-> **As of 2026-12-25 the cloud feature has moved to the private repository `UM2API-Cloud` (#214)**: the cloud console 8002, sharing gateway 8003, broker, `um-cloud-deploy/`, `share/`, `web/`, and the `um-store` / `um-ops` crates are no longer in this repository.
-
-### Desktop Development
-
-- For builds, tests, isolated data, and native window acceptance, see [desktop/README.md](desktop/README.md) and [desktop build, preview, and safe restart](docs/agents/desktop-preview.md).
-- The desktop crate is `desktop/` with binary `um-desktop`, outside the `rust/` workspace. In Windows release packages, the app is `UM2API.exe` and the gateway is `um-gateway.exe`. The desktop crate declares Rust `1.95` and needs the Windows build tools.
-- Build the matching development gateway and desktop app from the repository root:
-
-```powershell
-cargo build --locked -j 2 --manifest-path rust/Cargo.toml -p um-gateway --bin um-gateway-candidate
-cargo build --locked -j 2 --manifest-path desktop/Cargo.toml --bin um-desktop
-$env:UM_DESKTOP_GATEWAY_BIN = (Resolve-Path 'rust/target/debug/um-gateway-candidate.exe').Path
-.\desktop\target\debug\um-desktop.exe
-```
-
-The desktop app manages its own loopback instance and does not take over local `8000/8001`. A development build reads local configuration; use the scripts in [desktop/README.md](desktop/README.md) for isolated drills.
-
-### Existing Local and Cloud Routes
-
-- Architecture, product, and design boundaries: [GLOSSARY.md](GLOSSARY.md), [PRODUCT.md](PRODUCT.md), [DESIGN.md](DESIGN.md), [ADR 0016](docs/adr/0016-retire-local-web-console.md), [ADR 0018](docs/adr/0018-desktop-gpui-kit-and-six-page-architecture.md), [ADR 0019](docs/adr/0019-desktop-um-account-change-and-sign-out.md), [ADR 0020](docs/adr/0020-desktop-temporary-content-capture.md), [ADR 0021](docs/adr/0021-desktop-gateway-maintenance.md).
-- Plan, progress, and release notes: [UM2API v1.0.0 plan](docs/um2api-v1/README.md), [decisions](docs/um2api-v1/decisions.md), [progress](docs/um2api-v1/progress.md), [RC.4 release notes](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4).
-
-### Repository and Verification
-
-- `desktop/` is the standalone desktop app; `rust/` holds the production local gateway (the `um-gateway` core keeps its `Role::Cloud` capability for `UM2API-Cloud`); `scripts/` holds verification and check scripts; `docs/`, `tests/`, and `assets/` hold documentation, regression tests, and icon source files.
-- Documentation and line-ending checks from the repository root: `python scripts/check_line_endings.py`, `python scripts/check_docs_references.py`, `git -c core.whitespace=cr-at-eol diff --check`.
-- The full gate entry is `scripts/check.sh`; for a first setup, run `bash scripts/install-hooks.sh`. For the desktop test entry and targeted Python and Rust checks, see [desktop/README.md](desktop/README.md) and [scripts/check.sh](scripts/check.sh). Real UM sign-in, clean Windows testing, and formal releases still require separate acceptance.
+See the [developer guide](docs/README.md) for builds, local checks and architecture. For Windows releases see [packaging](packaging/windows/README.md) and [acceptance criteria](docs/acceptance.md).
 
 ## Attribution and Licensing
 

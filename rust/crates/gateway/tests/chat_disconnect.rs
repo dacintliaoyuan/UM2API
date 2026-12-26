@@ -6,7 +6,7 @@
 //! the producer closes the upstream in its own `finally`
 //! (`chat2api/chat2api.py:6874-6893`); the ledger row is
 //! `record_usage(..., status="client_disconnected")` (`chat2api/chat2api.py:9173-9181`).
-//! ADR 0004 removed the reader cap, so a disconnect never frees a permit that
+//! ADR 0003 removed the reader cap, so a disconnect never frees a permit that
 //! another request could reuse.
 
 mod support;

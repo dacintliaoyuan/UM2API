@@ -15,7 +15,7 @@
 
 核对基线为 `243f454a895fa471b17e006d27542d8f1b500a65`，事实核对快照 `d2abf1df12c2785dbca8cc7a2b3fec6e4e765673`（相对基线仅新增这两份文档），核对日期为 2026-12-17。依据只限仓库源码、锁文件、随仓第三方许可证文件、本机只读依赖缓存和已注册 Python 3.14 的安装元数据；Cargo 依赖闭包与许可证元数据使用本机缓存 registry 和带 `--locked --offline` 的离线命令核对，未联网。本文件记录可查证的版本、归属和上游入口，不构成法律意见，也不替代发行包必须附带的许可证原文。本记录仅反映上述事实核对快照，不代表相关安装包已生成或发行，新增镜像直接依赖由独立票处理，合入时由主控更新。
 
-初次核对快照中，根目录没有 `LICENSE`。现有 `web/LICENSE`、`web/public/fonts/`、`web/public/licenses/rolling-number.txt` 等文件保持原样。项目自有部分的 MIT 计划、核查方法和发行前条件见 [许可核查记录](docs/um2api-v1/licensing.md)。
+初次核对快照中，根目录没有 `LICENSE`。现有 `web/LICENSE`、`web/public/fonts/`、`web/public/licenses/rolling-number.txt` 等文件保持原样。项目自有部分的 MIT 计划、核查方法和发行前条件见 [许可核查记录](docs/licensing.md)。
 
 ## 分发范围
 
@@ -96,7 +96,7 @@
 | MIT OR Zlib OR Apache-2.0 | `miniz_oxide 0.8.9`、`miniz_oxide 0.9.1` | <https://github.com/Frommi/miniz_oxide/tree/master/miniz_oxide> |
 | Zlib OR Apache-2.0 OR MIT | `bytemuck 1.25.2`、`bytemuck_derive 1.12.1`、`tinyvec 1.13.3` | <https://github.com/Lokathor/bytemuck>、<https://github.com/Lokathor/tinyvec> |
 
-`ring 0.17.14` 的本地缓存同时有 `LICENSE`、`LICENSE-BoringSSL` 与 `LICENSE-other-bits`。`encoding_rs`、`unicode-ident` 与 ICU4X 系列也有多个许可证原文文件。`zune-inflate` 的元数据未记录 repository，`gpui-component-macros` 的元数据也未记录 repository，但后者有 `LICENSE-APACHE`。完整 405 个第三方 crate 的版本、许可证表达式和仓库地址可通过 [许可核查记录](docs/um2api-v1/licensing.md) 中的离线命令复现；这些命令带 `--locked --offline`，未联网验证上游可达性或固定到具体 commit 的原文链接。本文件只逐项列出直接依赖与特别许可类别，发行包仍应为最终纳入二进制的全部第三方 crate 收集适用原文。直接依赖表与特别许可表的上游入口仅为仓库 URL，未固定到具体 commit 的 `LICENSE` 原文链接，固定链接需在联网或打包核对时按锁文件版本补齐并核验；本文件不判断具体许可义务，也不构成法律意见。
+`ring 0.17.14` 的本地缓存同时有 `LICENSE`、`LICENSE-BoringSSL` 与 `LICENSE-other-bits`。`encoding_rs`、`unicode-ident` 与 ICU4X 系列也有多个许可证原文文件。`zune-inflate` 的元数据未记录 repository，`gpui-component-macros` 的元数据也未记录 repository，但后者有 `LICENSE-APACHE`。完整 405 个第三方 crate 的版本、许可证表达式和仓库地址可通过 [许可核查记录](docs/licensing.md) 中的离线命令复现；这些命令带 `--locked --offline`，未联网验证上游可达性或固定到具体 commit 的原文链接。本文件只逐项列出直接依赖与特别许可类别，发行包仍应为最终纳入二进制的全部第三方 crate 收集适用原文。直接依赖表与特别许可表的上游入口仅为仓库 URL，未固定到具体 commit 的 `LICENSE` 原文链接，固定链接需在联网或打包核对时按锁文件版本补齐并核验；本文件不判断具体许可义务，也不构成法律意见。
 
 本地缓存中 405 个第三方 crate 有 390 个存在根目录许可证样式文件，以下 15 个未发现根目录许可证样式文件。它们仍需在打包前从上游补齐原文，不能仅凭 `Cargo.toml` 的许可证字段替代。
 
@@ -122,13 +122,13 @@
 
 | 资产 | 当前版本或来源 | 许可证与本地原文 | 上游入口 |
 |---|---|---|---|
-| MiSans | `misans-webfont 4.3.1`，字体版本 4.003，4 个字重，753 个 WOFF2 分片 | [MiSans-license.pdf](web/public/fonts/MiSans-license.pdf)、[NOTICE.txt](web/public/fonts/NOTICE.txt)、[UPSTREAM-README.md](web/public/fonts/misans-webfont-4.3.1/UPSTREAM-README.md) 与 [source.json](web/public/fonts/misans-webfont-4.3.1/source.json) 存在。753 个分片的字节数和 SHA-256 与 `source.json` 一致。 | <https://hyperos.mi.com/font/download>、<https://github.com/mobeicanyue/misans-webfont>、<https://registry.npmjs.org/misans-webfont/-/misans-webfont-4.3.1.tgz> |
-| MiSans 许可条件 | [MiSans-license.pdf](web/public/fonts/MiSans-license.pdf) 中英双语原文存在，[UPSTREAM-README.md](web/public/fonts/misans-webfont-4.3.1/UPSTREAM-README.md) 也摘录了小米许可条款。 | 原文要求在软件中特别注明使用 MiSans 字体，保留版权声明和协议，限制对字体本身改编、二次开发或单独再分发。发布前需由维护者复核当前打包和声明方式是否满足原文要求。 | <https://hyperos.mi.com/font/download> |
-| JetBrains Mono | `JetBrainsMono-wght.ttf`，来自 `google/fonts` 的 `ofl/jetbrainsmono`，`source.json` 记录提交 `6e4b84c976cadb3c49a40fd9a1c203e4f7fcf2da` | [OFL.txt](web/public/fonts/jetbrains-mono/OFL.txt) 为 SIL Open Font License 1.1，版权 2020 The JetBrains Mono Project Authors。字体文件字节数和 SHA-256 与 [source.json](web/public/fonts/jetbrains-mono/source.json) 一致，但当前 `OFL.txt` 为 4,492 字节、SHA-256 `ef2870fd9ccb5f68d6b89aba72c3b30a27ab66f317b41d8c2c048693236bee01`，与 `source.json` 记录的 4,399 字节、`b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d` 不一致。 | <https://github.com/google/fonts/tree/main/ofl/jetbrainsmono>、<https://github.com/JetBrains/JetBrainsMono> |
+| MiSans | `misans-webfont 4.3.1`，字体版本 4.003，4 个字重，753 个 WOFF2 分片 | [MiSans-license.pdf](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/MiSans-license.pdf)、[NOTICE.txt](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/NOTICE.txt)、[UPSTREAM-README.md](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/misans-webfont-4.3.1/UPSTREAM-README.md) 与 [source.json](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/misans-webfont-4.3.1/source.json) 存在。753 个分片的字节数和 SHA-256 与 `source.json` 一致。 | <https://hyperos.mi.com/font/download>、<https://github.com/mobeicanyue/misans-webfont>、<https://registry.npmjs.org/misans-webfont/-/misans-webfont-4.3.1.tgz> |
+| MiSans 许可条件 | [MiSans-license.pdf](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/MiSans-license.pdf) 中英双语原文存在，[UPSTREAM-README.md](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/misans-webfont-4.3.1/UPSTREAM-README.md) 也摘录了小米许可条款。 | 原文要求在软件中特别注明使用 MiSans 字体，保留版权声明和协议，限制对字体本身改编、二次开发或单独再分发。发布前需由维护者复核当前打包和声明方式是否满足原文要求。 | <https://hyperos.mi.com/font/download> |
+| JetBrains Mono | `JetBrainsMono-wght.ttf`，来自 `google/fonts` 的 `ofl/jetbrainsmono`，`source.json` 记录提交 `6e4b84c976cadb3c49a40fd9a1c203e4f7fcf2da` | [OFL.txt](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/jetbrains-mono/OFL.txt) 为 SIL Open Font License 1.1，版权 2020 The JetBrains Mono Project Authors。字体文件字节数和 SHA-256 与 [source.json](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/jetbrains-mono/source.json) 一致，但当前 `OFL.txt` 为 4,492 字节、SHA-256 `ef2870fd9ccb5f68d6b89aba72c3b30a27ab66f317b41d8c2c048693236bee01`，与 `source.json` 记录的 4,399 字节、`b2fe5e8987594e9ffd1d2ca52a2f5d73eb8335243893c5d6254b5ad69269591d` 不一致。 | <https://github.com/google/fonts/tree/main/ofl/jetbrainsmono>、<https://github.com/JetBrains/JetBrainsMono> |
 | 桌面内嵌图标 | `gpui-kit-assets 0.13.0` 默认 106 个加桌面额外 3 个，共 109 个 SVG | 本机 crate 缓存有 `LICENSE-LUCIDE`，包含 Lucide ISC 与 Feather 衍生图标 MIT 原文。12 个保留的 GPUI Kit 图标没有单独归属清单。 | <https://api.github.com/repos/lucide-icons/lucide/tarball/1.43.0>、<https://github.com/longbridge/gpui-kit> |
 | Web 与桌面应用图标 | `assets/AI网关控制台.ico`、`assets/UM云端控制台.ico`、`assets/UM云端控制台-transparent.ico` 及 `web/public/icons/` | 仓库说明记录云图标源图由用户提供，`web/scripts/build-icons.mjs` 与 `tools/build-cloud-icons.py` 生成派生图标。`web/public/favicon.ico` 与 `assets/AI网关控制台.ico` 字节一致，云图标与 `assets/UM云端控制台.ico` 字节一致。未发现第三方图标许可文件，权属仍需维护者确认。 | 见 [云图标来源说明](assets/cloud-console-icon-source/README.md) 与 [控制台图标来源说明](assets/console-icon-source/README.md) |
 
-[NOTICE.txt](web/public/fonts/NOTICE.txt) 记录 MiSans 与 JetBrains Mono 的归属、来源和许可文件位置。[UPSTREAM-README.md](web/public/fonts/misans-webfont-4.3.1/UPSTREAM-README.md) 记录 `misans-webfont 4.3.1` 的仓库声明 Apache-2.0，而字体本身使用单独的 MiSans 许可。当前目录没有 `misans-webfont` 的 Apache-2.0 原文，`light`、`regular`、`demibold`、`bold` 四个 `upstream.css.txt` 也随 `web/public` 进入构建产物。打包前需确认这些上游 CSS 快照的许可原文是否需要随包附带。
+[NOTICE.txt](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/NOTICE.txt) 记录 MiSans 与 JetBrains Mono 的归属、来源和许可文件位置。[UPSTREAM-README.md](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/fonts/misans-webfont-4.3.1/UPSTREAM-README.md) 记录 `misans-webfont 4.3.1` 的仓库声明 Apache-2.0，而字体本身使用单独的 MiSans 许可。当前目录没有 `misans-webfont` 的 Apache-2.0 原文，`light`、`regular`、`demibold`、`bold` 四个 `upstream.css.txt` 也随 `web/public` 进入构建产物。打包前需确认这些上游 CSS 快照的许可原文是否需要随包附带。
 
 ## Web 构建与运行产物
 
@@ -136,9 +136,9 @@
 
 `web/vite.config.ts` 没有关闭 `build.modulePreload.polyfill`。Vite 7.3.6 本机安装源码会在模块脚本不是 `async` 时把 modulepreload polyfill 注入入口脚本，`web/index.html` 的入口脚本没有 `async` 属性。按源码逻辑，构建流程会向入口注入这段 Vite MIT 代码，实际产物字节未在本票构建验证。Vite、TypeScript、esbuild、Playwright、Prettier、Husky 与 lint-staged 本身不随前端作为独立包分发。
 
-`web/public/` 会被 Vite 复制到 `web/dist` 或 `web/dist-cloud`。当前静态文件包含 MiSans 与 JetBrains Mono 字体及许可文件、`web/public/favicon.ico`、`web/public/icons/` 项目图标、`web/public/manifest.webmanifest`、`web/public/sw.js` 与 [rolling-number.txt](web/public/licenses/rolling-number.txt)。[web/LICENSE](web/LICENSE) 是现有前端目录的 MIT 文本，版权行为 `Copyright (c) 2026 LBEILC`，[web/package.json](web/package.json) 的 `license` 为 `MIT`。本次不改动这些文件，也不把它们解释为根目录或全仓许可。
+`web/public/` 会被 Vite 复制到 `web/dist` 或 `web/dist-cloud`。当前静态文件包含 MiSans 与 JetBrains Mono 字体及许可文件、`web/public/favicon.ico`、`web/public/icons/` 项目图标、`web/public/manifest.webmanifest`、`web/public/sw.js` 与 [rolling-number.txt](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/licenses/rolling-number.txt)。[web/LICENSE](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/LICENSE) 是现有前端目录的 MIT 文本，版权行为 `Copyright (c) 2026 LBEILC`，[web/package.json](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/package.json) 的 `license` 为 `MIT`。本次不改动这些文件，也不把它们解释为根目录或全仓许可。
 
-[rolling-number.txt](web/public/licenses/rolling-number.txt) 是 Kit Langton 的 MIT 许可文本，当前 `web/package.json` 与 `web/package-lock.json` 没有 `@kitlangton/rolling-number`，当前 `web/src` 也没有引用它。`web/vite.config.ts` 的注释仍提到旧的 prebuild 兼容补丁，但当前 `web/package.json` 没有 `prebuild` 脚本。`um-cloud-deploy/dependencies.lock.json` 与 `um-cloud-deploy/RELEASE-MANIFEST.json` 仍记录 `0.4.1` 和旧构建中的 `licenses/rolling-number.txt`。按当前源码，该包代码不在新构建中，许可文本仍会作为 `web/public/` 静态文件复制。
+[rolling-number.txt](https://github.com/dacintliaoyuan/UM2API/blob/e8bdcaa6cfd41e4b5937405d8383eac5a4b4268a/web/public/licenses/rolling-number.txt) 是 Kit Langton 的 MIT 许可文本，当前 `web/package.json` 与 `web/package-lock.json` 没有 `@kitlangton/rolling-number`，当前 `web/src` 也没有引用它。`web/vite.config.ts` 的注释仍提到旧的 prebuild 兼容补丁，但当前 `web/package.json` 没有 `prebuild` 脚本。`um-cloud-deploy/dependencies.lock.json` 与 `um-cloud-deploy/RELEASE-MANIFEST.json` 仍记录 `0.4.1` 和旧构建中的 `licenses/rolling-number.txt`。按当前源码，该包代码不在新构建中，许可文本仍会作为 `web/public/` 静态文件复制。
 
 ## 云端 Python 与目标机环境
 
@@ -154,7 +154,7 @@
 
 - Rust `dev-dependencies` 与 `build-dependencies` 包括 `embed-resource 3.0.12`、`hex`、`tempfile` 的测试用途、`um-test-harness`、`gpui-kit` 的 `test-support` 特性以及 Rust 测试夹具。`tempfile 3.27.0` 同时是 `um-desktop` 的正常依赖，因此计入桌面闭包。
 - `um-ops` 是项目自有运维 CLI。`scripts/build-linux-rust.sh` 默认只构建 `um-gateway` 与 `um-console`，`um-cloud-deploy/package-release.sh` 只携带这两个 Rust 二进制，`um-ops` 不进入发布闭包。
-- `tools/build-cloud-icons.py` 使用 Pillow，`docs/um2api-v1/measure.py` 使用 Pygments，`web/scripts/build-icons.mjs` 与浏览器门禁使用 Playwright 和本机 Chrome。这些属于开发或构建工具，未随产品分发。
+- `tools/build-cloud-icons.py` 使用 Pillow，`tools/measure.py` 使用 Pygments，`web/scripts/build-icons.mjs` 与浏览器门禁使用 Playwright 和本机 Chrome。这些属于开发或构建工具，未随产品分发。
 - `um-cloud-deploy/bootstrap-wsl.sh` 仅用于任务专用 Ubuntu 24.04 WSL2 环境的引导和 `--verify`，其 `/srv/um-share/pw-browsers` 中的 Playwright Chromium 与 ffmpeg 不属于云端发布闭包。云端目标机 `/opt/um-share/pw-browsers` 中的 Chromium 是 `install.sh` 安装的运行时依赖，见上一节。真实浏览器资料、账号、凭据和运行日志不属于分发内容。
 
 ## 初次核对缺失证据与打包入口（历史快照）
@@ -165,4 +165,4 @@
 - `um-cloud-deploy/requirements.lock` 与 wheelhouse 缺失，云端目标机 Python 包（含 `requests`、`playwright`）、Playwright Chromium 与 apt 包的许可证原文未随仓保存。本机 Python 安装元数据按解释器级路径类别只能作为线索。
 - 最终 Windows 运行库交付方式尚未决定，`runtime-study.md` 记录的直接导入包括 `VCRUNTIME140.dll`、UCRT 及 Windows 图形组件，随包许可原文仍需在打包票收集。
 - 初次核对时，上游入口仅为仓库 URL，未按锁定版本或 commit 固定 `LICENSE` 原文链接，联网或打包核对时需逐项补齐并核验。
-- 完整版本、核查命令、已知边界和项目自有 MIT 计划的前置条件见 [许可核查记录](docs/um2api-v1/licensing.md)。
+- 完整版本、核查命令、已知边界和项目自有 MIT 计划的前置条件见 [许可核查记录](docs/licensing.md)。

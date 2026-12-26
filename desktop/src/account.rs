@@ -929,7 +929,7 @@ pub fn first_login(
 /// What one 「按需登录」 click did.
 ///
 /// A valid verify only refreshes the displayed state; the visible window opens
-/// only when the verify rejects the current credential. ADR 0011 keeps the manual
+/// only when the verify rejects the current credential. ADR 0004 keeps the manual
 /// takeover on the explicit visible login and never submits credentials here.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum OnDemandLogin {
@@ -1369,7 +1369,7 @@ pub struct AccountView {
     pub state_tone: Tone,
     pub can_clear: bool,
     pub can_continue_login: bool,
-    /// ADR 0011: a manual-takeover state opens the visible window directly
+    /// ADR 0004: a manual-takeover state opens the visible window directly
     /// instead of running the on-demand verify first.
     pub manual_takeover: bool,
     /// True when the gateway is logged in or already in a login round, so stale

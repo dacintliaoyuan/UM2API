@@ -1,6 +1,6 @@
 # 流式取消、回收与排队内容
 
-适用于 Rust 网关的 HTTP/1.1 本机模型请求。场景和版本见[静默上游验证](../um2api-v1/stage3-streams.md)。是否可以再次发送由[重试规则](retry.md)约束。证据等级见[验收标准](../um2api-v1/acceptance.md)。
+适用于 Rust 网关的 HTTP/1.1 本机模型请求。是否可以再次发送由[重试规则](retry.md)约束。证据等级见[验收标准](../acceptance.md)。
 
 ## 取消后，后台读者也要退出
 

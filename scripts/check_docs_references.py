@@ -1,51 +1,62 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""Fail when current docs point at a file that no longer exists.
-
-Docs use backticked ``path:line`` references as evidence. A deleted Python
-closure leaves those references dangling; this guard catches them before a reader
-follows one into a 404.
-
-Historical records (ADRs, cutover logs, plans) are allowed to cite retired paths:
-they describe what was true at the time. The frozen contract keeps its Python
-source references as behavioural provenance. Everything else must resolve.
-
-Exit codes: 0 clean; 1 dangling reference.
-"""
+"""检查项目文档入口、相对链接、源码引用、领域术语与发布版本。"""
 
 from __future__ import annotations
 
+import json
 import re
 import sys
 from pathlib import Path
+from urllib.parse import unquote
 
 ROOT = Path(__file__).resolve().parents[1]
-SCAN_ROOTS = [ROOT / "docs", ROOT / "README.md", ROOT / "AGENTS.md", ROOT / "GLOSSARY.md"]
+REQUIRED = (
+    "README.md", "README_EN.md", "AGENTS.md", "GLOSSARY.md", "CODING_STANDARDS.md",
+    "PRODUCT.md", "DESIGN.md", "docs/README.md", "desktop/README.md", "rust/README.md",
+    "packaging/windows/README.md", "docs/rust-contract.md",
+)
 REFERENCE = re.compile(r"`([^`\s]+\.(?:py|rs|sh|md|ts|js|json|ps1)):(\d+(?:-\d+)?)`")
 GLOSSARY_TERM = re.compile(r"^\*\*([^*\r\n]+?)\*\*:\s*$", re.MULTILINE)
 
-# Historical/retired sources stay cited as history, not as live files.
-ALLOW_PREFIXES = (
-    "docs/adr/",
-    "docs/cutover-",
-    "docs/rust-contract.md",
-    "docs/rust-plan.md",
-    "docs/rust-s3b-acceptance.md",
-    "docs/share-chain-map.md",
-    "docs/headless-login-acceptance.md",
-    "docs/research/",
-    "docs/rust-s",
-)
+LINK = re.compile(r'\[[^\]\n]*\]\(\s*(?:<([^>]+)>|([^\s)]+))(?:\s+"[^"]*")?\s*\)')
+FENCE = re.compile(r"^ {0,3}(`{3,}|~{3,})")
+INLINE = re.compile(r"(`+).*?\1")
 
 
 def _markdown_files() -> list[Path]:
-    files: list[Path] = []
-    for root in SCAN_ROOTS:
-        if root.is_file():
-            files.append(root)
-        elif root.is_dir():
-            files.extend(sorted(root.rglob("*.md")))
-    return files
+    files = list(ROOT.glob("*.md"))
+    for folder in ("docs", "assets", "packaging/windows", "desktop/compat"):
+        files.extend((ROOT / folder).rglob("*.md"))
+    files.extend(ROOT / name for name in ("desktop/README.md", "rust/README.md"))
+    return sorted(path for path in files if path.is_file())
+
+
+def missing_links(path: Path, text: str) -> list[str]:
+    """检查行内相对文件链接。跳过外部 URL、页内锚点和代码示例。"""
+    problems = []
+    fence = ""
+    for number, line in enumerate(text.splitlines(), 1):
+        if fence:
+            if line.strip().startswith(fence) and not line.strip().strip(fence[0]):
+                fence = ""
+            continue
+        opening = FENCE.match(line)
+        if opening:
+            fence = opening.group(1)
+            continue
+        for match in LINK.finditer(INLINE.sub("", line)):
+            link = match.group(1) or match.group(2)
+            if re.match(r"^(?:[a-zA-Z][\w+.-]*:|//)", link):
+                continue
+            target = unquote(re.split(r"[?#]", link, maxsplit=1)[0])
+            if not target:
+                continue
+            base = ROOT if target.startswith("/") else path.parent
+            destination = (base / target.lstrip("/")).resolve()
+            if not destination.is_relative_to(ROOT) or not destination.exists():
+                problems.append(f"{path.relative_to(ROOT)}:{number}: {link}")
+    return problems
 
 
 def find_duplicate_glossary_terms(path: Path) -> list[str]:
@@ -110,12 +121,16 @@ def check_desktop_version_sync() -> list[str]:
 
 
 def main() -> int:
-    problems = []
+    problems = [name for name in REQUIRED if not (ROOT / name).is_file()]
+    matrix = ROOT / "desktop/acceptance/178-matrix.json"
+    if matrix.is_file():
+        report = json.loads(matrix.read_text(encoding="utf-8"))["report"]
+        if not (ROOT / report).is_file():
+            problems.append(f"{matrix.relative_to(ROOT)}: report -> {report}")
     for path in _markdown_files():
         relative = path.relative_to(ROOT).as_posix()
-        if relative.startswith(ALLOW_PREFIXES):
-            continue
         text = path.read_text(encoding="utf-8", errors="replace")
+        problems.extend(missing_links(path, text))
         for match in REFERENCE.finditer(text):
             target = match.group(1)
             if (ROOT / target).exists():

@@ -1,4 +1,4 @@
-//! ADR 0004: the gateway no longer caps concurrent streaming readers.
+//! ADR 0003: the gateway no longer caps concurrent streaming readers.
 //!
 //! `too_many_concurrent_streams` is retired. More than the old 128-reader cap
 //! must be admitted by the non-stream aggregation path, which previously used an
