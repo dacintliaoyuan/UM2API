@@ -13,18 +13,13 @@ const NUDGE: Duration = Duration::from_millis(220);
 
 #[derive(Default)]
 pub(super) struct Feedback {
-    entered: bool,
     held: bool,
     nudge: Option<Instant>,
     turn: Option<(Instant, f32)>,
 }
 
 impl Feedback {
-    fn hover(&mut self, over: bool, now: Instant) {
-        if over && !self.entered && self.turn.is_none() {
-            self.nudge = Some(now);
-        }
-        self.entered = over;
+    fn hover(&mut self, over: bool, _now: Instant) {
         if !over {
             self.held = false;
         }
@@ -131,6 +126,9 @@ pub(super) fn track<T: StatefulInteractiveElement>(element: T, state: Entity<Fee
     let outside = state.clone();
     let set_held = |state: &Entity<Feedback>, value, cx: &mut App| {
         state.update(cx, |data, cx| {
+            if value {
+                data.nudge = Some(Instant::now());
+            }
             if data.held != value {
                 data.held = value;
                 cx.notify();
@@ -244,7 +242,7 @@ mod tests {
     }
 
     #[test]
-    fn entering_once_does_not_replay_on_render_or_stationary_hover() {
+    fn hover_does_not_trigger_animations() {
         let now = Instant::now();
         let mut feedback = Feedback::default();
         let mut at = |ms, hover| {
@@ -253,12 +251,12 @@ mod tests {
             feedback.sample(IconName::Copy, time, false, true)
         };
         assert_eq!(at(0, false), None);
-        assert_eq!(at(1, true), Some(0.));
-        assert!(at(101, true).is_some_and(|p| p > 0. && p < 1.));
+        assert_eq!(at(1, true), None);
+        assert_eq!(at(101, true), None);
         assert_eq!(at(300, true), None);
         assert_eq!(at(600, true), None);
         assert_eq!(at(650, false), None);
-        assert_eq!(at(700, true), Some(0.));
+        assert_eq!(at(700, true), None);
     }
 
     #[test]
@@ -273,7 +271,7 @@ mod tests {
     }
 
     #[test]
-    fn refresh_hover_only_nudges_once_and_click_gets_its_own_turn() {
+    fn refresh_hover_stays_still_and_click_gets_its_own_turn() {
         let now = Instant::now();
         let mut feedback = Feedback::default();
         feedback.hover(true, now);
@@ -286,7 +284,7 @@ mod tests {
                 * TAU;
             assert!(angle.abs() <= PI / 10. + 0.001, "hover rotated {angle} rad");
             if millis == 66 {
-                assert!(angle.abs() >= PI / 18.);
+                assert_eq!(angle, 0.);
             }
         }
         for time in [NUDGE, TURN, TURN * 2] {
@@ -315,10 +313,10 @@ mod tests {
         feedback.hover(true, now);
         let click = now + NUDGE / 2;
         let hint = feedback.sample(IconName::RefreshCw, click, false, true);
-        assert_eq!(hint, Some(16. / 360.));
+        assert_eq!(hint, None);
         feedback.activate(click);
         let mut at = |time, busy| feedback.sample(IconName::RefreshCw, time, busy, true);
-        assert_eq!(at(click, true), hint);
+        assert_eq!(at(click, true), Some(0.));
         assert!(at(click + TURN / 4, true).is_some_and(|angle| (0.25..0.30).contains(&angle)));
         assert_eq!(at(click + TURN * 3 + TURN / 2, true), Some(0.5));
         assert_eq!(at(click + TURN * 3 + TURN / 2, false), Some(0.5));

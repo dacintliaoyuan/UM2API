@@ -4,6 +4,7 @@
 pub mod components;
 mod evidence;
 mod gateway_poll;
+pub mod layout;
 mod login;
 pub mod notify;
 pub mod pages;
@@ -42,6 +43,7 @@ pub struct RequestPreset {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum SettingsEvent {
     ViewUpdate,
+    OpenGateway,
     /// The saved default rail mode changed.
     SidebarMode(SidebarMode),
     /// A theme, accent or transparency change needs a shell re-render.
@@ -72,10 +74,14 @@ pub struct ConsoleApp {
     page_changed: Option<std::time::Instant>,
     rail: RailMotion,
     rail_width: f32,
+    pending_layout: Option<gpui_kit::Task<()>>,
     rail_grab: Option<f32>,
+    rail_forced: bool,
     dismissed_login_round: Option<u64>,
     sidebar_collapsed: bool,
     popup: Option<status::Popup>,
+    status_cursor: usize,
+    status_focus: gpui_kit::FocusHandle,
     save_error: Option<String>,
     tray_error: Option<String>,
     update_notice: Option<&'static str>,
@@ -149,6 +155,7 @@ impl ConsoleApp {
             crate::gateway::GatewayState::Stopped => Some(AuthState::NeedsLogin),
             _ => Some(AuthState::Unknown),
         };
+        let rail_width = layout::rail(&services.paths.app_data);
         let mut app = Self {
             login: None,
             paused_login: None,
@@ -164,11 +171,15 @@ impl ConsoleApp {
             page: Page::Overview,
             page_changed: None,
             rail: RailMotion::new(!sidebar_collapsed),
-            rail_width: theme::SIDEBAR_EXPANDED_WIDTH,
+            rail_width,
+            pending_layout: None,
             rail_grab: None,
+            rail_forced: false,
             dismissed_login_round: None,
             sidebar_collapsed,
             popup: None,
+            status_cursor: 0,
+            status_focus: cx.focus_handle(),
             save_error: None,
             tray_error: None,
             update_notice: None,
@@ -280,6 +291,10 @@ impl ConsoleApp {
             &settings_page,
             window,
             |this, _, event: &SettingsEvent, window, cx| {
+                if matches!(event, SettingsEvent::OpenGateway) {
+                    this.open_gateway_settings(cx);
+                    return;
+                }
                 if matches!(event, SettingsEvent::ViewUpdate) {
                     this.set_page_inner(Page::Settings, cx);
                     return;
@@ -312,7 +327,7 @@ impl ConsoleApp {
                             this.requests.update(cx, |page, cx| {
                                 page.close_detail(cx);
                                 if category != ContentCapture {
-                                    page.refresh_now(cx);
+                                    page.discard_records(cx);
                                 }
                             });
                             if category != ContentCapture {
@@ -353,6 +368,28 @@ impl ConsoleApp {
                 if !key.modifiers.control || key.modifiers.alt || key.modifiers.platform {
                     return;
                 }
+                if key.key == "f" && !key.modifiers.shift {
+                    use gpui_kit::component::WindowExt as _;
+                    if this.login.is_none()
+                        && !this.account_menu
+                        && this.popup.is_none()
+                        && !window.has_active_dialog(cx)
+                    {
+                        let current = this
+                            .trail
+                            .last()
+                            .map(|v| v.view.clone())
+                            .unwrap_or_else(|| this.pages[this.page.index()].clone());
+                        if let Ok(page) = current.clone().downcast::<RequestsPage>() {
+                            page.update(cx, |p, cx| p.focus_search(window, cx));
+                        } else if let Ok(page) = current.clone().downcast::<LogsPage>() {
+                            page.update(cx, |p, cx| p.focus_search(window, cx));
+                        } else if let Ok(page) = current.downcast::<HelpPage>() {
+                            page.update(cx, |p, cx| p.focus_search(window, cx));
+                        }
+                    }
+                    return;
+                }
                 let mut cfg = this.services.config_snapshot();
                 cfg.settings.zoom = match key.key.as_str() {
                     "=" | "+" | "add" => cfg.settings.zoom.step(1),
@@ -388,6 +425,8 @@ impl ConsoleApp {
                 }
             }));
 
+        app._subscriptions
+            .push(cx.observe_window_bounds(window, |this, w, cx| this.remember_layout(w, cx)));
         overview.update(cx, |page, cx| page.start(cx));
         app.requests.update(cx, |page, cx| page.start(cx));
         logs.update(cx, |page, cx| page.start(cx));
@@ -401,6 +440,8 @@ impl ConsoleApp {
         window.on_window_should_close(cx, move |window, cx| {
             if let Some(this) = weak.upgrade() {
                 this.update(cx, |this, cx| {
+                    this.pending_layout = None;
+                    this.write_layout(window.window_bounds(), cx);
                     this.handle_shell_event(ShellEvent::CloseRequested, window, cx);
                 });
             }
@@ -422,8 +463,17 @@ impl ConsoleApp {
         self.set_page_inner(page, cx);
     }
 
+    fn open_gateway_settings(&mut self, cx: &mut Context<Self>) {
+        self.popup = None;
+        self.set_page_inner(Page::Settings, cx);
+        self.settings
+            .update(cx, |page, cx| page.open_gateway_settings(cx));
+    }
+
     fn set_page_inner(&mut self, page: Page, cx: &mut Context<Self>) {
         if self.page != page {
+            self.settings
+                .update(cx, |s, _| s.dismiss_transient_controls());
             if self.page == Page::Settings {
                 self.settings
                     .update(cx, |settings, cx| settings.clear_preference_status(cx));
@@ -511,7 +561,8 @@ impl ConsoleApp {
     }
 
     pub fn effective_collapsed(&self, window: &Window) -> bool {
-        shell::effective_collapsed(self.sidebar_collapsed, window.viewport_size().width)
+        self.rail_forced
+            || shell::effective_collapsed(self.sidebar_collapsed, window.viewport_size().width)
     }
 
     /// Applies one shell event to the window/tray state machine. Kept pure so
@@ -1022,8 +1073,11 @@ fn native_window_visibility(_window: &Window, _visible: bool) {}
 
 impl Render for ConsoleApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let collapsed = self.effective_collapsed(window);
-        let forced = shell::effective_collapsed(false, window.viewport_size().width);
+        let threshold = gpui_kit::px(theme::SIDEBAR_COLLAPSE_WIDTH);
+        let forced = window.viewport_size().width
+            < threshold + gpui_kit::px(if self.rail_forced { 20. } else { 0. });
+        self.rail_forced = forced;
+        let collapsed = forced || self.sidebar_collapsed;
         if collapsed {
             self.rail_grab = None;
         }
@@ -1078,6 +1132,9 @@ impl Render for ConsoleApp {
 
         v_flex()
             .id("console-root")
+            .capture_key_down(
+                cx.listener(|app, ev: &gpui_kit::KeyDownEvent, _, cx| app.status_key(ev, cx)),
+            )
             .on_mouse_down(
                 gpui_kit::MouseButton::Navigate(gpui_kit::NavigationDirection::Back),
                 cx.listener(|app, _, _, cx| {
@@ -1097,6 +1154,19 @@ impl Render for ConsoleApp {
             })
             .child(shell::render_title_bar(
                 gpui_kit::transparent_black(),
+                self.trail.last().map(|visit| {
+                    components::text_icon_button(
+                        "evidence-back",
+                        gpui_kit::component::IconName::ArrowLeft,
+                        gpui_kit::component::button::Button::new("evidence-back")
+                            .ghost()
+                            .compact()
+                            .h(gpui_kit::px(30.))
+                            .label(format!("返回{}", visit.origin.label()))
+                            .on_click(cx.listener(|app, _, _, cx| app.return_to_origin(cx))),
+                    )
+                    .into_any_element()
+                }),
                 window.is_maximized(),
                 on_close,
                 window,
@@ -1134,6 +1204,9 @@ impl Render for ConsoleApp {
                     .w_full()
                     .flex_1()
                     .min_h_0()
+                    .when(self.page == Page::Overview, |root| {
+                        root.children(self.settings.update(cx, |s, cx| s.port_hint(true, cx)))
+                    })
                     .children(pages::SettingsPage::update_banner(
                         &self.settings,
                         self.page == Page::Settings,
@@ -1169,16 +1242,6 @@ impl Render for ConsoleApp {
                     })
                     .children(pages::SettingsPage::capture_banner(&self.settings, cx))
                     .children(self.login_banner(cx))
-                    .when(!self.trail.is_empty(), |root| {
-                        root.child(
-                            h_flex().px_3().child(
-                                gpui_kit::component::button::Button::new("evidence-back")
-                                    .label("返回")
-                                    .on_click(cx.listener(|app, _, _, cx| app.return_to_origin(cx)))
-                                    .secondary(),
-                            ),
-                        )
-                    })
                     .child(
                         h_flex()
                             .flex_1()

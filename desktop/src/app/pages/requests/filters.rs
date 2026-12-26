@@ -21,30 +21,56 @@ fn count(filters: &RequestFilters) -> usize {
 }
 
 impl RequestsPage {
-    pub(super) fn filter_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.detail.is_some() {
+            return;
+        }
+        self.ensure_keyword_input(window, cx);
+        self.search_open = true;
+        if let Some(field) = &self.keyword_input {
+            field.update(cx, |f, cx| f.focus(window, cx));
+        }
+        cx.notify();
+    }
+    pub(super) fn filter_actions(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let applied = self.sources.nav.applied_filters().map_or(0, count);
         h_flex()
-            .child(
-                icon_button(
-                    "requests-search",
-                    IconName::Search,
-                    if self.search_open {
-                        "收起搜索"
-                    } else {
-                        "搜索请求"
-                    },
-                )
-                .on_click(cx.listener(|page, _, window, cx| {
-                    page.search_open = !page.search_open;
-                    if page.search_open {
-                        page.ensure_keyword_input(window, cx);
-                        if let Some(input) = &page.keyword_input {
-                            input.update(cx, |field, cx| field.focus(window, cx));
+            .gap_1()
+            .when(!narrow, |actions| {
+                actions.when_some(self.keyword_input.as_ref(), |actions, input| {
+                    actions.child(div().w(crate::app::theme::metric(cx, 244., 224.)).child(
+                        crate::app::components::search_input(
+                            "requests-keyword",
+                            "关键词",
+                            input,
+                            cx,
+                        ),
+                    ))
+                })
+            })
+            .when(narrow, |actions| {
+                actions.child(
+                    icon_button(
+                        "requests-search",
+                        IconName::Search,
+                        if self.search_open {
+                            "收起搜索"
+                        } else {
+                            "搜索请求"
+                        },
+                    )
+                    .on_click(cx.listener(|page, _, window, cx| {
+                        page.search_open = !page.search_open;
+                        if page.search_open {
+                            page.ensure_keyword_input(window, cx);
+                            if let Some(input) = &page.keyword_input {
+                                input.update(cx, |field, cx| field.focus(window, cx));
+                            }
                         }
-                    }
-                    cx.notify();
-                })),
-            )
+                        cx.notify();
+                    })),
+                )
+            })
             .child(
                 filter_button("requests-filter", "请求", applied, self.filters_open, cx).on_click(
                     cx.listener(|page, _, _, cx| {
@@ -63,7 +89,7 @@ impl RequestsPage {
         self.set_keyword_filter("", cx);
     }
 
-    fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub(super) fn clear_filters(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.preset = None;
         self.locate = None;
         self.filters = RequestFilters {
@@ -78,7 +104,7 @@ impl RequestsPage {
         self.query_now(self.now, cx);
     }
 
-    pub(super) fn filters_card(&self, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn filters_card(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let filters = &self.filters;
         let mut row = h_flex()
             .gap_1()
@@ -149,7 +175,7 @@ impl RequestsPage {
             .min_w_0()
             .gap_1()
             .child(row);
-        if self.search_open {
+        if narrow && self.search_open {
             if let Some(input) = &self.keyword_input {
                 body = body.child(crate::app::components::search_input(
                     "requests-keyword",
@@ -160,7 +186,7 @@ impl RequestsPage {
             }
         }
         let model = !self.filters_open && !filters.model.is_empty();
-        let keyword = !self.search_open && !filters.keyword.trim().is_empty();
+        let keyword = narrow && !self.search_open && !filters.keyword.trim().is_empty();
         if model || keyword {
             let chip = |label: String| {
                 h_flex()

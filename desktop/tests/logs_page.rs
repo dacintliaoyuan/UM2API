@@ -1612,6 +1612,18 @@ fn live_and_history_rows_align_without_request_link_and_format_json_events(
             Some(gpui_kit::Role::Button)
         );
         assert!(w.find("logs-rounds-row-run-1:1").label().is_some());
+        w.click("logs-rounds-row-run-1:1", cx);
+        w.render_frame(cx);
+        assert!(w.find("logs-rounds-detail-run-1:1").visible());
+        assert!(w.try_find("logs-rounds-fields-run-1:1").is_none());
+        w.click("logs-rounds-raw-run-1:1", cx);
+        w.render_frame(cx);
+        let raw = w.find("logs-rounds-fields-run-1:1");
+        assert!(raw.label().unwrap().contains("duo_approved"));
+        w.click("logs-rounds-raw-run-1:1", cx);
+        w.render_frame(cx);
+        assert!(w.find("logs-rounds-detail-run-1:1").visible());
+        assert!(w.try_find("logs-rounds-fields-run-1:1").is_none());
     });
 }
 

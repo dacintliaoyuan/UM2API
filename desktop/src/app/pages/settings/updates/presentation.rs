@@ -11,15 +11,7 @@ fn progress_text(step: &InstallProgress) -> String {
     }
 }
 
-fn size(bytes: u64) -> String {
-    if bytes >= 1024 * 1024 {
-        format!("{:.1} MB", bytes as f64 / 1_048_576.)
-    } else if bytes >= 1024 {
-        format!("{:.1} KB", bytes as f64 / 1024.)
-    } else {
-        format!("{bytes} B")
-    }
-}
+use super::super::retention::bytes as size;
 
 fn download_progress(got: u64, total: u64) -> (String, f32) {
     let ratio = if total > 0 {
@@ -180,7 +172,7 @@ impl SettingsPage {
             "updates-channel",
             IconName::Globe,
             "更新频道",
-            "稳定版只接收正式发布。预览版也会收到候选版本。",
+            "预览版还会接收候选版本。",
             choices,
             cx,
         ))
@@ -188,7 +180,7 @@ impl SettingsPage {
             "updates-automatic",
             IconName::Bell,
             "自动检查更新",
-            "每天最多检查一次。发现新版本时提醒，由你决定何时下载和安装。",
+            "每天最多检查一次。仅提醒，下载和安装由你决定。",
             Switch::new("updates-auto-switch")
                 .accessibility_label("自动检查更新")
                 .checked(prefs.is_some_and(UpdatePreferences::auto_check_enabled))
@@ -275,17 +267,36 @@ impl SettingsPage {
         }
         if p.confirm {
             return card
+                .on_key_down(cx.listener(|this, ev: &gpui_kit::KeyDownEvent, _, cx| {
+                    if ev.keystroke.key == "escape" {
+                        this.updates.dismiss_confirmation();
+                        cx.stop_propagation();
+                        cx.notify();
+                    }
+                }))
                 .child(
                     div()
                         .id("updates-confirmation")
                         .test_support()
                         .text_sm()
-                        .child("安装时会暂停接收新请求，等待在途请求结束，再退出并重启 UM2API。"),
+                        .text_color(cx.theme().warning)
+                        .child("安装会暂停接收新请求，等当前请求结束后重启 UM2API。"),
                 )
                 .child(
                     h_flex()
+                        .justify_end()
                         .gap_2()
                         .flex_wrap()
+                        .child(
+                            Button::new("updates-back")
+                                .track_focus(&self.install_or_back)
+                                .label("返回")
+                                .on_click(cx.listener(|this, _, _, cx| {
+                                    this.updates.dismiss_confirmation();
+                                    cx.notify();
+                                }))
+                                .secondary(),
+                        )
                         .child(
                             Button::new("updates-confirm")
                                 .primary()
@@ -293,15 +304,6 @@ impl SettingsPage {
                                 .on_click(cx.listener(|this, _, _, cx| {
                                     this.run_update(Action::Install, cx)
                                 })),
-                        )
-                        .child(
-                            Button::new("updates-back")
-                                .label("返回")
-                                .on_click(cx.listener(|this, _, _, cx| {
-                                    this.updates.confirm = false;
-                                    cx.notify();
-                                }))
-                                .secondary(),
                         ),
                 );
         }
@@ -310,10 +312,12 @@ impl SettingsPage {
             buttons = buttons
                 .child(
                     Button::new("updates-install")
+                        .track_focus(&self.install_or_back)
                         .primary()
                         .label("安装并重启")
                         .disabled(busy || self.switching_port || p.view.prefs.is_none())
-                        .on_click(cx.listener(|this, _, _, cx| {
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.install_or_back.focus(window, cx);
                             this.updates.confirm = true;
                             cx.notify();
                         })),
@@ -488,6 +492,64 @@ impl SettingsPage {
 mod tests {
     use super::*;
 
+    #[gpui_kit::test]
+    fn install_confirmation_is_reversible_and_never_survives_navigation(
+        cx: &mut gpui_kit::TestAppContext,
+    ) {
+        use gpui_kit::base::Root;
+        use gpui_kit::test::TestWindowExt as _;
+        use gpui_kit::{size, AppContext, VisualTestContext};
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let services = crate::app::pages::isolated_services(dir.path());
+        let page = cx.new(|cx| SettingsPage::new(cx, services));
+        page.update(cx, |page, cx| {
+            page.updates.view = View {
+                packaged: true,
+                prefs: Some(UpdatePreferences::initial_for_version("1.0.0")),
+                offer: Some(Offer {
+                    version: "1.0.1".into(),
+                    notes: "更新说明".into(),
+                    kind: AttachmentKind::Portable,
+                    bytes: 1_048_576,
+                    ready: true,
+                }),
+                ..View::default()
+            };
+            page.show_updates(cx);
+        });
+        let handle = cx.open_window(size(px(1060.), px(720.)), |w, cx| {
+            Root::new(page.clone(), w, cx)
+        });
+        let mut win = VisualTestContext::from_window(handle.into(), cx);
+        for action in ["updates-back", "escape", "settings-nav-general"] {
+            win.update(|w, cx| {
+                w.render_frame(cx);
+                assert!(w.find("updates-install").visible());
+                w.click("updates-install", cx);
+                w.render_frame(cx);
+                assert!(w.find("updates-confirmation").visible());
+                assert!(
+                    w.find("updates-back").bounds().right()
+                        <= w.find("updates-confirm").bounds().left()
+                );
+                if action == "escape" {
+                    w.press("escape", cx);
+                } else {
+                    w.click(action, cx);
+                }
+                w.render_frame(cx);
+                if action == "settings-nav-general" {
+                    w.click("settings-nav-about", cx);
+                    w.render_frame(cx);
+                }
+                assert!(w.try_find("updates-confirmation").is_none(), "{action}");
+                assert!(w.find("updates-install").visible());
+                assert!(page.read(cx).updates.busy.is_none());
+            });
+        }
+    }
+
     #[test]
     fn manual_result_survives_a_preferences_error() {
         let mut panel = Panel::default();
@@ -514,6 +576,8 @@ mod tests {
 
     #[test]
     fn download_bytes_alone_never_mean_verified() {
+        let (progress, _) = download_progress(1536, 2 * 1024 * 1024);
+        assert!(progress.contains("1.5 KiB / 2.0 MiB"));
         let (label, ratio) = download_progress(100, 100);
         assert_eq!(ratio, 1.);
         assert!(label.contains("正在校验"));

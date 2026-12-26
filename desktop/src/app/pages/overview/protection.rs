@@ -66,7 +66,7 @@ impl OverviewPage {
                 return dialog;
             };
             let mut body = v_flex().gap_3();
-            let mut actions = h_flex().gap_2().flex_wrap();
+            let mut actions = Vec::new();
             match page.read(cx).protection.as_ref() {
                 Some(Protection::Choice(count)) => {
                     let impact =
@@ -77,6 +77,8 @@ impl OverviewPage {
                                 .id("maintenance-impact")
                                 .test_support()
                                 .aria_label(impact.clone())
+                                .text_sm()
+                                .text_color(cx.theme().danger)
                                 .child(impact),
                         )
                         .child(
@@ -84,17 +86,18 @@ impl OverviewPage {
                                 .id("maintenance-choice")
                                 .test_support()
                                 .aria_label("等待请求完成")
-                                .child("等待请求完成"),
+                                .text_sm()
+                                .child(format!("默认等待请求完成后再{}。", op.title())),
                         );
                     for (id, label, mode) in [
-                        ("maintenance-apply", op.title(), Mode::Wait),
                         ("maintenance-force", "立即中断", Mode::Force),
+                        ("maintenance-apply", op.title(), Mode::Wait),
                     ] {
                         let page = page.clone();
                         let btn = Button::new(id).label(label).on_click(move |_, window, cx| {
                             page.update(cx, |page, cx| page.run_protection(op, mode, window, cx));
                         });
-                        actions = actions.child(if matches!(mode, Mode::Wait) {
+                        actions.push(if matches!(mode, Mode::Wait) {
                             btn.primary()
                         } else {
                             btn.danger()
@@ -130,7 +133,16 @@ impl OverviewPage {
                     });
                 })
                 .secondary();
-            dialog.child(body.child(actions.child(cancel)))
+            dialog.child(
+                body.child(
+                    h_flex()
+                        .gap_2()
+                        .flex_wrap()
+                        .justify_end()
+                        .child(cancel)
+                        .children(actions),
+                ),
+            )
         });
         self.run_protection(op, Mode::Check, window, cx);
     }

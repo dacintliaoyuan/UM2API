@@ -492,6 +492,11 @@ pub fn production_ports() -> BTreeSet<u16> {
     [7998, 7999, 8000, 8002, 8003].into_iter().collect()
 }
 
+/// 本机桌面启动、切换和配置迁移共用。其他角色仍有各自的监听白名单。
+pub fn desktop_port_reserved(port: u16) -> bool {
+    matches!(port, 0 | 5173 | 5901 | 8090..=8119 | 8300..=8399 | 18096)
+}
+
 impl GatewayConfig {
     pub fn from_env() -> Self {
         let mut config = Self::default();
@@ -758,12 +763,7 @@ impl GatewayConfig {
                 )));
             }
         } else if self.desktop_instance {
-            // Keep the owned listener outside the shared repository segments
-            // and their legacy aliases. 7998/7999 are already desktop ports.
-            if matches!(
-                self.bind_port,
-                0 | 5173 | 5901 | 8000..=8009 | 8090..=8119 | 8300..=8399 | 18096
-            ) {
+            if desktop_port_reserved(self.bind_port) {
                 return Err(ConfigError(format!(
                     "desktop production port is reserved: {}",
                     self.bind_port

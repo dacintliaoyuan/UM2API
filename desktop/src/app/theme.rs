@@ -479,10 +479,23 @@ pub fn apply_metrics(cfg: &DesktopConfig, window: &mut Window, cx: &mut App) {
         scale,
         motion: cfg.settings.reduced_motion,
     });
+    // 允许横跨相邻按钮的短距离移动，离开工具栏后尽快收起。
+    gpui_kit::base::TooltipDefaults::new()
+        .with_show_delay(std::time::Duration::from_millis(500))
+        .with_grace_period(std::time::Duration::from_millis(100))
+        .with_move_transition(motion_enabled(cx))
+        .install(cx);
     Theme::update(cx, |theme| theme.font_size = base * scale);
     window.set_rem_size(base * scale);
     window.refresh();
 }
+pub(crate) fn page_margin(cx: &App) -> gpui_kit::Pixels {
+    metric(cx, 20., 16.)
+}
+pub(crate) fn section_gap(cx: &App) -> gpui_kit::Pixels {
+    metric(cx, 16., 10.)
+}
+
 pub fn metric(cx: &App, standard: f32, compact: f32) -> gpui_kit::Pixels {
     let Some(m) = cx.try_global::<Metrics>() else {
         return gpui_kit::px(standard);

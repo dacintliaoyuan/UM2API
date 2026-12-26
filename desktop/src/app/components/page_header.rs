@@ -47,7 +47,7 @@ impl RenderOnce for PageHeader {
             .child(
                 div()
                     .min_w_0()
-                    .text_xl()
+                    .text_size(crate::app::theme::metric(cx, 20., 20.))
                     .font_semibold()
                     .text_color(cx.theme().foreground)
                     .child(title),

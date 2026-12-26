@@ -8,6 +8,7 @@
 //! reads on the background executor.
 
 mod capture;
+mod detail;
 mod filters;
 
 use std::path::PathBuf;
@@ -45,7 +46,7 @@ use crate::config::RequestResult;
 use crate::overview::Tone;
 use crate::usage::{
     export_request_rows_with_cancel, export_requests_csv_with_cancel, read_request_logs,
-    request_detail, request_id_is_linkable, Coverage, MetricCard, ModelSpeed, Range, RequestChart,
+    request_id_is_linkable, Coverage, MetricCard, ModelSpeed, Range, RequestChart,
     RequestDetailRead, RequestFilters, RequestLogs, RequestNav, RequestPage, RequestRead,
     RequestReadOutcome, RequestRow, RequestSummary,
 };
@@ -69,6 +70,8 @@ pub enum QueryState {
 }
 
 struct DetailState {
+    technical_open: bool,
+    logs_open: bool,
     scroll: ScrollHandle,
     opened: std::time::Instant,
     read: Arc<RequestDetailRead>,
@@ -79,7 +82,18 @@ struct DetailState {
     diagnostic: Entity<CopyButton>,
 }
 
+fn result_tone(result: &str) -> Tone {
+    match result {
+        "成功" => Tone::Good,
+        "失败" => Tone::Bad,
+        "截断" | "已取消" | "客户端断开" => Tone::Warn,
+        _ => Tone::Neutral,
+    }
+}
+
 struct RequestsTableDelegate {
+    summary_width: Option<Pixels>,
+    now: i64,
     order: Option<(usize, bool)>,
     rows: Vec<RequestRow>,
     page: Option<WeakEntity<RequestsPage>>,
@@ -117,7 +131,11 @@ impl RequestsTableDelegate {
 
 impl TableDelegate for RequestsTableDelegate {
     fn columns_count(&self, _: &App) -> usize {
-        8
+        if self.summary_width.is_some() {
+            1
+        } else {
+            8
+        }
     }
 
     fn rows_count(&self, _: &App) -> usize {
@@ -157,15 +175,23 @@ impl TableDelegate for RequestsTableDelegate {
         });
     }
 
-    fn column(&self, col_ix: usize, _: &App) -> Column {
+    fn column(&self, col_ix: usize, cx: &App) -> Column {
+        if let Some(width) = self.summary_width {
+            return Column::new("summary", "排序")
+                .width(width)
+                .resizable(false)
+                .movable(false);
+        }
         let column = match col_ix {
             0 => Column::new("time", "时间").width(px(132.)),
             1 => Column::new("model", "模型").width(px(180.)),
             2 => Column::new("result", "结果").width(px(92.)),
-            3 => Column::new("first_token", "首字耗时").width(px(112.)),
+            3 => Column::new("first_token", "首字耗时")
+                .width(px(112.))
+                .text_right(),
             4 => Column::new("duration", "耗时").width(px(100.)).text_right(),
             5 => Column::new("rate", "输出速度（整次平均）")
-                .width(px(148.))
+                .width(theme::metric(cx, 166., 166.))
                 .text_right(),
             6 => Column::new("tokens", "Token").width(px(106.)).text_right(),
             _ => Column::new("request_id", "请求 ID").width(px(300.)),
@@ -179,6 +205,64 @@ impl TableDelegate for RequestsTableDelegate {
         window: &mut Window,
         cx: &mut Context<TableState<Self>>,
     ) -> impl IntoElement {
+        if self.summary_width.is_some() {
+            let (key, reverse) = self.order.unwrap_or((0, true));
+            let choices = [
+                "时间",
+                "模型",
+                "结果",
+                "首字耗时",
+                "耗时",
+                "整次平均 · tokens/s",
+                "Tokens",
+                "请求 ID",
+            ];
+            let picker = crate::app::components::picker::picker(
+                "requests-sort",
+                "排序",
+                Some(key),
+                choices
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| (Some(i), name.to_string(), i.to_string())),
+                cx.listener(move |table, col: &Option<usize>, _, cx| {
+                    let d = table.delegate_mut();
+                    d.order = col.map(|i| (i, false));
+                    d.sort();
+                    table.clear_selection(cx);
+                    cx.notify();
+                }),
+            );
+            return h_flex()
+                .items_center()
+                .gap_2()
+                .text_xs()
+                .child("排序")
+                .child(picker)
+                .child(
+                    icon_button(
+                        "requests-direction",
+                        if reverse {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronUp
+                        },
+                        if reverse {
+                            "改为升序"
+                        } else {
+                            "改为降序"
+                        },
+                    )
+                    .on_click(cx.listener(move |table, _, _, cx| {
+                        let d = table.delegate_mut();
+                        d.order = Some((key, !reverse));
+                        d.sort();
+                        table.clear_selection(cx);
+                        cx.notify();
+                    })),
+                )
+                .into_any_element();
+        }
         let column = self.column(col_ix, cx);
         let right = column.align == TextAlign::Right;
         let focus = window
@@ -193,6 +277,12 @@ impl TableDelegate for RequestsTableDelegate {
             .test_support()
             .role(gpui_kit::Role::Button)
             .aria_label(column.name.clone())
+            .when(col_ix == 5, |header| {
+                header.aria_description("单位 tokens/s").tooltip(|w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new("输出速度（整次平均） · tokens/s")
+                        .build(w, cx)
+                })
+            })
             .track_focus(&focus.tab_index(0).tab_stop(true))
             .when(keyboard_focused, |d| d.bg(cx.theme().secondary_hover))
             .cursor_pointer()
@@ -215,8 +305,42 @@ impl TableDelegate for RequestsTableDelegate {
                 div()
                     .id(format!("requests-head-label-{col_ix}"))
                     .test_support()
-                    .child(column.name),
+                    .when(right, |d| d.w_full().text_right())
+                    .flex()
+                    .items_center()
+                    .when(right, |d| d.justify_end())
+                    .gap_1()
+                    .child(if col_ix == 5 {
+                        "整次平均".into()
+                    } else {
+                        column.name
+                    })
+                    .when(col_ix == 5, |row| {
+                        row.child(
+                            div()
+                                .id("requests-rate-unit")
+                                .test_support()
+                                .aria_label("tokens/s")
+                                .whitespace_nowrap()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child("tokens/s"),
+                        )
+                    })
+                    .when_some(
+                        self.order.filter(|(i, _)| *i == col_ix),
+                        |row, (_, desc)| {
+                            row.child(
+                                gpui_kit::component::Icon::from(if desc {
+                                    IconName::ChevronDown
+                                } else {
+                                    IconName::ChevronUp
+                                })
+                                .size(px(14.)),
+                            )
+                        },
+                    ),
             )
+            .into_any_element()
     }
 
     fn render_tr(
@@ -225,7 +349,13 @@ impl TableDelegate for RequestsTableDelegate {
         _window: &mut Window,
         _cx: &mut Context<TableState<Self>>,
     ) -> Stateful<Div> {
-        div().id(format!("requests-row-{row_ix}")).h(px(34.))
+        div()
+            .id(format!("requests-row-{row_ix}"))
+            .h(if self.summary_width.is_some() {
+                theme::metric(_cx, 60., 54.)
+            } else {
+                px(34.)
+            })
     }
 
     fn render_td(
@@ -239,6 +369,50 @@ impl TableDelegate for RequestsTableDelegate {
             return div().id("requests-cell-missing").test_support();
         };
         let mono = cx.theme().mono_font_family.clone();
+        let time = crate::usage::request_time(row.at_ms, Some(self.now));
+        let precise = crate::usage::request_time(row.at_ms, None);
+        if self.summary_width.is_some() {
+            let detail = format!("{} · 耗时 {}", time, row.short_ms(false));
+            let full = format!(
+                "{precise} · {} · {} · 首字 {} · 耗时 {} · {}",
+                row.model,
+                row.result,
+                row.first_token,
+                row.duration,
+                row.request_id.as_deref().unwrap_or("未记录请求 ID")
+            );
+            return div()
+                .id(format!("requests-summary-row-{row_ix}"))
+                .test_support()
+                .aria_label(full.clone())
+                .flex()
+                .flex_col()
+                .w_full()
+                .min_w_0()
+                .child(
+                    h_flex()
+                        .gap_2()
+                        .text_sm()
+                        .child(div().flex_1().truncate().child(row.model.clone()))
+                        .child(
+                            div()
+                                .flex_shrink_0()
+                                .text_color(theme::tone_color(result_tone(&row.result), cx.theme()))
+                                .child(row.result.clone()),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_xs()
+                        .font_family(mono)
+                        .text_color(cx.theme().muted_foreground)
+                        .truncate()
+                        .child(detail),
+                )
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
+                });
+        }
         match col_ix {
             0 => div()
                 .id(format!("requests-cell-{row_ix}-{col_ix}"))
@@ -251,7 +425,10 @@ impl TableDelegate for RequestsTableDelegate {
                 .font_family(mono)
                 .text_xs()
                 .text_color(cx.theme().muted_foreground)
-                .child(row.at.clone()),
+                .child(time)
+                .tooltip(move |w, cx| {
+                    gpui_kit::component::tooltip::Tooltip::new(precise.clone()).build(w, cx)
+                }),
             1 => div()
                 .id(format!("requests-cell-{row_ix}-{col_ix}"))
                 .test_support()
@@ -264,12 +441,7 @@ impl TableDelegate for RequestsTableDelegate {
                 .text_color(cx.theme().foreground)
                 .child(row.model.clone()),
             2 => {
-                let result_tone = match row.result.as_str() {
-                    "成功" => Tone::Good,
-                    "失败" => Tone::Bad,
-                    "截断" | "已取消" | "客户端断开" => Tone::Warn,
-                    _ => Tone::Neutral,
-                };
+                let result_tone = result_tone(&row.result);
                 let pill_bg = theme::heat_tint(result_tone, cx.theme());
                 let pill_fg = theme::tone_color(result_tone, cx.theme());
                 div()
@@ -310,7 +482,8 @@ impl TableDelegate for RequestsTableDelegate {
                         Some(tone) => theme::tone_color(tone, cx.theme()),
                         None => cx.theme().foreground,
                     })
-                    .child(row.first_token.clone());
+                    .text_right()
+                    .child(row.short_ms(true));
                 if let Some(tone) = heat {
                     cell = cell.bg(theme::heat_tint(tone, cx.theme()));
                 }
@@ -342,11 +515,21 @@ impl TableDelegate for RequestsTableDelegate {
     fn cell_label(&self, row_ix: usize, col_ix: usize, _: &App) -> Option<SharedString> {
         let row = self.rows.get(row_ix)?;
         Some(match col_ix {
-            0 => row.at.clone().into(),
+            0 => crate::usage::request_time(row.at_ms, None).into(),
             1 => row.model.clone().into(),
             2 => row.result.clone().into(),
             3 => row.first_token.clone().into(),
-            4..=6 => row.measure(col_ix).into(),
+            4 => row.duration.clone().into(),
+            5 => row
+                .speed_raw
+                .map(|_| format!("{} tokens/s", row.measure(5)))
+                .unwrap_or_else(|| "—".into())
+                .into(),
+            6 => row
+                .tokens_raw
+                .map(|v| v.to_string())
+                .unwrap_or_else(|| "—".into())
+                .into(),
             _ => row.request_id.clone().unwrap_or_else(|| "—".into()).into(),
         })
     }
@@ -451,6 +634,7 @@ pub struct RequestsPage {
     filters_open: bool,
     search_open: bool,
     view: RequestPage,
+    last_read: Option<String>,
     detail: Option<DetailState>,
     leaving: Option<(std::time::Instant, DetailState)>,
     chart_open: bool,
@@ -506,6 +690,7 @@ impl RequestsPage {
             filters_open: false,
             search_open: false,
             view: empty_page(),
+            last_read: None,
             detail: None,
             leaving: None,
             chart_open: !config.settings.request_chart_collapsed.unwrap_or(false),
@@ -577,6 +762,15 @@ impl RequestsPage {
 
     /// Reads the current filter's first page again. The overview failure signal
     /// calls this before navigating; tests use it to drive one read at a time.
+    pub(crate) fn discard_records(&mut self, cx: &mut Context<Self>) {
+        self.sources.nav.discard_displayed();
+        self.leaving = None;
+        self.detail = None;
+        self.view = empty_page();
+        self.last_read = None;
+        self.refresh_now(cx);
+    }
+
     pub fn refresh_now(&mut self, cx: &mut Context<Self>) {
         self.fixed_clock = false;
         let now = Utc::now().timestamp_millis();
@@ -854,6 +1048,8 @@ impl RequestsPage {
         let read = Arc::new(read);
         self.leaving = None;
         self.detail = Some(DetailState {
+            technical_open: false,
+            logs_open: false,
             scroll: ScrollHandle::new(),
             opened: std::time::Instant::now(),
             read: Arc::clone(&read),
@@ -996,6 +1192,7 @@ impl RequestsPage {
         self.query = QueryState::Idle;
         match outcome {
             RequestReadOutcome::Replaced { reset_scroll } => {
+                self.last_read = Some(chrono::Local::now().format("%H:%M:%S").to_string());
                 self.failure = None;
                 self.sync_page(cx);
                 if reset_scroll {
@@ -1087,6 +1284,7 @@ impl RequestsPage {
         let rows = self.sources.nav.rows().to_vec();
         if let Some(table) = &self.table {
             table.update(cx, |table, _| {
+                table.delegate_mut().now = self.now;
                 if table.delegate().order.is_some() || table.delegate().rows != rows {
                     table.delegate_mut().rows = rows;
                     table.delegate_mut().sort();
@@ -1107,7 +1305,7 @@ impl RequestsPage {
         });
         let subscription =
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
+                if matches!(event, InputEvent::Change) && !input.read(cx).is_composing() {
                     let keyword = input.read(cx).value().to_string();
                     this.set_keyword_filter(&keyword, cx);
                 }
@@ -1117,8 +1315,19 @@ impl RequestsPage {
     }
 
     fn ensure_table(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let width = window.viewport_size().width;
+        let summary_width = (width < theme::metric(cx, 840., 840.)).then(|| {
+            let rail = if width < px(theme::SIDEBAR_COLLAPSE_WIDTH) {
+                theme::metric(cx, theme::SIDEBAR_ICON_WIDTH, theme::SIDEBAR_ICON_WIDTH)
+            } else {
+                theme::metric(cx, 256., 256.)
+            };
+            (width - rail - theme::metric(cx, 104., 86.)).max(px(225.))
+        });
         if self.table.is_none() {
             let delegate = RequestsTableDelegate {
+                summary_width,
+                now: self.now,
                 order: None,
                 rows: self.sources.nav.rows().to_vec(),
                 page: Some(cx.entity().downgrade()),
@@ -1151,7 +1360,12 @@ impl RequestsPage {
         }
         let rows = self.sources.nav.rows().to_vec();
         if let Some(table) = &self.table {
-            table.update(cx, |table, _| {
+            table.update(cx, |table, cx| {
+                table.delegate_mut().now = self.now;
+                if table.delegate().summary_width != summary_width {
+                    table.delegate_mut().summary_width = summary_width;
+                    table.refresh(cx);
+                }
                 if table.delegate().order.is_some() || table.delegate().rows != rows {
                     table.delegate_mut().rows = rows;
                     table.delegate_mut().sort();
@@ -1189,7 +1403,7 @@ impl RequestsPage {
             .into_any_element()
     }
 
-    fn analysis_card(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
+    fn analysis_card(&self, narrow: bool, short: bool, cx: &mut Context<Self>) -> AnyElement {
         let chart_open = self.chart_open;
         let speeds_open = self.model_speeds_open;
         let state_label = if chart_open { "已展开" } else { "已收起" };
@@ -1215,7 +1429,13 @@ impl RequestsPage {
         let speeds_toggle = Button::new("requests-model-speeds-toggle")
             .ghost()
             .compact()
-            .label(if speeds_open {
+            .icon(if speeds_open {
+                IconName::ChevronDown
+            } else {
+                IconName::ChevronRight
+            })
+            .label("按模型对比")
+            .accessibility_label(if speeds_open {
                 "收起按模型表"
             } else {
                 "展开按模型表"
@@ -1241,7 +1461,7 @@ impl RequestsPage {
         let mut card =
             SectionCard::new("requests-analysis", "请求分析").header_right(header_controls);
         if chart_open {
-            card = card.child(self.chart_body(narrow, cx));
+            card = card.child(self.chart_body(narrow, short, cx));
         }
         if speeds_open {
             card = card.child(self.model_speeds(narrow, cx));
@@ -1249,8 +1469,13 @@ impl RequestsPage {
         card.into_any_element()
     }
 
-    fn chart_body(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
-        let chart = self.view.chart.clone();
+    fn chart_body(&self, narrow: bool, short: bool, cx: &mut Context<Self>) -> AnyElement {
+        // 保留全天的横轴，尚未到来的时段不绘制、不参与悬停读数。
+        let points = &self.view.chart.points;
+        let samples = points
+            .iter()
+            .map_while(|point| point.request_count.map(|n| (point.label.clone(), n)))
+            .collect::<Vec<_>>();
         let series_color = cx.theme().chart_2;
         let mut body = v_flex()
             .id("requests-chart-body")
@@ -1275,7 +1500,7 @@ impl RequestsPage {
                             .child("请求趋势 · 所选范围"),
                     ),
             );
-        if chart.points.is_empty() {
+        if samples.is_empty() {
             body = body.child(
                 div()
                     .h(px(140.))
@@ -1292,10 +1517,9 @@ impl RequestsPage {
             );
         } else {
             // Count ticks must be integers. A spline can dip below zero beside a lone request.
-            let peak = chart
-                .points
+            let peak = samples
                 .iter()
-                .filter_map(|point| point.request_count)
+                .map(|(_, n)| *n)
                 .max()
                 .unwrap_or_default()
                 .max(1) as u64;
@@ -1307,7 +1531,7 @@ impl RequestsPage {
                     .id("requests-chart-chart")
                     .test_support()
                     .aria_label(format!("请求数，0 到 {upper}，每格 {step} 次"))
-                    .h(px(120.))
+                    .h(px(if short { 84. } else { 120. }))
                     .w_full()
                     .rounded_md()
                     .border_1()
@@ -1315,15 +1539,12 @@ impl RequestsPage {
                     .bg(cx.theme().background.opacity(0.45))
                     .p_2()
                     .child(
-                        AreaChart::new(chart.points)
+                        AreaChart::new(samples)
+                            .point_count(points.len())
                             .id("requests-chart-bars")
                             .accessibility_label("所选范围请求趋势")
-                            .x(|point: &crate::usage::RequestPoint| {
-                                SharedString::from(point.label.clone())
-                            })
-                            .y(|point: &crate::usage::RequestPoint| {
-                                point.request_count.unwrap_or(0) as f64
-                            })
+                            .x(|(label, _)| SharedString::from(label.clone()))
+                            .y(|(_, n)| *n as f64)
                             .name("请求数")
                             .stroke(series_color)
                             .fill(linear_gradient(
@@ -1373,7 +1594,7 @@ impl RequestsPage {
                 let speed_text = if matches!(speed.speed.as_str(), "暂无" | "—" | "-") {
                     speed.speed.clone()
                 } else {
-                    format!("{} Token/秒", speed.speed)
+                    format!("{} tokens/s", speed.speed)
                 };
                 let rate = format!(
                     "输出速度（整次平均） {speed_text} · 首字耗时 {}",
@@ -1482,7 +1703,12 @@ impl RequestsPage {
         let rows = self.sources.nav.rows();
         let status_text = format!("已加载 {} 条", rows.len());
         let loading_earlier = self.sources.nav.loading_earlier();
-        let state_label = state_label(loading_earlier, &self.query);
+        let state_label = if self.query == QueryState::Failed && self.displayed_revision().is_none()
+        {
+            "读取失败"
+        } else {
+            state_label(loading_earlier, &self.query)
+        };
         let state_color = if self.query == QueryState::Failed {
             cx.theme().danger
         } else {
@@ -1516,7 +1742,9 @@ impl RequestsPage {
             parts.join(" · ")
         };
         let table_header_right = h_flex()
-            .gap_3()
+            .flex_wrap()
+            .min_w_0()
+            .gap_2()
             .items_center()
             .child(
                 div()
@@ -1544,7 +1772,16 @@ impl RequestsPage {
                     .text_xs()
                     .text_color(state_color)
                     .when(!state_label.is_empty() && state_label != "空闲", |line| {
-                        line.child(state_label)
+                        line.child(
+                            match self
+                                .last_read
+                                .as_ref()
+                                .filter(|_| self.query == QueryState::Failed)
+                            {
+                                Some(at) => format!("{state_label} · {at}"),
+                                None => state_label.to_owned(),
+                            },
+                        )
                     }),
             )
             .when(self.query == QueryState::Failed, |this| this.child(retry));
@@ -1561,7 +1798,9 @@ impl RequestsPage {
                 )
             })
             .when(
-                !self.view.message.is_empty() && self.view.coverage != Coverage::Complete,
+                !rows.is_empty()
+                    && !self.view.message.is_empty()
+                    && self.view.coverage != Coverage::Complete,
                 |this| {
                     this.child(
                         div()
@@ -1572,7 +1811,15 @@ impl RequestsPage {
                 },
             );
         if rows.is_empty() {
-            card = card.child(self.empty_state(cx));
+            if matches!(self.query, QueryState::Loading { .. }) {
+                card = card.child(crate::app::components::state_view::skeleton_loading(
+                    "requests-loading",
+                    "正在读取请求记录…",
+                    cx,
+                ));
+            } else if self.query == QueryState::Idle {
+                card = card.child(self.empty_state(cx));
+            }
         } else if let Some(table) = &self.table {
             let outer = self.scroll_handle.clone();
             let table_for_canvas = table.clone();
@@ -1632,12 +1879,16 @@ impl RequestsPage {
                     )
                     .child(
                         DataTable::new(table)
-                            .stripe(true)
+                            .stripe(false)
                             .bordered(false)
                             .scroll_bounce(false)
-                            // Match render_tr's existing 34 px rows in the virtual
-                            // list as well. Its 32 px default shortens the scroll range.
-                            .with_size(ComponentSize::Size(px(34.)))
+                            .with_size(ComponentSize::Size(
+                                if table.read(cx).delegate().summary_width.is_some() {
+                                    theme::metric(cx, 60., 54.)
+                                } else {
+                                    px(34.)
+                                },
+                            ))
                             .header_row_height(px(32.))
                             .accessibility_label("请求列表"),
                     ),
@@ -1660,7 +1911,7 @@ impl RequestsPage {
             })
             .secondary();
         let refresh = self.refresh_action("requests-empty-refresh", cx);
-        let message = if self.view.message.is_empty() {
+        let mut message = if self.view.message.is_empty() {
             "所选范围没有请求记录。".to_string()
         } else {
             self.view.message.clone()
@@ -1675,6 +1926,12 @@ impl RequestsPage {
         } else {
             crate::app::components::state_view::EmptyKind::NoData
         };
+        let filtered = matches!(kind, crate::app::components::state_view::EmptyKind::NoMatch);
+        if filtered {
+            message = "没有符合当前条件的请求。可清除筛选后再试。".into();
+        } else if self.view.coverage == Coverage::Empty {
+            message = "暂无请求。请在总览复制模型 API 地址，配置客户端并发送一次请求。".into();
+        }
         crate::app::components::state_view::empty_state(
             "requests-empty",
             "空态",
@@ -1683,7 +1940,18 @@ impl RequestsPage {
             Some(
                 h_flex()
                     .gap_2()
-                    .child(expand)
+                    .flex_wrap()
+                    .when(filtered, |actions| {
+                        actions.child(
+                            Button::new("requests-empty-clear")
+                                .small()
+                                .label("清除筛选")
+                                .on_click(cx.listener(|p, _, w, cx| p.clear_filters(w, cx))),
+                        )
+                    })
+                    .when(self.filters.range != Range::All, |actions| {
+                        actions.child(expand)
+                    })
                     .child(refresh)
                     .into_any_element(),
             ),
@@ -1692,10 +1960,6 @@ impl RequestsPage {
     }
 
     fn expand_range(&mut self, cx: &mut Context<Self>) {
-        if self.filters.range == Range::All {
-            self.refresh_now(cx);
-            return;
-        }
         self.filters.range = Range::All;
         self.query_now(self.now, cx);
     }
@@ -1760,10 +2024,38 @@ impl RequestsPage {
     fn detail_logs_header(
         &self,
         detail: &DetailState,
-        row: &RequestRow,
-        label: String,
+        collapsible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let label = detail
+            .logs
+            .as_ref()
+            .map(RequestLogs::label)
+            .unwrap_or_else(|| "原始日志".into());
+        let heading = if collapsible {
+            Button::new("request-logs-toggle")
+                .ghost()
+                .compact()
+                .icon(if detail.logs_open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .label(label.clone())
+                .on_click(cx.listener(|page, _, _, cx| {
+                    if let Some(detail) = page.detail.as_mut() {
+                        detail.logs_open = !detail.logs_open;
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .text_sm()
+                .font_medium()
+                .child(label.clone())
+                .into_any_element()
+        };
         let mut header = h_flex()
             .flex_wrap()
             .justify_between()
@@ -1773,12 +2065,10 @@ impl RequestsPage {
                 div()
                     .id("requests-drawer-logs-label")
                     .test_support()
-                    .aria_label(label.clone())
-                    .text_sm()
-                    .font_medium()
-                    .child(label),
+                    .aria_label(label)
+                    .child(heading),
             );
-        let can_reread = request_id_is_linkable(row.request_id.as_deref())
+        let can_reread = request_id_is_linkable(detail.read.row.request_id.as_deref())
             && detail.logs.as_ref().map_or(true, RequestLogs::can_reread);
         if can_reread {
             header = header.child(
@@ -1810,106 +2100,47 @@ impl RequestsPage {
             }
             (detail, "requests-drawer-leaving", Some(*start))
         };
-        let row = &detail.read.row;
-        let detail_view = request_detail(row, detail.logs.as_ref());
-        let mut children: Vec<AnyElement> = Vec::new();
-        children.push(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .flex_wrap()
-                .gap_1()
-                .child(div().font_semibold().child(row.result.clone()))
-                .child(detail.diagnostic.clone())
-                .into_any_element(),
-        );
-        let request_id = row.request_id.clone().unwrap_or_else(|| "—".to_string());
-        let mut id_row = h_flex()
-            .id("requests-drawer-request-id")
-            .test_support()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("请求 ID"),
-            )
-            .child(
-                div()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_sm()
-                    .child(request_id),
-            );
-        if let Some(copy) = &detail.copy {
-            id_row = id_row.child(copy.clone());
-        }
-        if let Some(id) = row
-            .request_id
-            .clone()
-            .filter(|id| request_id_is_linkable(Some(id.as_str())))
-        {
-            children.push(
-                Button::new("request-related-logs")
-                    .compact()
-                    .label("关联日志")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(crate::app::evidence::Target::History(id.clone()))
-                    }))
-                    .secondary()
-                    .into_any_element(),
-            );
-        }
-        children.push(id_row.into_any_element());
-        children.push(
-            div()
-                .id("requests-drawer-metrics")
-                .aria_label(detail_view.body.clone())
+        let mut children = vec![detail::content(detail, cx)];
+        // 缺失、读取失败、数据损坏及保留上次结果的说明必须始终可见。
+        let result = detail.logs.as_ref();
+        let collapsible = detail.logs_read.is_none()
+            && result.is_some_and(|logs| {
+                logs.state == crate::usage::RequestLogsState::Ready && !logs.lines.is_empty()
+            });
+        let message = result
+            .map_or("正在读取关联运行日志…", |logs| {
+                logs.message.as_str()
+            })
+            .to_owned();
+        let logs = v_flex().id("requests-drawer-logs").test_support().child(
+            v_flex()
+                .id("requests-drawer-logs-message")
                 .test_support()
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_sm()
-                .child(detail_view.body)
-                .into_any_element(),
-        );
-        let logs = match detail.logs.as_ref() {
-            Some(logs) => v_flex()
-                .id("requests-drawer-logs")
-                .test_support()
+                .aria_label(message.clone())
                 .gap_2()
-                .child(self.detail_logs_header(detail, row, detail_view.log_label.clone(), cx))
-                .child(
-                    div()
-                        .id("requests-drawer-logs-message")
-                        .test_support()
-                        .aria_label(logs.message.clone())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(logs.message.clone()),
-                )
-                .when(!logs.lines.is_empty(), |this| {
-                    this.child(
+                .child(self.detail_logs_header(detail, collapsible, cx))
+                .when(!collapsible || detail.logs_open, |body| {
+                    body.child(
                         div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_sm()
-                            .child(logs.lines.join("\n")),
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(message),
+                    )
+                    .when_some(
+                        result.filter(|logs| !logs.lines.is_empty()),
+                        |body, logs| {
+                            body.child(
+                                div()
+                                    .id("request-log-lines")
+                                    .test_support()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_sm()
+                                    .child(logs.lines.join("\n")),
+                            )
+                        },
                     )
                 }),
-            None => v_flex()
-                .id("requests-drawer-logs")
-                .test_support()
-                .gap_2()
-                .child(self.detail_logs_header(detail, row, detail_view.log_label.clone(), cx))
-                .child(
-                    div()
-                        .id("requests-drawer-logs-message")
-                        .test_support()
-                        .aria_label(detail_view.log_note.clone())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(detail_view.log_note),
-                ),
-        };
+        );
         if exit.is_none() {
             if let Some(body) = self.capture_section(detail, cx) {
                 children.push(body);
@@ -1920,7 +2151,7 @@ impl RequestsPage {
         Some(
             Drawer::new(id, "请求详情", &detail.scroll)
                 .opened(detail.opened, exit)
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, cx| {
                     if let Some(this) = weak.upgrade() {
                         this.update(cx, |this, cx| this.close_detail(cx));
                     }
@@ -2231,16 +2462,20 @@ impl Render for RequestsPage {
             "条",
             cx.listener(|page, _, _, cx| page.export_csv(cx)),
         );
+        let narrow = window.viewport_size().width < crate::app::theme::metric(cx, 840., 840.);
         let actions = h_flex()
             .gap_1()
             .flex_wrap()
-            .child(self.filter_actions(cx))
+            .child(self.filter_actions(narrow, cx))
             .child(export)
             .child(refresh);
-        let filters = self.filters_card(cx);
-        let narrow = window.viewport_size().width < crate::app::theme::metric(cx, 840., 840.);
+        let filters = self.filters_card(narrow, cx);
         let kpis = self.kpi_row(narrow);
-        let analysis = self.analysis_card(narrow, cx);
+        let analysis = self.analysis_card(
+            narrow,
+            window.viewport_size().height < theme::metric(cx, 710., 660.),
+            cx,
+        );
         // The rendered drawer owns the wheel until its final frame, including exit.
         let drawer = self.drawer(window, cx);
         let table = self.table_card(drawer.is_some(), cx);
@@ -2248,7 +2483,7 @@ impl Render for RequestsPage {
 
         let body = v_flex()
             .w_full()
-            .gap_3()
+            .gap(theme::section_gap(cx))
             .when_some(notice, |this, notice| {
                 this.child(SelectableNotice::new(
                     "requests-notice",
@@ -2257,8 +2492,15 @@ impl Render for RequestsPage {
                 ))
             })
             .child(filters)
-            .child(SectionCard::new("requests-summary", "所选范围").child(kpis))
-            .child(analysis)
+            .when(
+                !self.sources.nav.rows().is_empty()
+                    || (self.displayed_revision().is_some()
+                        && self.view.coverage == Coverage::Partial),
+                |body| {
+                    body.child(SectionCard::new("requests-summary", "所选范围").child(kpis))
+                        .child(analysis)
+                },
+            )
             .child(table);
         // The table takes vertical wheel input in capture, before bubble.
         // Register our listener first without taking pointer clicks.
@@ -2307,7 +2549,7 @@ impl Render for RequestsPage {
             .min_h_0()
             .child(
                 div()
-                    .px_5()
+                    .px(crate::app::theme::page_margin(cx))
                     .pt_4()
                     .pb_2()
                     .border_b_1()
@@ -2330,7 +2572,7 @@ impl Render for RequestsPage {
                             .w_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll_handle)
-                            .px_5()
+                            .px(crate::app::theme::page_margin(cx))
                             .pb_5()
                             .pt_2()
                             .child(body),

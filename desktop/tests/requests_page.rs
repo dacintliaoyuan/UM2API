@@ -893,18 +893,18 @@ fn the_request_rows_and_the_virtual_list_use_the_same_pitch(cx: &mut TestAppCont
 fn request_table_empty_state_leaves_the_page_scrolling(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-table-wheel-empty");
-    let (mut window, _page) = open_table_page(cx, &dir, 600., 0);
+    let (mut window, _page) = open_table_page(cx, &dir, 230., 0);
     assert!(
         window.update(|window, _| window.try_find("requests-table").is_none()),
         "空表不渲染表格主体"
     );
     let summary_top = |window: &mut VisualTestContext| {
-        window.update(|window, _| window.find("requests-summary").bounds().top())
+        window.update(|window, _| window.find("requests-empty").bounds().top())
     };
     let before = summary_top(&mut window);
     scroll_at(
         &mut window,
-        point(px(530.), px(320.)),
+        point(px(530.), px(189.)),
         ScrollDelta::Pixels(point(px(0.), px(-40.))),
     );
     assert_eq!(
@@ -1350,6 +1350,92 @@ fn drawer_scrim_consumes_the_full_click_before_the_next_row_can_open(cx: &mut Te
     window.simulate_click(b, Default::default());
     render(&mut window);
     window.update(|_, cx| assert_eq!(page.read(cx).detail_request_id(), Some(REQUEST_B)));
+}
+
+#[gpui_kit::test]
+fn timeout_explains_the_failure_before_the_request_id_and_keeps_the_code_on_demand(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    // 固定面板宽度，避免文字在滑入途中换行，改变按钮的点击位置。
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let dir = TempDir::new("requests-timeout-detail");
+    let data = sources(&dir);
+    let mut timeout = ledger_row(
+        &beijing(noon_ms(), 1),
+        "fixture-model",
+        "upstream_first_byte_timeout",
+        REQUEST_A,
+    );
+    timeout["duration_ms"] = json!(120639);
+    timeout["first_token_ms"] = Value::Null;
+    timeout["output_tokens"] = json!(0);
+    timeout["total_tokens"] = json!(10);
+    write_rows(&data.ledger, &[timeout]);
+    write_log(
+        &data.history_log,
+        &[log_row(&beijing(noon_ms(), 1), REQUEST_A, "timeout-event")],
+    );
+    let (mut window, page, _) = open_page(cx, services(&dir), data);
+    refresh(&mut window, &page);
+    click(&mut window, "requests-row-0");
+    render(&mut window);
+    window.update(|w, _| {
+        let reason = w.find("request-outcome");
+        assert!(reason.visible());
+        assert_eq!(reason.label(), Some("上游响应超时"));
+        assert!(reason.bounds().bottom() <= w.find("requests-drawer-request-id").bounds().top());
+        assert!(w
+            .find("request-next-step")
+            .label()
+            .unwrap()
+            .contains("稍后重试"));
+        assert!(w
+            .find("request-duration")
+            .label()
+            .unwrap()
+            .contains("120,639 ms"));
+        assert_eq!(w.find("request-related-logs").label(), Some("查看关联日志"));
+        assert!(w.try_find("request-error-code").is_none());
+    });
+    window.update(|w, cx| {
+        assert!(w.find("request-logs-toggle").visible());
+        assert!(w.try_find("request-log-lines").is_none());
+        assert!(page
+            .read(cx)
+            .detail_diagnostic_text(cx)
+            .unwrap()
+            .contains("timeout-event"));
+    });
+    click(&mut window, "request-logs-toggle");
+    window.update(|w, _| assert!(w.find("request-log-lines").visible()));
+    click(&mut window, "request-technical-toggle");
+    window.update(|w, cx| {
+        assert_eq!(
+            w.find("request-error-code").label(),
+            Some("upstream_first_byte_timeout")
+        );
+        assert!(page
+            .read(cx)
+            .detail_diagnostic_text(cx)
+            .unwrap()
+            .contains("upstream_first_byte_timeout"));
+        assert!(w
+            .find("request-retries")
+            .label()
+            .unwrap()
+            .contains("没有记录到重试"));
+    });
+    click(&mut window, "requests-drawer-close");
+    click(&mut window, "requests-row-0");
+    window.update(|w, _| assert!(w.try_find("request-error-code").is_none()));
+    window.update(|w, cx| w.press("escape", cx));
+    render(&mut window);
+    window.update(|w, cx| {
+        assert!(w.try_find("requests-drawer").is_none());
+        assert!(page.read(cx).detail_request_id().is_none());
+        assert!(w.find("requests-row-0").visible());
+    });
 }
 
 #[gpui_kit::test]
@@ -1989,6 +2075,10 @@ fn the_status_line_counts_loaded_rows_and_empty_hides_the_footer(cx: &mut TestAp
             "the empty footer must take zero height, not just be invisible"
         );
         assert!(window.find("requests-empty").visible());
+        assert!(
+            window.try_find("requests-summary").is_none(),
+            "确认空数据后收起指标"
+        );
         assert_eq!(
             window.find("requests-empty-expand").label(),
             Some("扩大时间范围")
@@ -2005,6 +2095,10 @@ fn the_status_line_counts_loaded_rows_and_empty_hides_the_footer(cx: &mut TestAp
     window.update(|window, cx| {
         assert_eq!(page.read(cx).filters().range, Range::All);
         assert!(window.find("requests-empty").visible());
+        assert!(
+            window.try_find("requests-empty-expand").is_none(),
+            "已经查询全部时间时，扩大时间范围没有效果"
+        );
         assert!(!window.find("requests-pagination").visible());
     });
 
@@ -2056,7 +2150,6 @@ fn keyword_filters_the_same_page_snapshot(cx: &mut TestAppContext) {
     let (mut window, page, _) = open_page(cx, services, sources);
     refresh(&mut window, &page);
 
-    click(&mut window, "requests-search");
     click(&mut window, "requests-keyword");
     window.update(|window, cx| window.input("alpha", cx));
     window.cx.run_until_parked();
@@ -2612,6 +2705,7 @@ fn narrow_diagnostics_keep_per_model_readings_under_their_own_label(cx: &mut Tes
         assert_eq!(total.top(), latency.top(), "窄窗第一行三个指标");
         assert!(speed.top() >= total.bottom());
         assert!(speed.bottom() < px(420.), "窄窗首屏应看见五个指标");
+        assert!(w.find("requests-summary-row-0").bounds().right() <= px(540.));
         let row = w.find("requests-model-speed-0");
         let values = w.find("requests-model-readings-0");
         assert!(values.bounds().top() > row.bounds().top());
@@ -2658,8 +2752,8 @@ fn filtering_requests_updates_readings_without_flashing_the_card_background(
         window.update(|w, cx| theme::apply_theme_mode(mode, Some(w), cx));
         render(&mut window);
         for (result, total, failures, duration) in [
-            ("requests-result-failed", "1", "1", "7,100 ms"),
-            ("requests-result-success", "2", "0", "1,000 ms"),
+            ("requests-result-failed", "1", "1", "7.1 s"),
+            ("requests-result-success", "2", "0", "1 s"),
         ] {
             click(&mut window, "requests-result-menu");
             click(&mut window, result);
@@ -2680,11 +2774,11 @@ fn filtering_requests_updates_readings_without_flashing_the_card_background(
                         .find(|quad| quad.bounds == bounds)
                         .and_then(|quad| quad.background.as_solid());
                     let expected = if key == "failed" && failures != "0" {
-                        theme::heat_tint(Tone::Bad, cx.theme())
+                        Some(theme::heat_tint(Tone::Bad, cx.theme()))
                     } else {
-                        cx.theme().background.opacity(0.45)
+                        None
                     };
-                    assert_eq!(color, Some(expected), "{mode:?} / {result} / {key}");
+                    assert_eq!(color, expected, "{mode:?} / {result} / {key}");
                 }
             });
         }
@@ -2725,7 +2819,7 @@ fn diagnostics_metrics_cover_the_whole_filter_and_ignore_missing_durations(
         );
         assert_eq!(cards[0].value, "62");
         assert_eq!(cards[1].value, "1");
-        assert_eq!(cards[2].value, "1,100 ms");
+        assert_eq!(cards[2].value, "1.1 s");
         assert!(cards[2].detail.contains("61"));
         assert_eq!(
             window.find("requests-kpi-duration").label(),
@@ -2750,7 +2844,7 @@ fn diagnostics_metrics_cover_the_whole_filter_and_ignore_missing_durations(
     click(&mut window, "requests-result-menu");
     click(&mut window, "requests-result-failed");
     render(&mut window);
-    window.update(|_, cx| assert_eq!(page.read(cx).kpi_cards()[2].value, "7,100 ms"));
+    window.update(|_, cx| assert_eq!(page.read(cx).kpi_cards()[2].value, "7.1 s"));
 }
 
 #[gpui_kit::test]
@@ -2997,12 +3091,13 @@ fn active_filters_survive_collapsing_and_can_be_removed_one_at_a_time(cx: &mut T
             ledger_row(&beijing(noon_ms(), 2), "beta", "ok", REQUEST_B),
         ],
     );
-    let (mut window, page, _) = open_page(cx, services(&dir), data);
+    let (mut window, page, handle) = open_page(cx, services(&dir), data);
     refresh(&mut window, &page);
     render(&mut window);
     window.update(|w, _| {
         assert!(w.try_find("requests-result-failed").is_none());
-        assert!(w.try_find("requests-keyword").is_none());
+        assert!(w.find("requests-keyword").visible());
+        assert!(w.try_find("requests-search").is_none());
         assert!(w.try_find("requests-model-menu").is_none());
         assert_eq!(w.find("requests-filter").label(), Some("筛选请求"));
         assert_eq!(
@@ -3011,6 +3106,11 @@ fn active_filters_survive_collapsing_and_can_be_removed_one_at_a_time(cx: &mut T
         );
         assert_eq!(w.find("requests-refresh").label(), Some("刷新请求列表"));
     });
+    window
+        .cx
+        .simulate_window_resize(handle, size(px(760.), px(1550.)));
+    render(&mut window);
+    assert!(window.update(|w, _| w.try_find("requests-keyword").is_none()));
     click(&mut window, "requests-result-menu");
     click(&mut window, "requests-result-failed");
     render(&mut window);
@@ -3142,7 +3242,7 @@ fn requests_first_screen_shows_rows_and_persists_chart_and_model_table_independe
     click(&mut window, "requests-model-menu");
     click(&mut window, "requests-model-0");
     render(&mut window);
-    click(&mut window, "requests-search");
+    click(&mut window, "requests-keyword");
     window.update(|w, cx| w.input("model", cx));
     render(&mut window);
     window.update(|w, _| {
@@ -3170,6 +3270,10 @@ fn requests_first_screen_shows_rows_and_persists_chart_and_model_table_independe
             w.find("requests-sort-5").label(),
             Some("输出速度（整次平均）")
         );
+        assert_eq!(w.find("requests-rate-unit").label(), Some("tokens/s"));
+        let speed = w.find("requests-sort-5").bounds();
+        let unit = w.find("requests-rate-unit").bounds();
+        assert!(unit.left() >= speed.left() && unit.right() <= speed.right());
         let mut reached_sort = false;
         for _ in 0..80 {
             w.press("tab", cx);
@@ -3212,4 +3316,69 @@ fn requests_first_screen_shows_rows_and_persists_chart_and_model_table_independe
         window.update(|_, cx| page.read(cx).detail_request_id().map(str::to_string));
     assert_eq!(first_after_enter.as_deref(), Some(REQUEST_A));
     assert_eq!(first_after_space.as_deref(), Some(REQUEST_B));
+}
+
+#[gpui_kit::test]
+fn initial_failure_does_not_claim_an_old_snapshot(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("first-query-failure");
+    let data = sources(&dir);
+    std::fs::create_dir_all(&data.ledger).unwrap();
+    let (mut window, page, _) = open_page(cx, services(&dir), data);
+    refresh(&mut window, &page);
+    window.update(|w, _| {
+        assert_eq!(w.find("requests-state").label(), Some("读取失败"));
+        assert!(w.try_find("requests-empty").is_none());
+        assert!(w.find("requests-retry").visible());
+    });
+}
+
+#[gpui_kit::test]
+fn model_menu_keyboard_filter_stays_local_until_selection(cx: &mut TestAppContext) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("picker-scope");
+    let data = sources(&dir);
+    let rows = (0..11)
+        .map(|i| {
+            ledger_row(
+                &beijing(noon_ms(), i),
+                &format!("fixture-{i:02}"),
+                "ok",
+                &format!("{i:032x}"),
+            )
+        })
+        .collect::<Vec<_>>();
+    write_rows(&data.ledger, &rows);
+    let (mut window, page, _) = open_page(cx, services(&dir), data);
+    refresh(&mut window, &page);
+    click(&mut window, "requests-filter");
+    click(&mut window, "requests-model-menu");
+    window.update(|w, cx| {
+        assert!(w.find("requests-model-search").visible());
+        w.input("fixture-09", cx);
+    });
+    render(&mut window);
+    window.update(|w, cx| {
+        assert!(page.read(cx).filters().keyword.is_empty());
+        assert!(page.read(cx).filters().model.is_empty());
+        assert_eq!(page.read(cx).rows().len(), 11);
+        w.press("escape", cx);
+        w.render_frame(cx);
+        assert!(w.try_find("requests-model-search").is_none());
+    });
+    click(&mut window, "requests-model-menu");
+    window.update(|w, cx| w.input("fixture-0", cx));
+    render(&mut window);
+    window.update(|w, cx| {
+        w.press("down", cx);
+        w.render_frame(cx);
+        w.press("enter", cx);
+    });
+    render(&mut window);
+    window.update(|w, cx| {
+        assert!(w.try_find("requests-model-search").is_none());
+        assert_eq!(page.read(cx).filters().model, "fixture-01");
+        assert!(page.read(cx).filters().keyword.is_empty());
+        assert_eq!(page.read(cx).rows().len(), 1);
+    });
 }

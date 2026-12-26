@@ -440,7 +440,7 @@ fn parse_settings(
         let (updated, warnings) =
             config::parse_retention(&json!({"retention": value}), current.retention.clone());
         if !warnings.is_empty() {
-            return Err("保留天数须为 1–3650 或长期（null），临时正文须为 1–720 小时".into());
+            return Err("保留天数须为 1–3650 d 或长期（null），临时正文须为 1–720 h".into());
         }
         candidate.retention = updated;
     }
@@ -673,7 +673,7 @@ fn differences(current: &DesktopConfig, candidate: &DesktopConfig) -> Vec<Change
     }
     let before = &current.retention;
     let after = &candidate.retention;
-    let days = |value: Option<u32>| value.map_or_else(|| "长期".into(), |n| format!("{n} 天"));
+    let days = |value: Option<u32>| value.map_or_else(|| "长期".into(), |n| format!("{n} d"));
     for (label, from, to) in [
         (
             "用量账本",
@@ -697,8 +697,8 @@ fn differences(current: &DesktopConfig, candidate: &DesktopConfig) -> Vec<Change
     }
     push(
         "临时正文保留期限",
-        format!("{} 小时", before.content_capture_hours),
-        format!("{} 小时", after.content_capture_hours),
+        format!("{} h", before.content_capture_hours),
+        format!("{} h", after.content_capture_hours),
     );
     let current_limits = current.settings.gateway_limits;
     let imported_limits = candidate.settings.gateway_limits;
@@ -714,18 +714,18 @@ fn differences(current: &DesktopConfig, candidate: &DesktopConfig) -> Vec<Change
     );
     push(
         "网关首字超时",
-        current_limits.first.to_string(),
-        imported_limits.first.to_string(),
+        format!("{} s", current_limits.first),
+        format!("{} s", imported_limits.first),
     );
     push(
         "网关流式空闲超时",
-        current_limits.silence.to_string(),
-        imported_limits.silence.to_string(),
+        format!("{} s", current_limits.silence),
+        format!("{} s", imported_limits.silence),
     );
     push(
         "网关请求总超时",
-        current_limits.total.to_string(),
-        imported_limits.total.to_string(),
+        format!("{} s", current_limits.total),
+        format!("{} s", imported_limits.total),
     );
     push(
         "异常退出后恢复",
@@ -879,7 +879,7 @@ fn format_auto_refresh(value: AutoRefresh) -> String {
     if value == AutoRefresh::Off {
         "关闭".to_string()
     } else {
-        format!("{} 秒", value.seconds())
+        format!("{} s", value.seconds())
     }
 }
 

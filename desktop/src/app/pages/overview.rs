@@ -19,7 +19,7 @@ pub(crate) use protection::Operation;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{h_flex, v_flex};
+use gpui_kit::component::{h_flex, v_flex, IconName};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, WindowExt as _};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
@@ -159,19 +159,8 @@ struct LedgerSnapshot {
 }
 
 fn mask_future_today_buckets(usage: &mut UsageView, range: Range, now_ms: i64) {
-    if range != Range::Today || usage.buckets.len() != 24 {
-        return;
-    }
-    let Some(now) = chrono::DateTime::from_timestamp_millis(now_ms) else {
-        return;
-    };
-    let current_hour = ((now + chrono::Duration::hours(8)).format("%H").to_string())
-        .parse::<usize>()
-        .unwrap_or(23);
-    for (index, bucket) in usage.buckets.iter_mut().enumerate() {
-        if index <= current_hour {
-            continue;
-        }
+    let observed = range.observed_slots(now_ms, usage.buckets.len());
+    for (index, bucket) in usage.buckets.iter_mut().enumerate().skip(observed) {
         let empty_models = usage
             .by_model
             .get(index)
@@ -893,7 +882,7 @@ impl OverviewPage {
             let confirm = page.maintenance_confirm.and_then(|index| {
                 menu.items
                     .iter()
-                    .find(|item| item.action.index() == index)
+                    .find(|item| item.action.index() == index && item.enabled)
                     .map(|item| {
                         (
                             index,
@@ -909,23 +898,52 @@ impl OverviewPage {
                 .test_support()
                 .aria_label("维护菜单")
                 .gap_2();
-            for item in &menu.items {
-                let action = item.action;
-                let index = action.index();
-                let mut button = Button::new(format!("overview-maintenance-action-{index}-button"))
-                    .compact()
-                    .label(item.label.clone())
-                    .disabled(!item.enabled)
-                    .secondary();
-                if action.danger() {
-                    button = button.danger();
-                }
-                let weak = weak.clone();
-                body = body.child(v_flex().gap_1().child(button.on_click(move |_, _, cx| {
-                    if let Some(this) = weak.upgrade() {
-                        this.update(cx, |page, cx| page.choose_maintenance(action, cx));
+            if confirm.is_none() {
+                for (heading, login) in [("UM 登录", true), ("本机网关", false)] {
+                    let mut actions = h_flex().items_center().flex_wrap().gap_2();
+                    for item in menu.items.iter().filter(|item| {
+                        matches!(item.action, Action::Verify | Action::Login) == login
+                    }) {
+                        let action = item.action;
+                        let index = action.index();
+                        let weak = weak.clone();
+                        actions = actions.child(
+                            Button::new(format!("overview-maintenance-action-{index}-button"))
+                                .compact()
+                                .label(item.label.clone())
+                                .disabled(!item.enabled)
+                                .tooltip(if item.enabled {
+                                    item.impact.clone()
+                                } else {
+                                    item.reason.clone()
+                                })
+                                .secondary()
+                                .when(action == Action::Stop, |b| b.text_color(cx.theme().danger))
+                                .on_click(move |_, _, cx| {
+                                    if let Some(this) = weak.upgrade() {
+                                        this.update(cx, |page, cx| {
+                                            page.choose_maintenance(action, cx)
+                                        });
+                                    }
+                                }),
+                        );
                     }
-                })));
+                    body = body.child(
+                        h_flex()
+                            .w_full()
+                            .gap_2()
+                            .items_center()
+                            .justify_between()
+                            .flex_wrap()
+                            .child(
+                                div()
+                                    .text_sm()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(heading),
+                            )
+                            .child(actions),
+                    );
+                }
             }
             if let Some((index, title, body_text, label, action)) = confirm {
                 let weak_confirm = weak.clone();
@@ -936,14 +954,31 @@ impl OverviewPage {
                         .test_support()
                         .aria_label(title.clone())
                         .gap_2()
-                        .rounded_md()
-                        .border_1()
-                        .p_2()
                         .child(div().font_semibold().child(title))
                         .child(div().text_sm().child(body_text))
                         .child(
                             h_flex()
+                                .justify_end()
+                                .pt_2()
+                                .flex_wrap()
                                 .gap_2()
+                                .child(
+                                    Button::new(format!(
+                                        "overview-maintenance-cancel-{index}-button"
+                                    ))
+                                    .ghost()
+                                    .compact()
+                                    .label("取消")
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            if let Some(this) = weak_cancel.upgrade() {
+                                                this.update(cx, |page, cx| {
+                                                    page.cancel_maintenance(cx)
+                                                });
+                                            }
+                                        },
+                                    ),
+                                )
                                 .child(
                                     Button::new(format!(
                                         "overview-maintenance-confirm-{index}-button"
@@ -973,32 +1008,21 @@ impl OverviewPage {
                                             }
                                         },
                                     ),
-                                )
-                                .child(
-                                    Button::new(format!(
-                                        "overview-maintenance-cancel-{index}-button"
-                                    ))
-                                    .ghost()
-                                    .compact()
-                                    .label("取消")
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            if let Some(this) = weak_cancel.upgrade() {
-                                                this.update(cx, |page, cx| {
-                                                    page.cancel_maintenance(cx)
-                                                });
-                                            }
-                                        },
-                                    ),
                                 ),
                         ),
                 );
+                return dialog.title("网关维护").width(px(420.)).child(body);
             }
             let weak_records = weak.clone();
             body = body.child(
                 Button::new("overview-maintenance-records-button")
                     .ghost()
                     .compact()
+                    .icon(if page.records_open {
+                        IconName::ChevronDown
+                    } else {
+                        IconName::ChevronRight
+                    })
                     .label("维护记录")
                     .on_click(move |_, _, cx| {
                         if let Some(this) = weak_records.upgrade() {
@@ -1884,10 +1908,10 @@ fn restart_controls(state: &RestartState, cx: &mut Context<OverviewPage>) -> Any
                 div()
                     .id("overview-restart-countdown")
                     .test_support()
-                    .aria_label(format!("{remaining} 秒内再次点击确认"))
+                    .aria_label(format!("{remaining} s 内再次点击确认"))
                     .text_xs()
                     .text_color(cx.theme().warning)
-                    .child(format!("{remaining} 秒内再次点击确认")),
+                    .child(format!("{remaining} s 内再次点击确认")),
             )
             .child(
                 h_flex()
@@ -1979,16 +2003,22 @@ fn issue_row(
     cx: &mut Context<OverviewPage>,
 ) -> AnyElement {
     let action: Option<AnyElement> = if let Some(evidence) = row.evidence {
+        let label = match evidence.result {
+            RequestResult::Failed => "查看失败请求",
+            RequestResult::Truncated => "查看截断请求",
+            RequestResult::ClientDisconnected => "查看断开记录",
+            _ => "查看请求",
+        };
         Some(
             h_flex()
                 .id(format!("overview-issue-evidence-{index}"))
                 .test_support()
-                .aria_label("查看证据")
+                .aria_label(label)
                 .flex_shrink_0()
                 .child(
                     Button::new(format!("overview-issue-evidence-{index}-button"))
                         .compact()
-                        .label("查看证据")
+                        .label(label)
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(PageEvent::OpenRequests(RequestPreset {
                                 result: evidence.result,
@@ -2112,6 +2142,15 @@ impl OverviewPage {
     ) -> impl IntoElement {
         let narrow = window.viewport_size().width < crate::app::theme::metric(cx, 800., 800.);
         let loading = !self.loaded_once;
+        let no_usage = self
+            .usage
+            .as_ref()
+            .is_some_and(|u| u.coverage == Coverage::Empty)
+            && self.scope.request_total_exact.unwrap_or(0) == 0;
+        let conflict = matches!(
+            self.services.gateway_status().state,
+            crate::gateway::GatewayState::PortInUse { .. }
+        );
         let (auth_card, login_action) = crate::overview::account_display(
             self.overview.as_ref(),
             &self
@@ -2164,7 +2203,7 @@ impl OverviewPage {
             .unwrap_or_else(|| "暂无".into());
         let pulse_speed = activity("output_per_second")
             .and_then(Value::as_f64)
-            .map(|n| format!("{n:.1} Token/秒"))
+            .map(|n| format!("{n:.1} tokens/s"))
             .unwrap_or_else(|| "暂无".into());
         let recovery_state =
             health_field(self.health.as_ref(), &["recovery", "state"]).and_then(Value::as_str);
@@ -2207,7 +2246,11 @@ impl OverviewPage {
 
         let header_actions = self.toolbar(width, cx);
 
-        let restart_action = if gateway_tone == Tone::Bad {
+        let restart_action = if gateway_tone == Tone::Bad
+            && !matches!(
+                self.services.gateway_status().state,
+                crate::gateway::GatewayState::PortInUse { .. }
+            ) {
             Some(restart_controls(&self.restart, cx))
         } else {
             None
@@ -2347,7 +2390,7 @@ impl OverviewPage {
                     crate::app::components::icon_button(
                         "overview-connectivity-close",
                         gpui_kit::component::IconName::Close,
-                        "关闭连通自测提示",
+                        "关闭测试连接提示",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss_connectivity_probe(cx))),
                 )
@@ -2370,7 +2413,7 @@ impl OverviewPage {
             (
                 Some(
                     div()
-                        .px_5()
+                        .px(crate::app::theme::page_margin(cx))
                         .pt_4()
                         .pb_2()
                         .border_b_1()
@@ -2397,12 +2440,12 @@ impl OverviewPage {
                         .w_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.page_scroll)
-                        .px_5()
+                        .px(crate::app::theme::page_margin(cx))
                         .pb_5()
                         .pt_2()
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap(crate::app::theme::section_gap(cx))
                         .children(inline)
                         .child(
                             div()
@@ -2426,7 +2469,7 @@ impl OverviewPage {
                                 .child(
                                     StatusCard::new(
                                         "overview-status-auth",
-                                        "上游认证状态",
+                                        "UM 登录状态",
                                         StatusTone::from(auth_card.tone),
                                     )
                                     .dot_id("overview-login-dot")
@@ -2453,7 +2496,7 @@ impl OverviewPage {
                                 .child(
                                     StatusCard::new(
                                         "overview-status-upstream",
-                                        "上游可用性",
+                                        "UM 连接状态",
                                         StatusTone::from(upstream_tone),
                                     )
                                     .value(upstream_value)
@@ -2466,7 +2509,7 @@ impl OverviewPage {
                                 .header_right(crate::app::components::info_button(
                                     "overview-pulse-help",
                                     "实时状态说明",
-                                    "并发和排队显示当前请求数。最近首字耗时与最近输出速率反映最近一次完成的请求（包括首字等待），与下方所选范围的均值分别统计。",
+                                    "进行中和等待中分别统计正在处理和排队的请求。最近一次完成的请求提供首字耗时和输出速率（含首字等待）。下方为所选范围的平均值。",
                                 ))
                                 .when(loading, |this| {
                                     this.child(crate::app::components::state_view::loading_state(
@@ -2489,7 +2532,7 @@ impl OverviewPage {
                                                     .child(pulse_metric(
                                                         window,
                                                         "overview-pulse-inflight",
-                                                        "在途并发",
+                                                        "进行中的请求",
                                                         pulse_inflight,
                                                         c_tokens,
                                                         mono.clone(),
@@ -2516,7 +2559,7 @@ impl OverviewPage {
                                                     .child(pulse_metric(
                                                         window,
                                                         "overview-pulse-queue",
-                                                        "排队等待",
+                                                        "等待中的请求",
                                                         queue,
                                                         muted,
                                                         mono.clone(),
@@ -2550,7 +2593,9 @@ impl OverviewPage {
                                 .when(refresh_failed, |this| {
                                     let full_failure = refresh_failure.clone();
                                     let summary =
-                                        if crate::overview::is_connection_refused(&refresh_failure)
+                                        if conflict {
+                                            "请先解决端口占用，再查看实时指标".into()
+                                        } else if crate::overview::is_connection_refused(&refresh_failure)
                                         {
                                             "网关连接中断，实时指标暂不可用".to_string()
                                         } else {
@@ -2575,7 +2620,7 @@ impl OverviewPage {
                                             .child(summary),
                                     )
                                 })
-                                .when(!loading, |this| this.child(self.scope_panel(narrow, cx))),
+                                .when(!loading && !no_usage, |this| this.child(self.scope_panel(narrow, cx))),
                         )
                         .children({
                             let issues_non_empty = !loading
@@ -2592,7 +2637,17 @@ impl OverviewPage {
                                         cx,
                                     ))
                                 })
-                                .when(!loading, |this| {
+                                .when(!loading && no_usage, |card| {
+                                    let empty = div().id("usage-no-records")
+                                        .test_support().aria_label("当前范围没有用量记录")
+                                        .text_sm().text_color(muted);
+                                    let empty = empty.when(self.scope.request_total_exact == Some(0), |row| {
+                                        row.child(div().id("usage-requests").test_support()
+                                            .aria_label("0").child("0 条请求"))
+                                    });
+                                    card.child(empty.child("当前范围没有用量记录。可切换时间或来源，也可复制上方地址接入客户端。"))
+                                })
+                                .when(!loading && !no_usage, |this| {
                                     let readings = h_flex()
                                         .w_full()
                                         .items_center()
@@ -2665,7 +2720,13 @@ impl OverviewPage {
                                     )
                                 })
                                 .into_any_element();
-                            let issues_card = SectionCard::new("overview-issues-card", "近期问题")
+                            // 完整读取时各行已包含分类和次数。读取不全时始终保留原因。
+                            let by_category = issues.as_ref().is_some_and(|issues| {
+                                !issues.rows.is_empty() && issues.failures.is_empty()
+                                    && issues.unread.is_empty() && issues.failure_count.is_some()
+                            });
+                            let issues_card = SectionCard::new("overview-issues-card",
+                                if by_category { "近期问题 · 今天" } else { "近期问题" })
                                 .when(loading, |this| {
                                     this.child(crate::app::components::state_view::loading_state(
                                         "overview-issues-skeleton",
@@ -2675,25 +2736,27 @@ impl OverviewPage {
                                 })
                                 .when(!loading, |this| {
                                     if let Some(issues) = issues {
-                                        this.child(
-                                            div()
+                                        let list = v_flex()
                                                 .id("overview-issues-status")
                                                 .test_support()
                                                 .aria_label(issues.status.clone())
+                                                .w_full();
+                                        this.child(list.when(!by_category, |list| list.child(
+                                            div()
                                                 .text_sm()
                                                 .text_color(crate::app::theme::tone_color(
                                                     issues.tone,
                                                     cx.theme(),
                                                 ))
                                                 .child(issues.status.clone()),
-                                        )
+                                        ))
                                         .children(
                                             issues
                                                 .rows
                                                 .iter()
                                                 .enumerate()
                                                 .map(|(index, row)| issue_row(index, row, cx)),
-                                        )
+                                        ))
                                     } else {
                                         this.child(crate::app::components::state_view::inline_empty(
                                             "overview-issues-empty",

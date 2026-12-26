@@ -2020,12 +2020,15 @@ fn the_maintenance_menu_confirms_destructive_actions_and_opens_records(cx: &mut 
         window.update(|window, _| window.try_find("overview-maintenance-confirm-4").is_some()),
         "破坏性动作必须先进入确认态"
     );
+    assert!(window.update(|w, _| w.try_find("overview-maintenance-action-3-button").is_none()));
+    assert!(window.update(|w, _| w.try_find("overview-maintenance-records-button").is_none()));
     click(&mut window, "overview-maintenance-cancel-4-button");
     render(&mut window);
     assert!(
         window.update(|window, _| window.try_find("overview-maintenance-confirm-4").is_none()),
         "取消确认必须恢复原菜单"
     );
+    assert!(visible(&mut window, "overview-maintenance-action-3-button"));
 
     click(&mut window, "overview-maintenance-records-button");
     window.cx.run_until_parked();
@@ -2803,7 +2806,7 @@ fn gateway_restart_needs_a_second_click_and_cancels_after_three_seconds(cx: &mut
     assert!(visible(&mut window, "overview-restart-cancel-button"));
     assert_eq!(
         label(&mut window, "overview-restart-countdown").as_deref(),
-        Some("3 秒内再次点击确认")
+        Some("3 s 内再次点击确认")
     );
 
     window.cx.executor().advance_clock(Duration::from_secs(1));
@@ -2811,7 +2814,7 @@ fn gateway_restart_needs_a_second_click_and_cancels_after_three_seconds(cx: &mut
     render(&mut window);
     assert_eq!(
         label(&mut window, "overview-restart-countdown").as_deref(),
-        Some("2 秒内再次点击确认")
+        Some("2 s 内再次点击确认")
     );
 
     window.cx.executor().advance_clock(Duration::from_secs(2));
@@ -3086,6 +3089,10 @@ fn the_recent_issue_evidence_opens_requests_with_the_preset(cx: &mut TestAppCont
     render(&mut window);
 
     assert!(visible(&mut window, "overview-issue-evidence-0"));
+    assert_eq!(
+        label(&mut window, "overview-issue-evidence-0").as_deref(),
+        Some("查看失败请求")
+    );
     click(&mut window, "overview-issue-evidence-0");
     render(&mut window);
 
@@ -3241,6 +3248,15 @@ fn the_first_read_shows_skeletons_instead_of_a_full_page_spinner(cx: &mut TestAp
 fn usage_metrics_stack_without_success_in_a_narrow_window(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("overview-metric-pairs");
+    write_ledger(
+        &dir,
+        &[ledger_row(
+            &beijing(noon_ms()),
+            "ok",
+            "fixture",
+            "0123456789abcdef0123456789abcdef",
+        )],
+    );
     let (mut window, page) = open_page(
         cx,
         services(&dir, LoadOutcome::Missing),
@@ -3373,7 +3389,7 @@ fn usage_scope_tracks_yesterday_and_excludes_cancelled(cx: &mut TestAppContext) 
     assert!(
         detail.contains("首字耗时")
             && detail.contains("输出速度（整次平均）")
-            && detail.contains("Token/秒")
+            && detail.contains("tokens/s")
             && !detail.contains("Token/s")
             && !detail.contains("结果未知")
     );
@@ -3543,7 +3559,7 @@ fn activity_uses_current_gateway_not_daily_averages(cx: &mut TestAppContext) {
         ("overview-pulse-inflight", "4"),
         ("overview-pulse-queue", "2"),
         ("overview-pulse-first-token", "123 ms"),
-        ("overview-pulse-speed", "45.7 Token/秒"),
+        ("overview-pulse-speed", "45.7 tokens/s"),
     ] {
         assert_eq!(label(&mut w, id).as_deref(), Some(value));
     }
@@ -3586,6 +3602,14 @@ fn log_link_uses_exact_request_and_returns_to_live_tab(cx: &mut TestAppContext) 
     win.cx.run_until_parked();
     render(&mut win);
     assert!(visible(&mut win, "requests-drawer"));
+    win.update(|w, _| {
+        assert_eq!(w.find("evidence-back").label(), Some("返回运行日志"));
+        assert!(
+            w.find("evidence-back").bounds().bottom()
+                <= w.find("shell-title-bar").bounds().bottom(),
+            "返回操作不应挤占单独一行"
+        );
+    });
     click(&mut win, "evidence-back");
     render(&mut win);
     assert_eq!(win.update(|_, cx| app.read(cx).page()), Page::Logs);

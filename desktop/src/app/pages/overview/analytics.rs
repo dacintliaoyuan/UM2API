@@ -121,7 +121,7 @@ impl OverviewPage {
         let speed_display = if matches!(summary.speed.as_str(), "暂无" | "—" | "-") {
             summary.speed.clone()
         } else {
-            format!("{} Token/秒", summary.speed)
+            format!("{} tokens/s", summary.speed)
         };
         let mut row = div()
             .grid()
@@ -139,6 +139,23 @@ impl OverviewPage {
             ),
         ] {
             let empty = matches!(value, "暂无" | "—" | "-");
+            let exact = match id {
+                "usage-requests" => summary.request_total_exact,
+                "usage-input" => summary.token_input_exact,
+                "usage-output" => summary.token_output_exact,
+                _ => None,
+            }
+            .filter(|n| *n >= 1000)
+            .map(|n| {
+                let prefix = if value.starts_with('≥') {
+                    "≥ "
+                } else if value.starts_with('约') {
+                    "约 "
+                } else {
+                    ""
+                };
+                format!("{label} · {prefix}{}", crate::usage::exact_grouped(n))
+            });
             row = row.child(
                 v_flex()
                     .min_w_0()
@@ -164,6 +181,12 @@ impl OverviewPage {
                             .id(id)
                             .test_support()
                             .aria_label(value.to_string())
+                            .when_some(exact, |d, hint| {
+                                d.aria_description(hint.clone()).tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(hint.clone())
+                                        .build(w, cx)
+                                })
+                            })
                             .font_family(cx.theme().mono_font_family.clone())
                             .text_size(if empty {
                                 crate::app::theme::metric(cx, 14., 13.)
@@ -187,7 +210,7 @@ impl OverviewPage {
             format!("结果未知 {} 条 · ", summary.unknown_count)
         };
         let performance = format!(
-            "{unknown}首字耗时 {} · 输出速度（整次平均） {speed_display} · 缓存读取 {} · 命中率 {}",
+            "{unknown}平均首字耗时 {} · 缓存读取 {} · 命中率 {}",
             summary.first_token, summary.cached, summary.cache_hit_rate
         );
         let scope_caption = format!(
@@ -215,16 +238,22 @@ impl OverviewPage {
                     .text_color(cx.theme().muted_foreground)
                     .child(scope_caption),
             )
-            .child(row)
             .child(
-                div()
+                v_flex()
                     .id("usage-performance")
                     .test_support()
-                    .aria_label(performance.clone())
-                    .px(px(8.))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(performance),
+                    .aria_label(format!(
+                        "{performance} · 输出速度（整次平均） {speed_display}"
+                    ))
+                    .gap(px(6.))
+                    .child(row)
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(performance),
+                    ),
             )
             .when_some(self.scope_error.clone(), |card, e| {
                 card.child(

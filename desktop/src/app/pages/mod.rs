@@ -16,6 +16,30 @@ pub use overview::OverviewPage;
 pub use requests::RequestsPage;
 pub use settings::SettingsPage;
 
+#[cfg(test)]
+fn isolated_services(root: &std::path::Path) -> std::sync::Arc<super::services::Services> {
+    use crate::account::LoadOutcome;
+    use crate::config::DesktopConfig;
+    use crate::gateway::{GatewayState, GatewayStatus, InstancePaths};
+    use std::sync::{Arc, Mutex};
+
+    let paths = InstancePaths::under(root);
+    let status = GatewayStatus {
+        state: GatewayState::Stopped,
+        port: 7999,
+        base_url: paths.base_url(7999),
+        supervision_log: paths.supervision_log.clone(),
+    };
+    Arc::new(super::services::Services::new(
+        paths,
+        None,
+        DesktopConfig::default(),
+        LoadOutcome::Missing,
+        Arc::new(Mutex::new(status)),
+        Arc::new(Mutex::new(None)),
+    ))
+}
+
 /// The two sidebar groups: observe the gateway, then configure it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NavGroup {

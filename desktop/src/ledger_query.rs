@@ -1642,25 +1642,74 @@ fn http_status_str(text: &str) -> Option<i64> {
     None
 }
 
+pub(crate) struct RequestFailure {
+    pub note: &'static str,
+    pub title: &'static str,
+    pub next_step: Option<&'static str>,
+}
+
 fn failure_note(status: &str) -> Option<&'static str> {
-    match status {
-        "upstream_unavailable" => Some("上游不可用"),
-        "reauthentication_required" => Some("上游认证失效"),
-        "request_deadline_exceeded" => Some("请求超过截止时间"),
-        "concurrency_limit" => Some("并发上限"),
-        "unexpected_upstream_response" => Some("上游响应不符合预期"),
-        "upstream_stream_error" => Some("上游流失败"),
-        "upstream_read_error" => Some("上游读取失败"),
-        "upstream_prelude_overflow" => Some("上游预读超出上限"),
-        "upstream_first_byte_timeout" => Some("上游首字节超时"),
-        "upstream_explicit_error" => Some("上游明确报错"),
-        "upstream_bad_frame" => Some("上游返回无效帧"),
-        "upstream_missing_terminal" => Some("上游流缺少完整终止"),
-        "upstream_error" => Some("上游错误"),
-        "degenerate_repetition" => Some("上游重复输出"),
-        "error" | "failed" => Some("请求失败"),
-        _ => None,
-    }
+    request_failure(status).map(|failure| failure.note)
+}
+
+/// 账本保留精确错误名称，抽屉优先说明用户能采取的操作。
+pub(crate) fn request_failure(status: &str) -> Option<RequestFailure> {
+    let guided = |note, title, step| {
+        Some(RequestFailure {
+            note,
+            title,
+            next_step: Some(step),
+        })
+    };
+    let note = match status {
+        "upstream_unavailable" => {
+            return guided(
+                "上游不可用",
+                "上游不可用",
+                "请在总览查看上游状态，恢复后再试。",
+            )
+        }
+        "reauthentication_required" => {
+            return guided(
+                "上游认证失效",
+                "需要重新登录",
+                "请在总览确认 UM 登录状态，按提示完成登录。",
+            )
+        }
+        "request_deadline_exceeded" => {
+            return guided(
+                "请求超过截止时间",
+                "请求超时",
+                "请检查请求的耗时和超时设置。",
+            )
+        }
+        "concurrency_limit" => {
+            return guided("并发上限", "同时处理的请求过多", "请等其他请求完成后再试。")
+        }
+        "unexpected_upstream_response" => "上游响应不符合预期",
+        "upstream_stream_error" => "上游流失败",
+        "upstream_read_error" => "上游读取失败",
+        "upstream_prelude_overflow" => "上游预读超出上限",
+        "upstream_first_byte_timeout" => {
+            return guided(
+                "上游首字节超时",
+                "上游响应超时",
+                "未在时限内收到响应，请稍后重试。",
+            )
+        }
+        "upstream_explicit_error" => "上游明确报错",
+        "upstream_bad_frame" => "上游返回无效帧",
+        "upstream_missing_terminal" => "上游流缺少完整终止",
+        "upstream_error" => "上游错误",
+        "degenerate_repetition" => "上游重复输出",
+        "error" | "failed" => "请求失败",
+        _ => return None,
+    };
+    Some(RequestFailure {
+        note,
+        title: note,
+        next_step: None,
+    })
 }
 
 fn status_note(status: &str) -> String {

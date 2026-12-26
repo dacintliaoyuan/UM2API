@@ -15,9 +15,10 @@ mod navigation;
 mod retention;
 mod updates;
 
+mod ports;
 use navigation::Navigation;
 use std::path::PathBuf;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -55,13 +56,24 @@ use crate::config::{self, AccentMode, AutoRefresh, SidebarMode, ThemeMode};
 use crate::gateway::{self, GatewayState, PortSwitch, PortSwitchProgress, StopReason};
 use crate::launch_at_login::{LoginLaunch, WindowsLoginLaunch};
 use crate::overview::Tone;
-use crate::port_audit::{self, GatewayPortProbe, PortAuditRow, PortProbe};
+use crate::port_audit::{self, GatewayPortProbe, PortProbe, PortState};
 use crate::usage;
 
 /// The gateway-port switch edge. Production wraps the real
 /// [`crate::gateway::GatewaySupervisor`]; the window tests inject a fake.
 pub trait PortSwitchBackend: Send + Sync {
     fn switch_port(&self, port: u16, progress: &mut dyn FnMut(PortSwitchProgress)) -> PortSwitch;
+
+    /// Only the explicit port editor exposes a cancellation handle. Import keeps its own transaction.
+    fn switch_with_cancel(
+        &self,
+        source: Option<GatewayInstanceBinding>,
+        port: u16,
+        progress: &mut dyn FnMut(PortSwitchProgress),
+        _cancelled: &dyn Fn() -> bool,
+    ) -> PortSwitchCompletion {
+        self.switch_port_observed(source, port, progress)
+    }
 
     fn switch_port_observed(
         &self,
@@ -108,6 +120,16 @@ impl PortSwitchBackend for SupervisorPortSwitch {
         new_port: u16,
         progress: &mut dyn FnMut(PortSwitchProgress),
     ) -> PortSwitchCompletion {
+        self.switch_with_cancel(source, new_port, progress, &|| false)
+    }
+
+    fn switch_with_cancel(
+        &self,
+        source: Option<GatewayInstanceBinding>,
+        new_port: u16,
+        progress: &mut dyn FnMut(PortSwitchProgress),
+        cancelled: &dyn Fn() -> bool,
+    ) -> PortSwitchCompletion {
         let mut guard = self
             .services
             .supervisor
@@ -153,7 +175,7 @@ impl PortSwitchBackend for SupervisorPortSwitch {
                 Ok(())
             },
             progress,
-            &|| false,
+            cancelled,
         );
         let status = supervisor.status();
         let transition = matches!(
@@ -222,6 +244,9 @@ pub fn switch_message(outcome: &PortSwitch) -> (String, Tone) {
             format!("已从 {from} 切换到 {to}，本机网关已重启"),
             Tone::Good,
         ),
+        PortSwitch::Rejected { from, reason, .. } if reason == "已取消端口切换" => {
+            (format!("已取消切换，继续使用端口 {from}"), Tone::Neutral)
+        }
         PortSwitch::Rejected { from, to, reason } => (
             format!("无法切换到 {to}：{reason}；仍使用 {from}"),
             Tone::Bad,
@@ -308,6 +333,7 @@ pub struct SettingsPage {
     migration: migration::Panel,
     capture: capture::Panel,
     updates: updates::Panel,
+    install_or_back: gpui_kit::FocusHandle,
     started: bool,
     saved: LoadOutcome,
     auth: Option<AuthRead>,
@@ -327,9 +353,9 @@ pub struct SettingsPage {
     switching_port: bool,
     port_progress: Arc<Mutex<Option<PortSwitchProgress>>>,
     port_progress_text: Option<String>,
+    port_cancel: Option<Arc<AtomicBool>>,
     port_status: Option<(String, Tone)>,
-    port_audit_rows: Option<Vec<PortAuditRow>>,
-    port_audit_open: bool,
+    port_check: Option<ports::Inspection>,
     probe_state: LocalProbeState,
     probe_seq: u64,
     launch_enabled: Option<bool>,
@@ -369,6 +395,7 @@ impl SettingsPage {
             migration: Default::default(),
             capture: Default::default(),
             updates: Default::default(),
+            install_or_back: cx.focus_handle(),
             started: false,
             saved,
             auth: None,
@@ -390,9 +417,9 @@ impl SettingsPage {
             switching_port: false,
             port_progress: Arc::new(Mutex::new(None)),
             port_progress_text: None,
+            port_cancel: None,
             port_status: None,
-            port_audit_rows: None,
-            port_audit_open: false,
+            port_check: None,
             probe_state: LocalProbeState::Idle,
             probe_seq: 0,
             launch_enabled: None,
@@ -438,10 +465,6 @@ impl SettingsPage {
 
     pub fn launch_enabled(&self) -> Option<bool> {
         self.launch_enabled
-    }
-
-    pub fn port_audit_rows(&self) -> Option<&[PortAuditRow]> {
-        self.port_audit_rows.as_deref()
     }
 
     pub fn export_status(&self) -> Option<&(String, Tone)> {
@@ -1009,7 +1032,8 @@ impl SettingsPage {
                 return;
             }
         };
-        let current = self.services.port.load(Ordering::SeqCst);
+        let binding = self.services.gateway_instance_binding();
+        let current = binding.port;
         if port == current {
             self.port_status = Some((format!("端口未变化（仍为 {current}）"), Tone::Neutral));
             cx.notify();
@@ -1017,9 +1041,17 @@ impl SettingsPage {
         }
         if let Err(reason) = gateway::port_available(port) {
             self.port_status = Some((reason, Tone::Bad));
+            self.port_check = None;
             cx.notify();
             return;
         }
+        if gateway::desktop_port_reserved(port) || self.sources.port_probe.check(port).is_err() {
+            self.port_check = None;
+            self.port_status = None;
+            cx.notify();
+            return;
+        }
+        self.port_check = None;
         self.switching_port = true;
         self.port_progress_text = Some("正在准备端口切换…".to_string());
         self.port_status = None;
@@ -1028,6 +1060,8 @@ impl SettingsPage {
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner()) = None;
 
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.port_cancel = Some(cancel.clone());
         let backend = Arc::clone(&self.sources.port_switch);
         let progress = Arc::clone(&self.port_progress);
         let handle = window.window_handle();
@@ -1038,7 +1072,9 @@ impl SettingsPage {
                     let mut callback = move |step| {
                         *slot.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(step);
                     };
-                    backend.switch_port_observed(None, port, &mut callback)
+                    backend.switch_with_cancel(Some(binding), port, &mut callback, &|| {
+                        cancel.load(Ordering::Acquire)
+                    })
                 })
                 .await;
             let _ = handle.update(cx, |_, window, cx| {
@@ -1070,7 +1106,15 @@ impl SettingsPage {
                     .lock()
                     .unwrap_or_else(|poisoned| poisoned.into_inner())
                 {
-                    let text = progress_message(step);
+                    let text = if page
+                        .port_cancel
+                        .as_ref()
+                        .is_some_and(|f| f.load(Ordering::Acquire))
+                    {
+                        "正在取消切换，等待网关确认…".to_owned()
+                    } else {
+                        progress_message(step)
+                    };
                     if page.port_progress_text.as_deref() != Some(text.as_str()) {
                         page.port_progress_text = Some(text);
                         cx.notify();
@@ -1087,6 +1131,7 @@ impl SettingsPage {
     }
 
     fn reflect_port(&mut self, port: u16, window: &mut Window, cx: &mut Context<Self>) {
+        self.port_check = None;
         self.port_input = port.to_string();
         if let Some(input) = &self.port_input_state {
             input.update(cx, |input, cx| {
@@ -1106,6 +1151,7 @@ impl SettingsPage {
             publication,
         } = completion;
         self.switching_port = false;
+        self.port_cancel = None;
         self.port_progress_text = None;
         *self
             .port_progress
@@ -1145,7 +1191,17 @@ impl SettingsPage {
         self.port_status = Some(if superseded {
             (format!("网关状态已变化，当前端口为 {actual}"), Tone::Warn)
         } else {
-            switch_message(&outcome)
+            if matches!(outcome, PortSwitch::Switched { .. }) {
+                (
+                    format!(
+                        "{}。请同步更新其他客户端的 API 地址。",
+                        switch_message(&outcome).0
+                    ),
+                    Tone::Good,
+                )
+            } else {
+                switch_message(&outcome)
+            }
         });
         cx.notify();
     }
@@ -1169,13 +1225,6 @@ impl SettingsPage {
         if !access_in_flight && self.access_synced_snapshot.as_ref() != Some(snapshot) {
             self.refresh_access(cx);
         }
-    }
-
-    fn open_port_audit(&mut self, _window: &mut Window, cx: &mut Context<Self>) {
-        let own_port = self.services.port.load(Ordering::SeqCst);
-        self.port_audit_rows = Some(port_audit::audit_rows(own_port, &*self.sources.port_probe));
-        self.port_audit_open = true;
-        cx.notify();
     }
 
     fn run_connectivity_probe(&mut self, cx: &mut Context<Self>) {
@@ -1208,11 +1257,6 @@ impl SettingsPage {
     fn dismiss_connectivity_probe(&mut self, cx: &mut Context<Self>) {
         self.probe_seq = self.probe_seq.wrapping_add(1);
         self.probe_state = LocalProbeState::Idle;
-        cx.notify();
-    }
-
-    fn close_port_audit(&mut self, cx: &mut Context<Self>) {
-        self.port_audit_open = false;
         cx.notify();
     }
 
@@ -1302,7 +1346,7 @@ impl SettingsPage {
         let label = if mode == AutoRefresh::Off {
             "自动刷新已关闭".to_string()
         } else {
-            format!("自动刷新已设为 {} 秒", mode.seconds())
+            format!("自动刷新已设为 {} s", mode.seconds())
         };
         self.set_preference_status(&label, result, cx);
         self.services.bump_refresh();
@@ -1397,7 +1441,14 @@ impl SettingsPage {
         let port_subscription =
             cx.subscribe_in(&port, window, |this, input, event: &InputEvent, _, cx| {
                 if matches!(event, InputEvent::Change) {
-                    this.port_input = input.read(cx).value().to_string();
+                    let next = input.read(cx).value().to_string();
+                    if next != this.port_input {
+                        this.port_input = next;
+                        this.port_check = None;
+                        this.port_status = config::validate_port(&this.port_input)
+                            .err()
+                            .map(|s| (s, Tone::Bad));
+                    }
                     cx.notify();
                 }
             });
@@ -1489,7 +1540,8 @@ impl SettingsPage {
                 this.child(
                     Button::new("settings-account-on-demand")
                         .compact()
-                        .label("按需登录")
+                        .label("继续登录")
+                        .tooltip("使用本机保存的账号按需登录")
                         .on_click(cx.listener(|this, _, _, cx| this.on_demand_login(cx)))
                         .secondary(),
                 )
@@ -1498,7 +1550,8 @@ impl SettingsPage {
                 this.child(
                     Button::new("settings-account-manual")
                         .compact()
-                        .label("人工接管")
+                        .label("手动登录")
+                        .tooltip("打开登录窗口，手动完成验证")
                         .on_click(cx.listener(|this, _, _, cx| this.manual_takeover(cx)))
                         .secondary(),
                 )
@@ -1543,11 +1596,11 @@ impl SettingsPage {
                         )
                     }),
             )
-            .when(view.can_clear, |this| {
+            .when(view.can_clear && !self.clear_confirm, |this| {
                 this.child(
                     Button::new("settings-account-clear")
                         .compact()
-                        .label("清除")
+                        .label("清除账号密码")
                         .on_click(cx.listener(|this, _, _, cx| this.begin_clear(cx)))
                         .secondary(),
                 )
@@ -1559,11 +1612,10 @@ impl SettingsPage {
             .w_full()
             .min_w_0()
             .gap(px(6.))
-            .child(setting_group_title("登录与恢复", cx))
             .child(setting_row_card(
                 "settings-account-session-row",
                 IconName::Globe,
-                "当前会话",
+                "登录状态",
                 "",
                 session,
                 cx,
@@ -1581,7 +1633,7 @@ impl SettingsPage {
             .child(setting_row_card(
                 "settings-account-storage-row",
                 IconName::User,
-                "UM 账号",
+                "账号与密码",
                 "",
                 stored,
                 cx,
@@ -1590,6 +1642,12 @@ impl SettingsPage {
                 this.child(
                     h_flex()
                         .id("settings-account-clear-confirm")
+                        .w_full()
+                        .justify_end()
+                        .px_3()
+                        .py_2()
+                        .rounded_lg()
+                        .bg(cx.theme().danger.opacity(0.08))
                         .flex_wrap()
                         .test_support()
                         .items_center()
@@ -1597,8 +1655,17 @@ impl SettingsPage {
                         .child(
                             div()
                                 .text_sm()
-                                .text_color(cx.theme().warning)
-                                .child("再次点击「确认清除」才会删除已保存的账号密码。"),
+                                .text_color(cx.theme().danger)
+                                .flex_1()
+                                .min_w(px(180.))
+                                .child("清除本机保存的账号和密码？下次登录需重新填写。"),
+                        )
+                        .child(
+                            Button::new("settings-account-clear-cancel-button")
+                                .ghost()
+                                .compact()
+                                .label("取消")
+                                .on_click(cx.listener(|this, _, _, cx| this.cancel_clear(cx))),
                         )
                         .child(
                             Button::new("settings-account-clear-confirm-button")
@@ -1608,13 +1675,6 @@ impl SettingsPage {
                                 .on_click(cx.listener(|this, _, window, cx| {
                                     this.confirm_clear(window, cx)
                                 })),
-                        )
-                        .child(
-                            Button::new("settings-account-clear-cancel-button")
-                                .ghost()
-                                .compact()
-                                .label("取消")
-                                .on_click(cx.listener(|this, _, _, cx| this.cancel_clear(cx))),
                         ),
                 )
             })
@@ -1631,8 +1691,33 @@ impl SettingsPage {
             })
     }
 
+    fn settings_scroll(&self, content: gpui_kit::AnyElement) -> impl IntoElement {
+        v_flex()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .min_h_0()
+            .child(
+                div()
+                    .id("page-settings-scroll")
+                    .test_support()
+                    .size_full()
+                    .pr_3()
+                    .overflow_y_scroll()
+                    .track_scroll(&self.navigation.scroll)
+                    .child(content),
+            )
+            .child(crate::app::components::scroll_rail(
+                "settings-rail",
+                &self.navigation.scroll,
+            ))
+    }
+
     fn gateway_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
         let switching = self.switching_port;
+        let port_hint = self.port_hint(false, cx);
+        let invalid = self.port_blocked();
+        let stopped = !self.services.gateway_running();
         // Import can finish on a different tab. Bind the label and the button
         // to the same confirmed address when this card becomes visible.
         let address = match self.sync_address_copy(cx) {
@@ -1662,7 +1747,6 @@ impl SettingsPage {
             .aria_label("本机网关")
             .w_full()
             .gap(px(6.))
-            .child(setting_group_title("本机网关", cx))
             .child(setting_row_card(
                 "settings-gateway-address-row",
                 IconName::Globe,
@@ -1693,9 +1777,9 @@ impl SettingsPage {
                             .compact()
                             .disabled(self.probe_state.is_running())
                             .label(if self.probe_state.is_running() {
-                                "自测中…"
+                                "测试中…"
                             } else {
-                                "连通自测"
+                                "测试连接"
                             })
                             .on_click(cx.listener(|this, _, _, cx| this.run_connectivity_probe(cx)))
                             .secondary(),
@@ -1725,7 +1809,7 @@ impl SettingsPage {
                             crate::app::components::icon_button(
                                 "settings-connectivity-close",
                                 IconName::Close,
-                                "关闭连通自测结果",
+                                "关闭测试连接结果",
                             )
                             .on_click(
                                 cx.listener(|this, _, _, cx| this.dismiss_connectivity_probe(cx)),
@@ -1748,7 +1832,7 @@ impl SettingsPage {
             .child(setting_row_card(
                 "settings-port-row",
                 IconName::Settings,
-                "本机网关端口与审计",
+                "本机网关端口",
                 "切换前检查占用并等待当前请求结束。",
                 h_flex()
                     .gap_2()
@@ -1758,6 +1842,7 @@ impl SettingsPage {
                         this.child(
                             div().w(px(110.)).child(
                                 Input::new(&input)
+                                    .disabled(switching)
                                     .id("settings-port-input")
                                     .small()
                                     .aria_label("本机网关端口"),
@@ -1770,25 +1855,19 @@ impl SettingsPage {
                             .compact()
                             .label(if switching {
                                 "切换中…"
+                            } else if stopped {
+                                "切换并启动"
                             } else {
                                 "切换端口"
                             })
-                            .disabled(switching)
+                            .disabled(switching || invalid)
                             .on_click(cx.listener(|this, _, window, cx| {
                                 this.begin_port_switch(window, cx)
                             })),
-                    )
-                    .child(
-                        Button::new("settings-port-audit")
-                            .compact()
-                            .label("端口审计")
-                            .on_click(
-                                cx.listener(|this, _, window, cx| this.open_port_audit(window, cx)),
-                            )
-                            .secondary(),
                     ),
                 cx,
             ))
+            .when_some(port_hint, |v, hint| v.child(hint))
             .when_some(self.port_progress_text.clone(), |this, text| {
                 this.child(
                     div()
@@ -1799,6 +1878,17 @@ impl SettingsPage {
                         .text_xs()
                         .text_color(cx.theme().warning)
                         .child(text),
+                )
+            })
+            .when(self.port_waiting(), |panel| {
+                panel.child(
+                    h_flex().justify_end().child(
+                        Button::new("settings-port-cancel")
+                            .compact()
+                            .secondary()
+                            .label("取消切换")
+                            .on_click(cx.listener(|page, _, _, cx| page.cancel_waiting_port(cx))),
+                    ),
                 )
             })
             .when_some(self.port_status.as_ref(), |this, (message, tone)| {
@@ -1825,16 +1915,6 @@ impl SettingsPage {
             .test_support()
             .w_full()
             .gap(px(6.))
-            .child(setting_group_title("常规", cx))
-            .child(
-                div()
-                    .id("settings-tray-guide")
-                    .test_support()
-                    .aria_label("关闭到系统托盘")
-                    .text_sm()
-                    .text_color(muted)
-                    .child("关闭主窗口后网关继续运行。点击任务栏右下角或上箭头菜单中的程序图标可恢复窗口。"),
-            )
             .child(setting_row_card(
                 "settings-launch-row",
                 IconName::LayoutDashboard,
@@ -1878,22 +1958,22 @@ impl SettingsPage {
                 [
                     (
                         "settings-auto-refresh-5",
-                        "5 秒",
+                        "5 s",
                         refresh == AutoRefresh::Five,
                     ),
                     (
                         "settings-auto-refresh-15",
-                        "15 秒",
+                        "15 s",
                         refresh == AutoRefresh::Fifteen,
                     ),
                     (
                         "settings-auto-refresh-30",
-                        "30 秒",
+                        "30 s",
                         refresh == AutoRefresh::Thirty,
                     ),
                     (
                         "settings-auto-refresh-60",
-                        "60 秒",
+                        "60 s",
                         refresh == AutoRefresh::Sixty,
                     ),
                     (
@@ -1912,8 +1992,11 @@ impl SettingsPage {
                         _ => AutoRefresh::Five,
                     };
                     this.set_auto_refresh(mode, cx);
-                },
-            ))
+            },
+        ))
+        .child(div().id("settings-tray-guide").test_support().aria_label("关闭到系统托盘")
+            .px_2().pt_2().text_xs().text_color(muted)
+            .child("关闭窗口后，网关仍在运行。点击任务栏右下角或隐藏图标中的 UM2API 可恢复窗口。"))
     }
 
     fn appearance_card(&mut self, cx: &mut Context<Self>) -> impl IntoElement {
@@ -1978,7 +2061,7 @@ impl SettingsPage {
                 "settings-zoom",
                 IconName::Settings,
                 "界面缩放",
-                "Ctrl 加减调整，Ctrl 0 还原。",
+                "Ctrl + / − 调整，Ctrl 0 还原。",
                 [
                     ("zoom-90", "90%", 90),
                     ("zoom-100", "100%", 100),
@@ -2046,12 +2129,11 @@ impl SettingsPage {
         v_flex()
             .w_full()
             .gap(px(6.))
-            .child(setting_group_title("高级", cx))
             .child(self.migration_card(cx))
             .child(setting_row_card(
                 "settings-data-paths-row",
                 IconName::Folder,
-                "本实例数据与配置路径",
+                "数据与配置文件",
                 "",
                 v_flex()
                     .w_full()
@@ -2154,44 +2236,6 @@ impl Render for SettingsPage {
         // budget at small zoom and use the viewport, which stays put during a drag.
         let side_by_side = theme::metric(cx, 1080., 1080.).max(px(1080.));
         self.appearance.stack_colors = window.viewport_size().width < side_by_side;
-        let port_audit = self.port_audit_open.then(|| {
-            let rows = self.port_audit_rows.clone().unwrap_or_default();
-            div()
-                .id("settings-port-audit-overlay")
-                .test_support()
-                .absolute()
-                .inset_0()
-                .flex()
-                .items_center()
-                .justify_center()
-                .p_4()
-                .bg(gpui_kit::black().opacity(0.28))
-                .child(
-                    div()
-                        .id("settings-port-audit-card")
-                        .w_full()
-                        .max_w(px(640.))
-                        .max_h(relative(0.92))
-                        .overflow_y_scroll()
-                        .rounded_lg()
-                        .bg(cx.theme().background)
-                        .p_4()
-                        .child(div().text_lg().font_semibold().child("端口审计"))
-                        .child(port_audit_body(rows))
-                        .child(
-                            h_flex().justify_end().child(
-                                Button::new("settings-port-audit-close")
-                                    .compact()
-                                    .label("关闭")
-                                    .on_click(
-                                        cx.listener(|this, _, _, cx| this.close_port_audit(cx)),
-                                    )
-                                    .secondary(),
-                            ),
-                        ),
-                )
-        });
-
         v_flex()
             .id("page-settings")
             .test_support()
@@ -2202,7 +2246,7 @@ impl Render for SettingsPage {
             .relative()
             .child(
                 div()
-                    .px_5()
+                    .px(crate::app::theme::page_margin(cx))
                     .pt_4()
                     .pb_2()
                     .child(PageHeader::new("page-settings-header", "设置")),
@@ -2229,7 +2273,7 @@ impl Render for SettingsPage {
                     IconName::Info
                 };
                 this.child(
-                    div().px_5().pb_3().child(
+                    div().px(crate::app::theme::page_margin(cx)).pb_3().child(
                         h_flex()
                             .id("settings-preference-status")
                             .test_support()
@@ -2282,7 +2326,6 @@ impl Render for SettingsPage {
                     ),
                 )
             })
-            .when_some(port_audit, |this, modal| this.child(modal))
     }
 }
 
@@ -2433,51 +2476,6 @@ where
         row = row.item(choice_id, choice_label, selected, button);
     }
     setting_row_card(id, icon, label, subtitle, row, cx)
-}
-
-fn port_audit_body(rows: Vec<PortAuditRow>) -> impl IntoElement {
-    let mut list = v_flex()
-        .id("settings-port-audit-dialog")
-        .test_support()
-        .aria_label("端口审计")
-        .w_full()
-        .min_w_0()
-        .gap_2();
-    for row in rows {
-        list = list.child(
-            h_flex()
-                .id(format!("settings-port-audit-row-{}", row.port))
-                .test_support()
-                .aria_label(format!(
-                    "{} {} {} {}",
-                    row.port,
-                    row.label,
-                    row.state.label(),
-                    row.note
-                ))
-                .gap_3()
-                .items_center()
-                .child(div().text_sm().child(format!("127.0.0.1:{}", row.port)))
-                .child(div().text_sm().child(row.label))
-                .child(div().text_sm().child(row.state.label()))
-                .when(!row.note.is_empty(), |this| {
-                    this.child(div().text_xs().child(row.note))
-                }),
-        );
-    }
-    v_flex()
-        .id("settings-port-audit")
-        .test_support()
-        .aria_label("端口审计")
-        .w_full()
-        .min_w_0()
-        .gap_3()
-        .child(
-            div()
-                .text_sm()
-                .child("只检查已知回环端口；「本实例」不探测，避免把当前网关误报为占用。"),
-        )
-        .child(list)
 }
 
 #[cfg(test)]

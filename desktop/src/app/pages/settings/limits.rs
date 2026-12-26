@@ -10,9 +10,9 @@ pub(super) struct Editor {
 const FIELDS: [(&str, &str, &str); 5] = [
     ("concurrency", "最大并发", "0–128，0 不额外限制"),
     ("queue", "排队上限", "0–1024 条，0 不排队"),
-    ("first", "首字超时", "1–3600 秒"),
-    ("silence", "流式空闲超时", "1–3600 秒"),
-    ("total", "请求总超时", "10–3600 秒，包含排队时间"),
+    ("first", "首字超时", "1–3600 s"),
+    ("silence", "流式空闲超时", "1–3600 s"),
+    ("total", "请求总超时", "10–3600 s，包含排队时间"),
 ];
 
 fn values(limits: DesktopLimits) -> [u64; 5] {
@@ -89,7 +89,7 @@ impl SettingsPage {
                 "gateway-auto-recovery",
                 IconName::RefreshCw,
                 "异常退出后恢复",
-                "本实例子进程意外退出时尝试恢复。主动停止后保持停止。",
+                "仅在网关意外退出时尝试重启。手动停止后不会重启。",
                 Switch::new("limits-recover")
                     .accessibility_label("异常退出后恢复")
                     .checked(!settings.disable_recovery)
@@ -114,31 +114,40 @@ impl SettingsPage {
                 cx,
             ))
             .child(
-                h_flex()
-                    .items_center()
-                    .gap_1()
-                    .child(div().font_semibold().text_sm().child("高级运行参数"))
-                    .child(
-                        icon_button(
-                            "limits-toggle",
-                            if expanded {
-                                IconName::ChevronDown
-                            } else {
-                                IconName::ChevronRight
-                            },
-                            if expanded {
-                                "收起高级运行参数"
-                            } else {
-                                "展开高级运行参数"
-                            },
-                        )
+                h_flex().child(
+                    Button::new("limits-toggle")
+                        .ghost()
+                        .compact()
+                        .icon(if expanded {
+                            IconName::ChevronDown
+                        } else {
+                            IconName::ChevronRight
+                        })
+                        .label("高级运行参数")
+                        .accessibility_label(if expanded {
+                            "收起高级运行参数"
+                        } else {
+                            "展开高级运行参数"
+                        })
                         .on_click(cx.listener(|page, _, window, cx| page.edit_limits(window, cx))),
-                    ),
+                ),
             );
         if expanded {
-            group=group.child(div().text_xs().child("保存后下次启动网关生效。总超时优先。并发上限启用时，排队还受 64 MiB 请求体总量限制。"));
+            group = group.child(
+                div()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(
+                    "保存后下次启动网关生效。总超时优先。限制并发时，排队的请求体合计最多 64 MiB。",
+                ),
+            );
             for (i, input) in self.limits.inputs.iter().enumerate() {
                 let (key, title, unit) = FIELDS[i];
+                let hint = if input.read(cx).value().as_str() != saved[i].to_string() {
+                    format!("{unit} · 已保存 {} · 默认 {}", saved[i], defaults[i])
+                } else {
+                    format!("{unit} · 默认 {}", defaults[i])
+                };
                 group = group.child(
                     h_flex()
                         .gap_3()
@@ -146,14 +155,11 @@ impl SettingsPage {
                         .items_center()
                         .justify_between()
                         .child(
-                            v_flex().child(title).child(
+                            v_flex().text_sm().child(title).child(
                                 div()
                                     .text_xs()
                                     .text_color(cx.theme().muted_foreground)
-                                    .child(format!(
-                                        "{unit} · 已保存 {} · 默认 {}",
-                                        saved[i], defaults[i]
-                                    )),
+                                    .child(hint),
                             ),
                         )
                         .child(

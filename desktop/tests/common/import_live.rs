@@ -18,7 +18,23 @@ fn imported_preferences_reach_the_open_request_page_and_the_next_window(cx: &mut
     cx.update(|cx| cx.set_reduce_motion(true));
     let dir = TempDir::new("live-import");
     let svc = services(&dir, LoadOutcome::Missing);
+    svc.paths.ensure_dirs().unwrap();
+    // 有记录时才显示图表。导入前后都命中同一条失败记录。
+    std::fs::write(
+        &svc.paths.usage_log,
+        format!(
+            "{}\n",
+            serde_json::json!({
+                "time":"2026-01-12T16:00:00+08:00","status":"upstream_unavailable",
+                "model":"fixture","request_id":"00112233445566778899aabbccddeeff",
+                "request_source":"daily","duration_ms":1000
+            })
+        ),
+    )
+    .unwrap();
     let mut config = svc.config_snapshot();
+    config.settings.request_range = config::TimeRange::All;
+    svc.store_config(&config);
     let path = svc.config_path.as_ref().unwrap().clone();
     config.settings.request_chart_collapsed = Some(true);
     config.settings.request_result = config::RequestResult::Failed;
@@ -28,6 +44,22 @@ fn imported_preferences_reach_the_open_request_page_and_the_next_window(cx: &mut
     let (mut w, _, _) = open_window(cx, svc, bounds);
     act(&mut w, "nav-requests");
     w.update(|w, _| assert_eq!(w.find("requests-chart-state").label(), Some("已展开")));
+    // 保留展开侧栏时，默认窗口必须同时容纳速度读数和表头单位。
+    for sort in [false, true] {
+        if sort {
+            act(&mut w, "requests-sort-5");
+        }
+        w.update(|w, _| {
+            let unit = w.find("requests-rate-unit").bounds();
+            let table = w.find("requests-table").bounds();
+            let header = w.find("requests-sort-5").bounds();
+            assert!(
+                unit.left() >= header.left() && unit.right() <= table.right(),
+                "{unit:?} / {header:?} / {table:?}"
+            );
+            assert!(unit.top() >= header.top() && unit.bottom() <= header.bottom());
+        });
+    }
     for id in ["nav-settings", "settings-nav-advanced", "migration-file"] {
         act(&mut w, id);
     }

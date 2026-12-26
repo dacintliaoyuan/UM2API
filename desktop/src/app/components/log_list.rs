@@ -5,7 +5,10 @@
 //! window test can click it to expand the already-sanitized detail.
 
 use chrono::{DateTime, Local};
-use gpui_kit::component::Theme;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    h_flex, v_flex, IconName, Theme,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
@@ -54,7 +57,7 @@ pub fn level_color(level: &str, theme: &Theme) -> Hsla {
     match level.trim().to_ascii_lowercase().as_str() {
         "error" | "错误" => theme.danger,
         "warn" | "warning" | "警告" => theme.warning,
-        "info" | "信息" => theme.info,
+        "info" | "信息" => theme.foreground,
         "debug" | "调试" => theme.muted_foreground,
         _ => theme.foreground,
     }
@@ -84,6 +87,7 @@ where
         .id(id)
         .role(gpui_kit::Role::Button)
         .track_focus(&focus.tab_index(0).tab_stop(true))
+        .hover(|d| d.bg(theme.muted.opacity(0.5)))
         .when(keyboard_focused, |d| d.bg(theme.secondary_hover))
         .flex()
         .flex_col()
@@ -181,6 +185,9 @@ fn detail_body(
         .w_full()
         .min_w_0()
         .overflow_y_scroll()
+        .bg(theme.background.opacity(0.6))
+        .rounded_md()
+        .pt_2()
         .px_3()
         .pb_2()
         .font_family(mono)
@@ -287,6 +294,9 @@ where
                 .w_full()
                 .min_w_0()
                 .px_3()
+                .bg(theme.background.opacity(0.6))
+                .rounded_md()
+                .pt_2()
                 .pb_3()
                 .font_family(mono)
                 .text_xs()
@@ -310,6 +320,7 @@ pub fn render_round_row<F>(
 where
     F: Fn(&mut Window, &mut App) + Clone + 'static,
 {
+    let reason = crate::login_rounds::reason_label(&row.reason);
     let browser_failure = crate::account::browser_launch_failure_reason(&row.reason);
     let state_color = if browser_failure.is_some() {
         theme.muted_foreground
@@ -332,6 +343,15 @@ where
         div()
             .flex()
             .flex_row()
+            .flex_wrap()
+            .child(
+                gpui_kit::component::Icon::from(if expanded {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .size(px(14.)),
+            )
             .w_full()
             .min_w_0()
             .items_center()
@@ -382,7 +402,7 @@ where
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(106.))
                     .truncate()
                     .text_xs()
                     .text_color(if browser_failure.is_some() {
@@ -392,13 +412,22 @@ where
                     })
                     .child(match browser_failure {
                         Some((short, _)) => short.to_string(),
-                        None => row.reason.clone(),
+                        None => reason.to_owned(),
                     }),
             ),
     );
     if expanded {
+        let raw = window.use_keyed_state(format!("login-raw-{}", row.key), cx, |_, _| false);
+        let show_raw = *raw.read(cx);
+        let field = |name: &'static str, value: String| {
+            h_flex()
+                .gap_2()
+                .child(div().text_color(theme.muted_foreground).child(name))
+                .child(div().child(value))
+        };
         shell = shell.child(
-            div()
+            v_flex()
+                .gap_2()
                 .id(format!("logs-rounds-detail-{}", row.key))
                 .test_support()
                 .aria_label("登录轮次详情")
@@ -412,10 +441,54 @@ where
                 .min_w_0()
                 .px_3()
                 .pb_3()
-                .font_family(mono)
                 .text_xs()
                 .text_color(theme.foreground)
-                .child(row.detail.clone()),
+                .child(
+                    h_flex()
+                        .flex_wrap()
+                        .gap_3()
+                        .child(field("登录方式", row.mode.clone()))
+                        .child(field("提交次数", row.submit.clone()))
+                        .child(field("上游响应", row.upstream.clone())),
+                )
+                .when(
+                    browser_failure.is_none() && reason.chars().count() > 10,
+                    |panel| panel.child(div().whitespace_normal().child(reason.to_owned())),
+                )
+                .child(
+                    h_flex().child(
+                        Button::new(format!("logs-rounds-raw-{}", row.key))
+                            .ghost()
+                            .compact()
+                            .icon(if show_raw {
+                                IconName::ChevronDown
+                            } else {
+                                IconName::ChevronRight
+                            })
+                            .label("技术详情")
+                            .accessibility_label(if show_raw {
+                                "收起登录技术详情"
+                            } else {
+                                "展开登录技术详情"
+                            })
+                            .on_click(move |_, window, cx| {
+                                cx.stop_propagation();
+                                raw.update(cx, |state, _| *state = !*state);
+                                window.refresh();
+                            }),
+                    ),
+                )
+                .when(show_raw, |panel| {
+                    panel.child(
+                        div()
+                            .id(format!("logs-rounds-fields-{}", row.key))
+                            .test_support()
+                            .aria_label(row.detail.clone())
+                            .font_family(mono)
+                            .whitespace_normal()
+                            .child(row.detail.clone()),
+                    )
+                }),
         );
     }
     shell.test_support().aria_label(label).into_any_element()

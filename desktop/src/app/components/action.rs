@@ -393,25 +393,49 @@ pub(crate) fn search_input(
     title: &'static str,
     field: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
     cx: &App,
-) -> gpui_kit::component::input::Input {
+) -> impl IntoElement + Styled {
     let input = field.clone();
-    gpui_kit::component::input::Input::new(field)
-        .id(id)
-        .aria_label(title)
-        .small()
-        .prefix(IconName::Search)
-        .when(!field.read(cx).value().is_empty(), |view| {
-            view.suffix(
-                icon_button(format!("{id}-clear"), IconName::Close, "清空搜索").on_click(
-                    move |_, window, cx| {
-                        input.update(cx, |input, cx| {
-                            input.clean(window, cx);
-                            input.focus(window, cx);
-                        });
-                    },
-                ),
-            )
+    use gpui_kit::Focusable as _;
+    let esc = field.clone();
+    div()
+        .id(format!("{id}-field"))
+        .min_w_0()
+        .w_full()
+        .h(crate::app::theme::metric(cx, 32., 28.))
+        .rounded(px(6.))
+        .bg(cx.theme().background)
+        .border_b_2()
+        .border_color(cx.theme().border)
+        .track_focus(&field.focus_handle(cx))
+        .in_focus(|s| s.border_color(cx.theme().primary))
+        .on_key_down(move |ev, window, cx| {
+            if ev.keystroke.key == "escape" && !esc.read(cx).is_composing() {
+                window.blur(cx);
+                cx.stop_propagation();
+            }
         })
+        .child(
+            gpui_kit::component::input::Input::new(field)
+                .id(id)
+                .aria_label(title)
+                .small()
+                .appearance(false)
+                .h_full()
+                .px(px(10.))
+                .prefix(IconName::Search)
+                .when(!field.read(cx).value().is_empty(), |view| {
+                    view.suffix(
+                        icon_button(format!("{id}-clear"), IconName::Close, "清空搜索").on_click(
+                            move |_, window, cx| {
+                                input.update(cx, |input, cx| {
+                                    input.clean(window, cx);
+                                    input.focus(window, cx);
+                                });
+                            },
+                        ),
+                    )
+                }),
+        )
 }
 
 #[cfg(test)]
@@ -430,5 +454,94 @@ mod tests {
             let idle = refresh_button("idle-refresh", "保留设置", false, cx).disabled(true);
             assert!(!idle.animates(true));
         });
+    }
+}
+
+#[cfg(test)]
+mod tooltip_tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{
+        base::Root, component::h_flex, point, size, Context, Render, TestAppContext,
+        VisualTestContext,
+    };
+    use std::time::Duration;
+
+    struct Actions;
+    impl Render for Actions {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            h_flex()
+                .gap_1()
+                .child(icon_button("search", IconName::Search, "搜索"))
+                .child(icon_button("refresh", IconName::RefreshCw, "刷新列表"))
+        }
+    }
+
+    fn tooltip_width(win: &mut VisualTestContext) -> Option<gpui_kit::ScaledPixels> {
+        win.update(|w, cx| {
+            w.render_frame(cx);
+            let color: gpui_kit::Background = cx.theme().tokens.popover.into();
+            w.painted_quads()
+                .iter()
+                .find(|q| {
+                    q.background == color
+                        && q.bounds.size.width > px(32.).scale(w.scale_factor())
+                        && q.bounds.size.height < px(80.).scale(w.scale_factor())
+                })
+                .map(|q| q.bounds.size.width)
+        })
+    }
+
+    #[gpui_kit::test]
+    fn hover_delay_grace_period_and_exit_are_visible_in_the_scene(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        cx.update(|cx| cx.set_reduce_motion(true));
+        let handle = cx.open_window(size(px(540.), px(420.)), |w, cx| {
+            crate::app::theme::apply_metrics(&crate::config::DesktopConfig::default(), w, cx);
+            Root::new(cx.new(|_| Actions), w, cx)
+        });
+        let mut win = VisualTestContext::from_window(handle.into(), cx);
+        let (first, second) = win.update(|w, cx| {
+            w.render_frame(cx);
+            (
+                w.find("search").bounds().center(),
+                w.find("refresh").bounds().center(),
+            )
+        });
+        let outside = point(px(400.), px(300.));
+        let hover = |w: &mut VisualTestContext, at| {
+            w.simulate_mouse_move(at, None, Default::default());
+            w.cx.run_until_parked();
+        };
+        let advance = |w: &mut VisualTestContext, ms| {
+            w.cx.executor().advance_clock(Duration::from_millis(ms));
+            w.cx.run_until_parked();
+        };
+        hover(&mut win, outside);
+        assert!(tooltip_width(&mut win).is_none());
+        hover(&mut win, first);
+        advance(&mut win, 499);
+        assert!(tooltip_width(&mut win).is_none(), "首个气泡提前出现");
+        advance(&mut win, 1);
+        let width = tooltip_width(&mut win).expect("首个提示在 500 ms 后应可见");
+        hover(&mut win, outside);
+        advance(&mut win, 50);
+        hover(&mut win, second);
+        let new_width = tooltip_width(&mut win).expect("相邻按钮应直接显示提示");
+        assert!(new_width > width, "应显示新按钮的完整名称");
+        hover(&mut win, outside);
+        advance(&mut win, 100);
+        assert!(tooltip_width(&mut win).is_none(), "离开按钮后提示应消失");
+        hover(&mut win, first);
+        assert!(
+            tooltip_width(&mut win).is_none(),
+            "离开工具栏后恢复首次停留时间"
+        );
+        hover(&mut win, outside);
+        advance(&mut win, 500);
+        assert!(
+            tooltip_width(&mut win).is_none(),
+            "快速划过的提示不得延后出现"
+        );
     }
 }

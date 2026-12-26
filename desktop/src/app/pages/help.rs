@@ -9,8 +9,11 @@ use std::sync::Arc;
 
 use gpui_kit::base::StyledExt as _;
 use gpui_kit::component::input::{InputEvent, InputState};
-use gpui_kit::component::v_flex;
 use gpui_kit::component::ActiveTheme as _;
+use gpui_kit::component::{
+    button::{Button, ButtonVariants as _},
+    h_flex, v_flex, IconName,
+};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
@@ -67,10 +70,11 @@ pub const SHORTCUT_BINDINGS: &[(&str, &str)] = &[
         "在用量趋势图内移动选点，或聚焦侧栏把手时微调侧栏宽度",
     ),
     ("Alt+←", "返回来源页面"),
+    ("Ctrl+F", "搜索当前页或日志标签"),
     ("Ctrl + / - / 0", "放大、缩小或恢复 100% 界面缩放"),
     (
         "Esc",
-        "关闭登录弹窗、取消图表固定点，或在设置窄窗返回分类列表",
+        "关闭请求详情或登录弹窗、取消图表固定点，或在设置窄窗返回分类列表",
     ),
 ];
 
@@ -90,13 +94,13 @@ pub fn help_catalog() -> Vec<HelpCategory> {
                         "Enter",
                         "Space",
                         "Alt+←",
-                        "Ctrl",
+                        "Ctrl","Ctrl+F","搜索",
                         "缩放",
                         "Esc",
                         "方向键",
                         "图表",
                     ],
-                    body: "Tab / Shift+Tab 移动焦点；Enter / Space 激活聚焦控件；← / → 在用量趋势图内移动选点或微调侧栏宽度；Alt+← 返回来源页；Ctrl + / - / 0 缩放界面；Esc 关闭弹窗、取消图表固定点或在设置窄窗返回。",
+                    body: "Tab / Shift+Tab 移动焦点。Enter / Space 激活聚焦控件。← / → 在用量趋势图内移动选点或微调侧栏宽度。Alt+← 返回来源页。Ctrl+F 搜索当前页。Ctrl + / - / 0 缩放界面。Esc 关闭请求详情或登录弹窗、取消图表固定点或在设置窄窗返回。",
                 },
                 HelpSection {
                     title: "关闭与恢复窗口",
@@ -110,8 +114,8 @@ pub fn help_catalog() -> Vec<HelpCategory> {
             sections: vec![
                 HelpSection {
                     title: "网关状态与登录状态",
-                    keywords: &["网关状态", "登录状态", "认证", "上游"],
-                    body: "网关状态描述本实例的模型 API 进程；登录状态描述 UM 上游认证。两者分别显示，读取失败会保留原因。",
+                    keywords: &["网关状态", "登录状态", "认证", "上游", "上游认证状态", "上游可用性", "连通自测"],
+                    body: "本机网关状态说明模型 API 进程是否运行。UM 登录状态说明账号是否通过验证。UM 连接状态说明能否访问上游服务。",
                 },
                 HelpSection {
                     title: "人工接管与 Duo 推送等待",
@@ -119,9 +123,9 @@ pub fn help_catalog() -> Vec<HelpCategory> {
                     body: "人工接管表示自动流程遇到只能由本人完成的步骤，需要显式打开可见登录窗口。Duo 推送等待是同一轮登录的等待，不是失败，也不会另开一轮。",
                 },
                 HelpSection {
-                    title: "端口审计与自动刷新",
+                    title: "端口占用与自动刷新",
                     keywords: &["端口审计", "自动刷新", "控制台主题"],
-                    body: "端口审计按需检查已知回环端口，不常驻设置页。控制台自动刷新按 5 / 15 / 30 / 60 秒或关闭运行，手动刷新不改变该间隔。",
+                    body: "在「设置 → 本机网关」输入端口后自动检查占用情况。选用推荐值只会填入端口，确认切换后再更新客户端地址。总览可每 5 / 15 / 30 / 60 s 刷新或关闭自动刷新。手动刷新不改变间隔。",
                 },
             ],
         },
@@ -186,12 +190,12 @@ pub fn help_catalog() -> Vec<HelpCategory> {
                 HelpSection {
                     title: "切换本机网关端口",
                     keywords: &["端口", "切换", "占用", "排空", "回退"],
-                    body: "修改端口先检查目标端口占用，再等待在途模型请求自然结束并热切。端口被占用时显示原因并保留原端口；新端口启动失败会回退原端口并说明原因。",
+                    body: "输入端口后会自动检查占用。点「使用」只填入推荐值。确认切换后，网关会等待正在处理的请求结束。若切换失败，程序会尝试恢复原端口，请按页面显示的实际地址配置客户端。",
                 },
                 HelpSection {
                     title: "网关未运行或认证未就绪",
                     keywords: &["网关未运行", "连接被拒绝", "认证未就绪", "401", "403"],
-                    body: "模型 API 地址可复制，但连接被拒绝表示本机网关未运行；401 / 403 表示认证未就绪。先确认网关状态与登录状态，再重试一键本地连通自测。",
+                    body: "模型 API 地址可复制，但连接被拒绝表示本机网关未运行；遇到 401 / 403 时，请核对客户端的访问密钥和权限，再查看 UM 登录状态。可在总览点「测试连接」确认服务状态。",
                 },
                 HelpSection {
                     title: "凭据不可用",
@@ -239,7 +243,9 @@ pub struct HelpPage {
     page_scroll: gpui_kit::ScrollHandle,
     services: Arc<Services>,
     query: String,
+    expanded: Option<&'static str>,
     search_input: Option<Entity<InputState>>,
+    search_open: bool,
     search_subscription: Option<Subscription>,
 }
 
@@ -249,7 +255,9 @@ impl HelpPage {
             page_scroll: Default::default(),
             services,
             query: String::new(),
+            expanded: None,
             search_input: None,
+            search_open: false,
             search_subscription: None,
         }
     }
@@ -273,7 +281,110 @@ impl HelpPage {
             return;
         }
         self.query = query.to_string();
+        self.page_scroll.set_offset(Default::default());
         cx.notify();
+    }
+
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_search_input(window, cx);
+        self.search_open = true;
+        if let Some(input) = &self.search_input {
+            input.update(cx, |f, cx| f.focus(window, cx));
+        }
+        cx.notify();
+    }
+
+    fn collapse_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        window.blur(cx);
+        cx.notify();
+    }
+
+    fn search_header(&self, window: &Window, cx: &mut Context<Self>) -> impl IntoElement {
+        use crate::app::components::{icon_button, search_input};
+        let container = div()
+            .px(crate::app::theme::page_margin(cx))
+            .pt_4()
+            .pb_2()
+            .border_b_1()
+            .border_color(cx.theme().border.opacity(0.6));
+        let header = PageHeader::new("page-help-header", "帮助");
+        let Some(input) = self.search_input.clone() else {
+            return container.child(header);
+        };
+        let search = search_input("help-search", "搜索帮助", &input, cx);
+        if window.viewport_size().width >= crate::app::theme::metric(cx, 720., 720.) {
+            return container.child(
+                header.actions(
+                    div()
+                        .w(crate::app::theme::metric(cx, 280., 244.))
+                        .max_w_full()
+                        .child(search),
+                ),
+            );
+        }
+
+        let mut actions = h_flex().gap_1().min_w_0();
+        if !self.search_open && !self.query.is_empty() {
+            let clear = input.clone();
+            let query = self.query.clone();
+            actions = actions
+                .child(
+                    div()
+                        .id("help-search-condition")
+                        .test_support()
+                        .aria_label(format!("搜索条件：{query}"))
+                        .max_w(px(152.))
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(query.clone())
+                        .tooltip(move |w, cx| {
+                            gpui_kit::component::tooltip::Tooltip::new(query.clone()).build(w, cx)
+                        }),
+                )
+                .child(
+                    icon_button("help-clear-condition", IconName::Close, "清空搜索").on_click(
+                        cx.listener(move |page, _, window, cx| {
+                            clear.update(cx, |field, cx| field.clean(window, cx));
+                            page.focus_search(window, cx);
+                        }),
+                    ),
+                );
+        }
+        let title = if self.search_open {
+            "收起搜索"
+        } else {
+            "搜索帮助"
+        };
+        let toggle = icon_button("help-search-toggle", IconName::Search, title).on_click(
+            cx.listener(|page, _, window, cx| {
+                if page.search_open {
+                    page.collapse_search(window, cx);
+                } else {
+                    page.focus_search(window, cx);
+                }
+            }),
+        );
+        container
+            .child(header.actions(actions.child(toggle)))
+            .when(self.search_open, |container| {
+                container.child(
+                    div()
+                        .w_full()
+                        .pt_2()
+                        .capture_key_down(cx.listener(
+                            move |page, event: &gpui_kit::KeyDownEvent, window, cx| {
+                                if event.keystroke.key == "escape" && !input.read(cx).is_composing()
+                                {
+                                    cx.stop_propagation();
+                                    page.collapse_search(window, cx);
+                                }
+                            },
+                        ))
+                        .child(search),
+                )
+            })
     }
 
     fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -283,7 +394,7 @@ impl HelpPage {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索帮助"));
         let subscription =
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
+                if matches!(event, InputEvent::Change) && !input.read(cx).is_composing() {
                     let query = input.read(cx).value().to_string();
                     this.set_query(&query, cx);
                 }
@@ -296,10 +407,10 @@ impl HelpPage {
 impl Render for HelpPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.ensure_search_input(window, cx);
-        let input = self.search_input.clone();
         let query = self.query.clone();
         let muted = cx.theme().muted_foreground;
 
+        let stacked = window.viewport_size().width < crate::app::theme::metric(cx, 540., 540.);
         let mut categories = Vec::new();
         let mono = cx.theme().mono_font_family.clone();
         let border = cx.theme().border;
@@ -318,16 +429,21 @@ impl Render for HelpPage {
                         .aria_label("快捷键列表")
                         .w_full()
                         .gap_1()
-                        .child(
-                            gpui_kit::component::h_flex()
-                                .w_full()
-                                .px_2()
-                                .py_1()
-                                .text_xs()
-                                .text_color(muted)
-                                .child(div().w(px(160.)).flex_shrink_0().child("按键"))
-                                .child(div().flex_1().child("作用")),
-                        );
+                        .when(!stacked, |table| {
+                            table.child(
+                                gpui_kit::component::h_flex()
+                                    .w_full()
+                                    .gap_3()
+                                    .px_2()
+                                    .py_1()
+                                    .text_xs()
+                                    .text_color(muted)
+                                    .child(
+                                        div().w(gpui_kit::rems(9.5)).flex_shrink_0().child("按键"),
+                                    )
+                                    .child(div().flex_1().child("作用")),
+                            )
+                        });
                     for (index, (keys, action)) in SHORTCUT_BINDINGS.iter().enumerate() {
                         table = table.child(
                             gpui_kit::component::h_flex()
@@ -337,13 +453,14 @@ impl Render for HelpPage {
                                 .w_full()
                                 .items_center()
                                 .gap_3()
+                                .when(stacked, |row| row.flex_col().items_start().gap_1())
                                 .px_2()
-                                .py(px(6.))
+                                .py_1()
                                 .border_t_1()
                                 .border_color(border)
                                 .child(
                                     gpui_kit::component::h_flex()
-                                        .w(px(160.))
+                                        .w(gpui_kit::rems(9.5))
                                         .flex_shrink_0()
                                         .child(
                                             div()
@@ -356,18 +473,71 @@ impl Render for HelpPage {
                                                 .child(*keys),
                                         ),
                                 )
-                                .child(div().flex_1().min_w_0().text_sm().child(*action)),
+                                .child(
+                                    div()
+                                        .when(!stacked, |v| v.flex_1())
+                                        .when(stacked, |v| v.w_full())
+                                        .min_w_0()
+                                        .text_sm()
+                                        .child(*action),
+                                ),
                         );
                     }
                     cards.push(
                         SectionCard::new(format!("help-section-{}", section.title), section.title)
-                            .child(table),
+                            .child(table)
+                            .into_any_element(),
                     );
                 } else {
-                    cards.push(
-                        SectionCard::new(format!("help-section-{}", section.title), section.title)
-                            .child(div().text_sm().child(section.body)),
-                    );
+                    let title = section.title;
+                    let searching = !query.trim().is_empty();
+                    let expanded = searching || self.expanded == Some(title);
+                    let item = v_flex()
+                        .w_full()
+                        .min_w_0()
+                        .id(format!("help-section-{title}"))
+                        .test_support()
+                        .aria_label(title)
+                        .when(searching, |item| {
+                            item.child(div().text_sm().font_semibold().px_3().py_2().child(title))
+                        })
+                        .when(!searching, |item| {
+                            item.child(
+                                Button::new(format!("help-toggle-{title}"))
+                                    .ghost()
+                                    .w_full()
+                                    .icon(if expanded {
+                                        IconName::ChevronDown
+                                    } else {
+                                        IconName::ChevronRight
+                                    })
+                                    .label(title)
+                                    .child(div().flex_1())
+                                    .accessibility_label(format!(
+                                        "{}{}",
+                                        if expanded { "收起" } else { "展开" },
+                                        title
+                                    ))
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.expanded = (!expanded).then_some(title);
+                                        cx.notify();
+                                    })),
+                            )
+                        })
+                        .when(expanded, |item| {
+                            item.child(
+                                div()
+                                    .id(format!("help-answer-{title}"))
+                                    .test_support()
+                                    .aria_label(section.body)
+                                    .px_3()
+                                    .pb_3()
+                                    .text_sm()
+                                    .whitespace_normal()
+                                    .child(section.body),
+                            )
+                        });
+                    cards.push(item.into_any_element());
                 }
             }
             categories.push(
@@ -375,29 +545,17 @@ impl Render for HelpPage {
                     .id(format!("help-category-{}", category.title))
                     .test_support()
                     .aria_label(category.title)
-                    .gap_3()
+                    .gap_2()
                     .child(div().text_sm().font_semibold().child(category.title))
-                    .children(cards),
+                    .child(
+                        v_flex()
+                            .rounded_lg()
+                            .bg(crate::app::theme::panel_surface(cx))
+                            .children(cards),
+                    ),
             );
         }
         let empty = categories.is_empty();
-
-        let actions = input.map(|input| {
-            div()
-                .w(px(280.))
-                .max_w_full()
-                .child(crate::app::components::search_input(
-                    "help-search",
-                    "搜索帮助",
-                    &input,
-                    cx,
-                ))
-        });
-        let header = PageHeader::new("page-help-header", "帮助");
-        let header = match actions {
-            Some(actions) => header.actions(actions),
-            None => header,
-        };
 
         v_flex()
             .id("page-help")
@@ -406,15 +564,7 @@ impl Render for HelpPage {
             .size_full()
             .min_w_0()
             .min_h_0()
-            .child(
-                div()
-                    .px_6()
-                    .pt_6()
-                    .pb_4()
-                    .border_b_1()
-                    .border_color(cx.theme().border.opacity(0.6))
-                    .child(header),
-            )
+            .child(self.search_header(window, cx))
             .child(
                 gpui_kit::component::v_flex()
                     .relative()
@@ -431,12 +581,12 @@ impl Render for HelpPage {
                             .w_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.page_scroll)
-                            .p_6()
+                            .p(crate::app::theme::page_margin(cx))
                             .child(
                                 v_flex()
                                     .id("help-results")
                                     .test_support()
-                                    .gap_5()
+                                    .gap_3()
                                     .children(categories)
                                     .when(empty, |this| {
                                         this.child(crate::app::components::state_view::empty_state(
@@ -455,5 +605,53 @@ impl Render for HelpPage {
                         &self.page_scroll,
                     )),
             )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::{base::Root, size, EntityInputHandler as _, TestAppContext, VisualTestContext};
+
+    #[gpui_kit::test]
+    fn marked_text_does_not_filter_until_the_ime_commits(cx: &mut TestAppContext) {
+        cx.update(gpui_kit::init);
+        let dir = tempfile::tempdir().unwrap();
+        let svc = crate::app::pages::isolated_services(dir.path());
+        let page = cx.new(|cx| HelpPage::new(cx, svc));
+        let handle = cx.open_window(size(px(540.), px(420.)), |w, cx| {
+            Root::new(page.clone(), w, cx)
+        });
+        let mut win = VisualTestContext::from_window(handle.into(), cx);
+        let input = win.update(|w, cx| {
+            w.render_frame(cx);
+            w.click("help-search-toggle", cx);
+            w.render_frame(cx);
+            page.read(cx).search_input.clone().unwrap()
+        });
+        for mark in ["duan", "duankou"] {
+            win.update(|w, cx| {
+                input.update(cx, |field, cx| {
+                    field.replace_and_mark_text_in_range(None, mark, None, w, cx);
+                    assert!(field.is_composing());
+                })
+            });
+            win.update(|w, cx| {
+                w.render_frame(cx);
+                assert_eq!(page.read(cx).query(), "");
+                assert!(w.try_find("help-empty").is_none());
+            });
+        }
+        win.update(|w, cx| {
+            input.update(cx, |field, cx| {
+                field.replace_text_in_range(None, "端口", w, cx)
+            })
+        });
+        win.update(|w, cx| {
+            w.render_frame(cx);
+            assert_eq!(page.read(cx).query(), "端口");
+            assert!(w.try_find("help-answer-端口占用与自动刷新").is_some());
+        });
     }
 }

@@ -417,8 +417,7 @@ fn request_issues_from_today(
         };
     }
     if failed > 0 {
-        let mut detail =
-            format!("今天账本记录了 {failed} 次失败（含上游错误）；重试不重复计请求{partial}");
+        let mut detail = format!("按今天账本统计，包含上游错误，重试不重复计数{partial}");
         if unknown > 0 {
             detail.push_str(&format!("；另有 {unknown} 条结果未确认，未计入失败"));
         }
@@ -435,7 +434,7 @@ fn request_issues_from_today(
         rows.push(IssueRow::request(
             "截断",
             truncated,
-            format!("今天账本记录了 {truncated} 次截断：HTTP 200 但回复未完成，按失败计{partial}"),
+            format!("回复中途截断，即使 HTTP 状态是 200 也按失败计{partial}"),
             Tone::Bad,
             RequestResult::Truncated,
         ));
@@ -445,9 +444,7 @@ fn request_issues_from_today(
         rows.push(IssueRow::request(
             "客户端断开",
             disconnected,
-            format!(
-                "今天账本记录了 {disconnected} 次客户端在回复完成前断开；不推断为主动取消{partial}"
-            ),
+            format!("客户端在回复完成前断开，无法确认是否主动取消{partial}"),
             Tone::Warn,
             RequestResult::ClientDisconnected,
         ));

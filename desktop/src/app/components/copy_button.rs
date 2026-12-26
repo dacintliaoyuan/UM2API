@@ -104,6 +104,9 @@ impl CopyButton {
         }
     }
 
+    pub(crate) fn is_copied(&self) -> bool {
+        self.copied
+    }
     pub fn text(&self) -> &str {
         &self.text
     }

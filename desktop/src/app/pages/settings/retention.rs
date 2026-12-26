@@ -34,7 +34,7 @@ pub(super) struct Panel {
     automatic_error: Option<String>,
 }
 
-fn bytes(n: u64) -> String {
+pub(super) fn bytes(n: u64) -> String {
     if n < 1024 {
         format!("{n} B")
     } else if n < 1024 * 1024 {
@@ -210,19 +210,19 @@ impl SettingsPage {
         let updated = (|| {
             let value = value.map_err(|_| {
                 if hours {
-                    "请输入 1–720 小时"
+                    "请输入 1–720 h"
                 } else {
-                    "请输入 0–3650 天，0 表示长期保留"
+                    "请输入 0–3650 d，0 表示长期保留"
                 }
             })?;
             let mut cfg = self.services.config_snapshot();
             let days = (value > 0).then_some(value);
             match category {
                 ContentCapture if !RetentionConfig::is_valid_capture_hours(value) => {
-                    return Err("临时正文可保留 1–720 小时".to_owned())
+                    return Err("临时正文可保留 1–720 h".to_owned())
                 }
                 ContentCapture => cfg.retention.content_capture_hours = value,
-                _ if value > 3650 => return Err("请输入 0–3650 天，0 表示长期保留".to_owned()),
+                _ if value > 3650 => return Err("请输入 0–3650 d，0 表示长期保留".to_owned()),
                 UsageLedger => cfg.retention.usage_ledger_days = days,
                 RequestMetadata => cfg.retention.request_metadata_days = days,
                 ModelTestHistory => cfg.retention.model_test_history_days = days,
@@ -453,7 +453,9 @@ impl SettingsPage {
                         Button::new("settings-export-usage")
                             .ghost()
                             .w_full()
-                            .label(usage.clone())
+                            .child(div().flex_1())
+                            .label(format!("CSV   {}用量", range.label()))
+                            .accessibility_label(usage.clone())
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);
                                 csv.update(cx, |page, cx| page.export_usage(cx));
@@ -463,7 +465,9 @@ impl SettingsPage {
                         Button::new("inventory-export")
                             .ghost()
                             .w_full()
-                            .label(records)
+                            .child(div().flex_1())
+                            .label("JSON   本实例全部脱敏记录")
+                            .accessibility_label(records)
                             .disabled(!ready)
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);
@@ -574,7 +578,7 @@ impl SettingsPage {
                 .unwrap_or_else(|| "占用未知".into());
             let hours = category == ContentCapture;
             let keep = duration(&cfg.retention, category)
-                .map(|v| format!("{v} {}", if hours { "小时" } else { "天" }))
+                .map(|v| format!("{v} {}", if hours { "h" } else { "d" }))
                 .unwrap_or_else(|| "长期".into());
             let description = format!("{name} · {size} · 保留{keep}");
             let actions = h_flex()
@@ -584,7 +588,11 @@ impl SettingsPage {
                 .child(
                     Button::new(format!("edit-keep-{key}"))
                         .compact()
-                        .label(keep)
+                        .label(if keep == "长期" {
+                            "长期保留".to_owned()
+                        } else {
+                            format!("保留 {keep}")
+                        })
                         .accessibility_label(format!("修改{name}保留期限"))
                         .disabled(blocked)
                         .on_click(cx.listener(move |p, _, w, cx| p.edit_duration(category, w, cx)))
@@ -644,7 +652,11 @@ impl SettingsPage {
                                         ),
                                 ),
                         )
-                        .child(actions),
+                        .when(
+                            state.editor.as_ref().is_none_or(|(c, _)| *c != category)
+                                && state.pending.is_none_or(|(c, _)| c != category),
+                            |r| r.child(actions),
+                        ),
                 );
             if let Some((_, input)) = state.editor.as_ref().filter(|(c, _)| *c == category) {
                 row = row.child(
@@ -652,6 +664,8 @@ impl SettingsPage {
                         .items_center()
                         .gap_2()
                         .flex_wrap()
+                        .justify_end()
+                        .child(div().text_sm().child("保留"))
                         .child(
                             Input::new(input)
                                 .id("keep-duration")
@@ -660,9 +674,9 @@ impl SettingsPage {
                                 .w(px(90.)),
                         )
                         .child(div().text_xs().child(if hours {
-                            "小时（1–720）"
+                            "h（1–720）"
                         } else {
-                            "天（0–3650，0 为长期）"
+                            "d（0–3650，0 为长期）"
                         }))
                         .child(
                             Button::new("keep-apply")
@@ -695,10 +709,12 @@ impl SettingsPage {
                             .test_support()
                             .aria_label(question.clone())
                             .text_sm()
+                            .text_color(cx.theme().danger)
                             .child(question),
                     )
                     .child(
                         h_flex()
+                            .justify_end()
                             .gap_2()
                             .flex_wrap()
                             .child(

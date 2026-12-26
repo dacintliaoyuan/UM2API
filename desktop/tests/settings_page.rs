@@ -52,7 +52,7 @@ use um_desktop::gateway::{
 };
 use um_desktop::launch_at_login::LoginLaunch;
 use um_desktop::overview::Tone;
-use um_desktop::port_audit::{audit_rows, PortProbe, PortState};
+use um_desktop::port_audit::{check_port, PortProbe, PortState, ProbeError};
 use um_desktop::usage::Range;
 
 const ACCOUNT: &str = "someone@um.edu.mo";
@@ -211,9 +211,9 @@ struct FakePortProbe {
 }
 
 impl PortProbe for FakePortProbe {
-    fn check(&self, port: u16) -> Result<(), String> {
+    fn check(&self, port: u16) -> Result<(), ProbeError> {
         if self.occupied.contains(&port) {
-            Err(format!("127.0.0.1:{port} 已被占用"))
+            Err(ProbeError::Occupied)
         } else {
             Ok(())
         }
@@ -565,6 +565,8 @@ impl ChildProcess for FakeChildProcess {
 
 #[derive(Default)]
 struct FakeGatewayState {
+    waiting: AtomicBool,
+    cancelled: AtomicBool,
     healthy_ports: Mutex<HashSet<u16>>,
     fail_ports: Mutex<HashSet<u16>>,
     sabotage_on_health: Mutex<Option<PathBuf>>,
@@ -637,7 +639,11 @@ impl GatewayHttp for FakeGatewayHttp {
         assert_eq!(lease.len(), 32);
         match action {
             DrainAction::Commit => self.shutdown(base_url, token).map(|()| 0),
-            DrainAction::Wait | DrainAction::Cancel => Ok(0),
+            DrainAction::Wait => Ok(usize::from(self.state.waiting.load(Ordering::Acquire))),
+            DrainAction::Cancel => {
+                self.state.cancelled.store(true, Ordering::Release);
+                Ok(0)
+            }
         }
     }
 
@@ -909,24 +915,54 @@ fn older_config_keeps_the_new_defaults_and_bad_values_become_warnings() {
 }
 
 #[test]
-fn port_audit_marks_the_own_port_and_probes_the_others() {
+fn current_port_requires_verified_ownership_and_conflicts_get_nearby_candidates() {
+    let only_current = FakePortProbe {
+        occupied: HashSet::from([7999]),
+    };
+    assert!(matches!(
+        check_port(7999, 7999, false, &only_current),
+        PortState::Occupied {
+            candidate: Some(8000),
+            ..
+        }
+    ));
+    let unknown = check_port(7999, 7999, false, &only_current);
+    let message = unknown.message(7999);
+    assert!(message.contains("无法确认程序") && message.contains("8000"));
+    assert!(!message.contains("PID"));
     let probe = FakePortProbe {
-        occupied: HashSet::from([8000, 5173]),
+        occupied: HashSet::from([7999, 8000, 65535]),
     };
-    let rows = audit_rows(7999, &probe);
-    assert_eq!(rows.len(), 10);
-    let row = |port| {
-        rows.iter()
-            .find(|row| row.port == port)
-            .expect("known port")
+    assert_eq!(check_port(7999, 7999, true, &probe), PortState::Owned);
+    assert!(matches!(
+        check_port(7999, 7999, false, &probe),
+        PortState::Occupied {
+            candidate: Some(8001),
+            ..
+        }
+    ));
+    assert_eq!(check_port(8001, 7999, true, &probe), PortState::Free);
+    assert!(matches!(
+        check_port(5173, 7999, false, &probe),
+        PortState::Unavailable(_)
+    ));
+    assert!(matches!(
+        check_port(65535, 7999, false, &probe),
+        PortState::Occupied {
+            candidate: Some(65534),
+            ..
+        }
+    ));
+    let busy = FakePortProbe {
+        occupied: (7999..=8009).collect(),
     };
-    assert_eq!(row(7999).state, PortState::SelfInstance);
-    assert_eq!(row(8000).state, PortState::Occupied);
-    assert_eq!(row(8000).note, "127.0.0.1:8000 已被占用");
-    assert_eq!(row(8001).state, PortState::Free);
-    assert_eq!(row(5173).state, PortState::Occupied);
-    assert_eq!(row(7998).label, "测试实例");
-    assert_eq!(row(7999).label, "本实例默认");
+    assert!(matches!(
+        check_port(7999, 7999, false, &busy),
+        PortState::Occupied {
+            candidate: None,
+            ..
+        }
+    ));
 }
 
 #[test]
@@ -3903,7 +3939,7 @@ fn the_inline_access_modal_follows_a_switched_port(cx: &mut TestAppContext) {
 }
 
 #[gpui_kit::test]
-fn the_port_audit_dialog_is_opened_on_demand(cx: &mut TestAppContext) {
+fn checking_a_port_offers_a_candidate_without_switching(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     cx.update(|cx| cx.set_reduce_motion(true));
     let dir = TempDir::new("settings-port-audit");
@@ -3930,34 +3966,45 @@ fn the_port_audit_dialog_is_opened_on_demand(cx: &mut TestAppContext) {
     click(&mut window, "settings-nav-gateway");
     render(&mut window);
 
-    assert!(
-        window.update(|window, _| window.try_find("settings-port-audit-row-7999").is_none()),
-        "端口审计不能常驻设置页"
-    );
-    click(&mut window, "settings-port-audit");
+    assert!(window.update(|w, _| w.try_find("settings-port-audit").is_none()));
+    click(&mut window, "settings-port-input");
+    window.update(|w, cx| {
+        w.press("ctrl-a", cx);
+        w.input("8000", cx);
+    });
     window.cx.run_until_parked();
     render(&mut window);
+    assert!(label(&mut window, "settings-port-check")
+        .unwrap()
+        .contains("已被占用"));
+    assert!(window.update(|w, _| w.find("settings-port-switch").disabled() == Some(true)));
+    click(&mut window, "settings-port-recommend");
     render(&mut window);
-
-    assert!(
+    assert_eq!(
+        window.cx.update(|cx| page.read(cx).port_input().to_owned()),
+        "8001"
+    );
+    assert_eq!(
         window
             .cx
-            .update(|cx| page.read(cx).port_audit_rows().is_some()),
-        "点击端口审计必须读取读数"
+            .update(|cx| page.read(cx).services().port.load(Ordering::SeqCst)),
+        7999
     );
-    assert!(visible(&mut window, "settings-port-audit-overlay"));
-    let own = label(&mut window, "settings-port-audit-row-7999").unwrap_or_default();
-    assert!(own.contains("本实例"), "{own}");
-    let occupied = label(&mut window, "settings-port-audit-row-8000").unwrap_or_default();
-    assert!(occupied.contains("已占用"), "{occupied}");
-
-    click(&mut window, "settings-port-audit-close");
+    assert!(!window.cx.update(|cx| page.read(cx).switching_port()));
+    // Rapid edits do not leave a recommendation attached to an invalid value.
+    click(&mut window, "settings-port-input");
+    window.update(|w, cx| {
+        for value in ["8000", "65535", "0"] {
+            w.press("ctrl-a", cx);
+            w.input(value, cx);
+        }
+    });
+    window.cx.run_until_parked();
     render(&mut window);
-    render(&mut window);
-    assert!(
-        window.update(|window, _| window.try_find("settings-port-audit-row-7999").is_none()),
-        "关闭后端口审计必须消失"
-    );
+    window.update(|w, _| {
+        assert!(w.try_find("settings-port-recommend").is_none());
+        assert_eq!(w.find("settings-port-switch").disabled(), Some(true));
+    });
 }
 
 #[gpui_kit::test]
@@ -4060,6 +4107,9 @@ fn appearance_controls_apply_immediately_and_persist(cx: &mut TestAppContext) {
     click(&mut window, "settings-auto-refresh-15-button");
     window.cx.run_until_parked();
     render(&mut window);
+    assert!(label(&mut window, "settings-preference-status")
+        .unwrap()
+        .contains("自动刷新已设为 15 s"));
 
     let loaded = match load_config(&config_path) {
         ConfigLoadOutcome::Loaded(config) => config,
@@ -4698,7 +4748,7 @@ fn settings_wide_categories_show_only_selected_rows_and_version(cx: &mut TestApp
     for (category, title, row) in [
         ("settings-nav-general", "常规", "settings-auto-refresh"),
         ("settings-nav-appearance", "外观", "settings-theme"),
-        ("settings-nav-gateway", "本机网关", "settings-port-audit"),
+        ("settings-nav-gateway", "本机网关", "settings-port-input"),
         ("settings-nav-login", "登录与恢复", "settings-account-card"),
         (
             "settings-nav-notifications",
@@ -5216,7 +5266,7 @@ fn temporary_capture_is_opt_in_and_not_part_of_saved_settings(cx: &mut TestAppCo
     click(&mut w, "capture-toggle");
     w.cx.run_until_parked();
     render(&mut w);
-    assert!(label(&mut w, "capture-state").unwrap().contains("15 分钟"));
+    assert!(label(&mut w, "capture-state").unwrap().contains("15 min"));
     assert!(!file.exists());
     click(&mut w, "capture-toggle");
     w.cx.run_until_parked();
@@ -5246,7 +5296,7 @@ fn temporary_capture_is_opt_in_and_not_part_of_saved_settings(cx: &mut TestAppCo
     click(&mut w, "capture-toggle");
     w.cx.run_until_parked();
     render(&mut w);
-    assert!(label(&mut w, "capture-state").unwrap().contains("5 分钟"));
+    assert!(label(&mut w, "capture-state").unwrap().contains("5 min"));
     let fresh = services(
         &dir,
         Some(file),
@@ -5712,4 +5762,63 @@ fn preference_status_auto_dismisses_on_success_clears_on_nav_and_persists_on_fai
     click(&mut fail_window, "settings-preference-status-close");
     render(&mut fail_window);
     assert!(!shown(&mut fail_window, "settings-preference-status"));
+}
+
+#[cfg(windows)]
+#[test]
+fn identifies_only_the_process_owning_the_isolated_listener() {
+    use um_desktop::port_audit::GatewayPortProbe;
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("test listener");
+    let port = listener.local_addr().unwrap().port();
+    let owner = GatewayPortProbe.owner(port).expect("own PID is readable");
+    assert_eq!(owner.pid, std::process::id());
+    assert_eq!(
+        std::path::Path::new(&owner.process).file_name(),
+        std::env::current_exe().unwrap().file_name()
+    );
+    assert!(!owner.process.contains(['\\', '/']));
+    drop(listener);
+    assert!(GatewayPortProbe.owner(port).is_none());
+}
+
+#[gpui_kit::test]
+fn cancelling_a_waiting_port_switch_leaves_the_old_listener_and_preferences_intact(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    let dir = TempDir::new("cancel-switch");
+    let old = free_port();
+    let next = free_port();
+    let config = DesktopConfig {
+        model_api_port: old,
+        ..Default::default()
+    };
+    let file = dir.path().join("desktop.json");
+    config::save_to(&file, &config).unwrap();
+    let (services, state) = supervised_services(&dir, config, Some(file.clone()));
+    state.waiting.store(true, Ordering::Release);
+    let backend = SettingsSources::production(services.clone()).port_switch;
+    let cancel = AtomicBool::new(false);
+    let result = backend.switch_with_cancel(
+        Some(services.gateway_instance_binding()),
+        next,
+        &mut |progress| {
+            assert!(matches!(
+                progress,
+                PortSwitchProgress::Waiting { in_flight: 1 }
+            ));
+            cancel.store(true, Ordering::Release);
+        },
+        &|| cancel.load(Ordering::Acquire),
+    );
+    assert!(
+        matches!(result.outcome,PortSwitch::Rejected{from,reason,..} if from==old && reason.contains("取消"))
+    );
+    assert!(state.cancelled.load(Ordering::Acquire));
+    assert!(state.shutdown_calls.lock().unwrap().is_empty());
+    assert_eq!(services.gateway_status().port, old);
+    assert!(services.gateway_running());
+    assert!(
+        matches!(config::load_from(&file),ConfigLoadOutcome::Loaded(cfg) if cfg.model_api_port==old)
+    );
 }

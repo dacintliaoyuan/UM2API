@@ -55,6 +55,10 @@ impl Panel {
     }
 
     fn label(&self) -> String {
+        self.label_at(std::time::Instant::now())
+    }
+
+    fn label_at(&self, now: std::time::Instant) -> String {
         if self.checking {
             return "正在核对上次临时记录是否已停止…".into();
         }
@@ -70,16 +74,19 @@ impl Panel {
             return "正文记录状态未确认，请停止记录并检查网关".into();
         }
         if let Some(until) = self.until {
-            let remaining = until
-                .saturating_duration_since(std::time::Instant::now())
-                .as_secs();
+            if now >= until {
+                return "记录时长已到，正在确认是否已停止…".into();
+            }
+            // 按剩余的完整或不足一秒计数，避免刚开始就跳过第一秒。
+            let left = until.duration_since(now);
+            let remaining = left.as_secs() + u64::from(left.subsec_nanos() != 0);
             let note = if self.message.is_some() {
                 " · 有记录写入失败"
             } else {
                 ""
             };
             return format!(
-                "正在记录正文 · {} 分钟 · 剩余 {:02}:{:02}{note}",
+                "正在记录正文 · {} min · 剩余 {:02}:{:02}{note}",
                 self.minutes,
                 remaining / 60,
                 remaining % 60
@@ -322,7 +329,7 @@ impl SettingsPage {
         for n in CAPTURE_DURATIONS_MINUTES {
             let button = Button::new(format!("capture-{n}"))
                 .compact()
-                .label(format!("{n} 分钟"))
+                .label(format!("{n} min"))
                 .disabled(state.active() || state.busy || state.checking)
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if !page.capture.active() && !page.capture.busy {
@@ -332,7 +339,7 @@ impl SettingsPage {
                 }));
             choices = choices.item(
                 format!("capture-{n}-control"),
-                format!("{n} 分钟"),
+                format!("{n} min"),
                 n == state.minutes,
                 button,
             );
@@ -351,15 +358,27 @@ impl SettingsPage {
             .gap_2()
             .pb_2()
             .w_full()
-            .child(setting_group_title("排查请求问题", cx))
-            .child(setting_row_card(
-                "capture-row",
-                IconName::Eye,
-                "临时记录正文",
-                "仅记录本机的请求和回答，可能含私人内容。可在请求详情中查看或删除。",
-                choices,
-                cx,
-            ))
+            .rounded_lg()
+            .bg(crate::app::theme::panel_surface(cx))
+            .px_2()
+            .pt_2()
+            .child(
+                h_flex()
+                    .id("capture-row")
+                    .test_support()
+                    .justify_between()
+                    .items_center()
+                    .flex_wrap()
+                    .gap_2()
+                    .px_2()
+                    .child(setting_label(
+                        IconName::Eye,
+                        "临时记录正文",
+                        "仅保存在本机。请求和回答可能含私人内容，可在请求详情中查看或删除。",
+                        cx,
+                    ))
+                    .child(choices),
+            )
             .child(
                 h_flex()
                     .gap_2()
@@ -398,5 +417,36 @@ impl SettingsPage {
                         .child(msg),
                 )
             })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn recording_countdown_waits_for_confirmation_at_expiry() {
+        let mut panel = Panel::default();
+        let mut status: CaptureStatus = serde_json::from_value(serde_json::json!({
+            "active":true,"retention_hours":24,"record_count":0,
+            "minutes":15,"remaining_seconds":900
+        }))
+        .unwrap();
+        panel.update(status.clone());
+        let end = panel.until.unwrap();
+        assert!(panel
+            .label_at(end - Duration::from_millis(899_990))
+            .contains("15:00"));
+        assert!(panel
+            .label_at(end - Duration::from_millis(10))
+            .contains("00:01"));
+        assert!(panel.label_at(end).contains("正在确认"));
+        assert!(panel.active());
+        status.remaining_seconds = None;
+        panel.update(status.clone());
+        assert!(panel.active() && panel.label().contains("未确认"));
+        status.active = false;
+        panel.update(status);
+        assert!(!panel.active());
+        assert_eq!(panel.label(), "未开启");
     }
 }

@@ -301,8 +301,8 @@ impl SettingsPage {
                     .justify_between()
                     .child(setting_label(
                         IconName::File,
-                        "迁移桌面设置",
-                        "仅迁移普通偏好，不含账号、登录状态、密钥和对话正文。",
+                        "导入与导出设置",
+                        "只迁移偏好设置，账号、登录状态、密钥和对话正文除外。",
                         cx,
                     ))
                     .child(export_button(
@@ -387,14 +387,27 @@ impl SettingsPage {
                         .border_color(cx.theme().border)
                         .pt_2()
                         .child(div().text_sm().child(change.field.clone()))
-                        .child(div().text_sm().font_family(mono.clone()).child(values)),
+                        .child(
+                            h_flex()
+                                .flex_wrap()
+                                .gap_2()
+                                .text_sm()
+                                .font_family(mono.clone())
+                                .child(div().text_color(muted).child(change.current.clone()))
+                                .child(
+                                    Icon::from(IconName::ArrowRight)
+                                        .size(px(14.))
+                                        .text_color(muted),
+                                )
+                                .child(div().font_semibold().child(change.imported.clone())),
+                        ),
                 );
             }
             if preview.base.retention != preview.candidate.retention {
                 card = card.child(
                     div()
                         .text_xs()
-                        .text_color(muted)
+                        .text_color(cx.theme().warning)
                         .child("应用后按新期限自动清理到期记录。导入不会开启正文记录。"),
                 );
             }

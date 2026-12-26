@@ -27,11 +27,13 @@ impl OverviewPage {
                         Button::new("overview-connectivity-probe-button")
                             .ghost()
                             .w_full()
+                            .child(gpui_kit::div().flex_1())
+                            .icon(IconName::Globe)
                             .disabled(probing)
                             .label(if probing {
-                                "自测中…"
+                                "测试中…"
                             } else {
-                                "连通自测"
+                                "测试连接"
                             })
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);
@@ -44,6 +46,8 @@ impl OverviewPage {
                         Button::new("overview-maintenance-toggle-button")
                             .ghost()
                             .w_full()
+                            .child(gpui_kit::div().flex_1())
+                            .icon(IconName::Settings)
                             .label("网关维护")
                             .on_click(cx.listener(move |popup, _, window, cx| {
                                 popup.dismiss(window, cx);
@@ -79,15 +83,15 @@ impl OverviewPage {
                     div()
                         .id("overview-connectivity-probe")
                         .test_support()
-                        .aria_label("一键本地连通自测")
+                        .aria_label("一键本地测试连接")
                         .child(
                             Button::new("overview-connectivity-probe-button")
                                 .compact()
                                 .disabled(probing)
                                 .label(if probing {
-                                    "自测中…"
+                                    "测试中…"
                                 } else {
-                                    "连通自测"
+                                    "测试连接"
                                 })
                                 .on_click(
                                     cx.listener(|page, _, _, cx| page.run_connectivity_probe(cx)),

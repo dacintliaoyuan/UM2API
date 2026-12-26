@@ -47,7 +47,7 @@ impl KpiCard {
 fn reading_parts(value: &str) -> (&str, &str) {
     // A leading estimate or lower-bound marker belongs to the number.
     match value.rsplit_once(' ') {
-        Some((number, unit @ ("ms" | "Token/秒" | "万" | "亿"))) => (number, unit),
+        Some((number, unit @ ("ms" | "tokens/s" | "s" | "min" | "h"))) => (number, unit),
         _ => (value, ""),
     }
 }
@@ -81,7 +81,7 @@ impl RenderOnce for KpiCard {
             .bg(if danger {
                 theme::heat_tint(Tone::Bad, cx.theme())
             } else {
-                cx.theme().background.opacity(0.45)
+                gpui_kit::transparent_black()
             })
             .px_1()
             .py_1()
@@ -103,7 +103,7 @@ impl RenderOnce for KpiCard {
                     .text_size(if value.chars().count() > 7 {
                         theme::metric(cx, 15., 14.)
                     } else {
-                        theme::metric(cx, 18., 16.)
+                        theme::metric(cx, 22., 20.)
                     })
                     .flex()
                     .items_end()
@@ -164,9 +164,9 @@ mod tests {
     fn only_a_trailing_unit_leaves_the_number_and_its_qualifier() {
         for (input, number, unit) in [
             ("约 1,234", "约 1,234", ""),
-            ("≥ 1 万", "≥ 1", "万"),
-            ("约 2.1 亿", "约 2.1", "亿"),
-            ("≥ 36.2 Token/秒", "≥ 36.2", "Token/秒"),
+            ("≥ 10K", "≥ 10K", ""),
+            ("约 210M", "约 210M", ""),
+            ("≥ 36.2 tokens/s", "≥ 36.2", "tokens/s"),
             ("1,234 ms", "1,234", "ms"),
             ("0", "0", ""),
             ("—", "—", ""),
@@ -182,14 +182,14 @@ mod tests {
             v_flex().children(
                 [
                     ("short", "82", 124.),
-                    ("count", "9876.54 万", 124.),
+                    ("count", "98.77M", 124.),
                     ("latency", "864001 ms", 124.),
-                    ("speed", "1234.5 Token/秒", 189.),
+                    ("speed", "1234.5 tokens/s", 189.),
                     ("estimate", "约 1,234", 124.),
-                    ("partial", "≥ 1 万", 124.),
+                    ("partial", "≥ 10K", 124.),
                     ("missing", "—", 124.),
-                    ("long-estimate", "约 9999.99 万", 125.),
-                    ("long-lower", "≥ 9999.99 亿", 125.),
+                    ("long-estimate", "约 99.99M", 125.),
+                    ("long-lower", "≥ 999.99B", 125.),
                 ]
                 .map(|(id, value, width)| {
                     div().w(px(width)).child(KpiCard::new(

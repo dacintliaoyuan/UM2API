@@ -351,7 +351,11 @@ fn same_day_lines_show_only_the_time_and_cross_day_lines_show_the_date() {
     );
 
     let previous_day = format_log_time(Some(local_at(2026, 11, 20, 23, 59, 59)), now);
-    assert_eq!(previous_day.label, "11-20 23:59:59");
+    assert_eq!(previous_day.label, "昨天 23:59:59");
+    assert_eq!(
+        format_log_time(Some(local_at(2025, 11, 10, 8, 0, 0)), now).label,
+        "2025-11-10 08:00:00"
+    );
     assert!(
         previous_day.precise.starts_with("2026-11-20 23:59:59"),
         "{}",

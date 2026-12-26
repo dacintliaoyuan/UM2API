@@ -237,7 +237,7 @@ fn migration_previews_retention_and_updates_the_running_gateway_without_starting
     act(&mut window, "migration-preview");
     assert!(label(&mut window, "migration-change-0")
         .unwrap()
-        .contains("24 小时 改为 48 小时"));
+        .contains("24 h 改为 48 h"));
     assert_eq!(client.state().unwrap().retention_hours, 24);
     act(&mut window, "migration-apply");
     let state = client.state().unwrap();
@@ -274,4 +274,49 @@ fn saved_import_warns_if_the_active_gateway_cannot_acknowledge_retention(cx: &mu
         load_config(svc.config_path.as_ref().unwrap()),
         ConfigLoadOutcome::Loaded(incoming)
     );
+}
+
+#[gpui_kit::test]
+fn simulated_settings_file_picker_cancel_and_select_only_stage_the_import(cx: &mut TestAppContext) {
+    let dir = TempDir::new("settings-file-picker");
+    let (mut window, svc, switch) = panel(cx, &dir);
+    let original = svc.config_snapshot();
+    let mut candidate = original.clone();
+    candidate.settings.gateway_limits.first = 137;
+    candidate.settings.gateway_limits.silence = 141;
+    candidate.settings.gateway_limits.total = 493;
+    let path = dir.path().join("设置 预览.json");
+    um_desktop::config_migration::export_to(&path, &candidate).unwrap();
+
+    act(&mut window, "migration-choose");
+    assert!(window.cx.did_prompt_for_paths());
+    window.cx.simulate_path_prompt_response(|options| {
+        assert!(options.files && !options.directories && !options.multiple);
+        None
+    });
+    window.cx.run_until_parked();
+    render(&mut window);
+    assert!(label(&mut window, "migration-status")
+        .unwrap()
+        .contains("取消"));
+    assert_eq!(svc.config_snapshot(), original);
+    act(&mut window, "migration-choose");
+    window
+        .cx
+        .simulate_path_prompt_response(|_| Some(vec![path]));
+    window.cx.run_until_parked();
+    render(&mut window);
+    act(&mut window, "migration-preview");
+    for (i, expected) in ["137 s", "141 s", "493 s"].into_iter().enumerate() {
+        window.update(|w, _| {
+            assert!(w
+                .find(format!("migration-change-{i}"))
+                .label()
+                .unwrap()
+                .contains(expected))
+        });
+    }
+    act(&mut window, "migration-cancel");
+    assert_eq!(svc.config_snapshot(), original);
+    assert_eq!(switch.calls(), 0);
 }

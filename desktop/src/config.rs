@@ -917,7 +917,7 @@ pub(crate) fn parse_retention(
             Some(value) if RetentionConfig::is_valid_capture_hours(value) => {
                 retention.content_capture_hours = value
             }
-            _ => warnings.push(invalid_setting("content_capture_hours", "1-720", "24 小时")),
+            _ => warnings.push(invalid_setting("content_capture_hours", "1-720", "24 h")),
         }
     }
     (retention, warnings)
@@ -955,11 +955,7 @@ fn parse_settings(body: &Value) -> (Settings, Vec<String>) {
             .and_then(AutoRefresh::from_seconds)
         {
             Some(parsed) => settings.auto_refresh = parsed,
-            None => warnings.push(invalid_setting(
-                "auto_refresh",
-                "5、15、30、60 或 0",
-                "5 秒",
-            )),
+            None => warnings.push(invalid_setting("auto_refresh", "5、15、30、60 或 0", "5 s")),
         }
     }
     if let Some(value) = body.get("usage_range") {

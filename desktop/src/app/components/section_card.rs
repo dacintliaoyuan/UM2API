@@ -51,7 +51,7 @@ impl RenderOnce for SectionCard {
             .gap(crate::app::theme::metric(cx, 10., 8.))
             .rounded_lg()
             .bg(crate::app::theme::panel_surface(cx))
-            .p(crate::app::theme::metric(cx, 12., 10.))
+            .p(crate::app::theme::metric(cx, 16., 10.))
             .child(
                 h_flex()
                     .w_full()
@@ -63,7 +63,7 @@ impl RenderOnce for SectionCard {
                     .child(
                         div()
                             .min_w_0()
-                            .text_sm()
+                            .text_size(crate::app::theme::metric(cx, 16., 16.))
                             .font_semibold()
                             .text_color(cx.theme().foreground)
                             .child(title),

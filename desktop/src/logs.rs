@@ -166,7 +166,11 @@ fn format_final_status(raw: &str) -> FinalOutcome {
         "stream_error" => FinalOutcome::Failed(Some("流式响应中断".to_string())),
         "client_disconnect" | "client_disconnected" => FinalOutcome::ClientDisconnected,
         "cancelled" | "canceled" => FinalOutcome::Cancelled,
-        _ => FinalOutcome::Failed(Some(trimmed.to_string())),
+        _ => FinalOutcome::Failed(Some(
+            crate::ledger_query::request_failure(&lower)
+                .map_or(trimmed, |reason| reason.title)
+                .to_string(),
+        )),
     }
 }
 

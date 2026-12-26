@@ -188,10 +188,19 @@ impl Sample {
             .map(crate::usage::format_ms_f64)
             .unwrap_or_else(|| "未知".into());
         let total_ms_display = crate::usage::format_ms_f64(self.total_ms);
+        let average = rate(self.output, self.total_ms)
+            .map(|speed| format!("{speed:.1} tokens/s"))
+            .unwrap_or_else(|| "未知".into());
         ProbeHistoryRow {
+            reading: if self.result == "成功" {
+                format!("首字 {first_ms_display} · 整次平均 {average}")
+            } else {
+                format!("耗时 {total_ms_display}")
+            },
+            failed_request: self.request_id.clone().filter(|_|self.result!="成功"),
             model:self.model.clone(), time:self.time.clone(),
             result:format!("{} · {}",if self.standard {"标准测速"}else{"快速测速"},self.result),
-            summary:format!("{}首字耗时 {} · 生成 {} Token/秒 · 输出速度（整次平均） {} Token/秒 · 总耗时 {} · 输出 {} Token · 请求 {}",
+            summary:format!("{}首字耗时 {} · 生成 {} tokens/s · 输出速度（整次平均） {} tokens/s\n总耗时 {} · 输出 {} Token\n请求 ID  {}",
                 self.report.as_deref().unwrap_or(""),first_ms_display,metric(generation),metric(rate(self.output,self.total_ms)),total_ms_display,
                 self.output.map(|n|n.to_string()).unwrap_or_else(||"未知".into()),
                 self.request_id.as_deref().unwrap_or("未知")),
@@ -212,7 +221,7 @@ impl Sample {
         }
         let successful: Vec<_> = rows.iter().filter(|s| s.result == "成功").collect();
         format!(
-            "三次成功 {}/3 · 首字耗时 ms {} · 输出速度（整次平均） Token/秒 {} · 生成 Token/秒 {} · ",
+            "三次成功 {}/3 · 首字耗时 ms {} · 输出速度（整次平均） tokens/s {} · 生成 tokens/s {} · ",
             successful.len(),
             stats(successful.iter().filter_map(|s| s.first_ms).collect()),
             stats(
@@ -356,7 +365,7 @@ impl ModelsPage {
                             speed.error = Some(format!("测速历史保存失败：{error}"));
                         }
                         let row = sample.history();
-                        speed.status = format!("{} · {} · {}", row.model, row.result, row.summary);
+                        speed.status = format!("{} · {} · {}", row.model, row.result, row.reading);
                         speed.running = count < total && !speed.stopping;
                         let keep = speed.running;
                         if !keep && !speed.stopping && total > repeats {

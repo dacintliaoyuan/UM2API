@@ -55,6 +55,7 @@ pub struct ModelTableEntry {
     pub id: String,
     pub name: String,
     pub context: String,
+    pub measured: bool,
     pub first: Option<u64>,
     pub rate: Option<u64>,
     pub selected: bool,
@@ -68,6 +69,7 @@ type Callback = Rc<dyn Fn(&str, &mut Window, &mut App)>;
 pub struct ModelTableDelegate {
     entries: Vec<ModelTableEntry>,
     two_lines: bool,
+    focused: Option<usize>,
     empty_label: gpui_kit::SharedString,
     empty_kind: super::state_view::EmptyKind,
     on_toggle: Option<Callback>,
@@ -81,6 +83,7 @@ impl ModelTableDelegate {
         on_toggle: Option<Callback>,
     ) -> Self {
         Self {
+            focused: None,
             two_lines: entries.iter().any(|row| row.name != row.id),
             entries,
             empty_label: empty_label.into(),
@@ -119,7 +122,7 @@ impl ListDelegate for ModelTableDelegate {
     fn render_item(
         &mut self,
         ix: gpui_kit::component::IndexPath,
-        _window: &mut Window,
+        window: &mut Window,
         cx: &mut Context<gpui_kit::component::list::ListState<Self>>,
     ) -> Option<Self::Item> {
         let entry = self.entries.get(ix.row)?.clone();
@@ -129,95 +132,158 @@ impl ListDelegate for ModelTableDelegate {
         let toggle = self.on_toggle.clone();
         let toggle_id = entry.id.clone();
         let name = entry.name.clone();
-
+        let narrow = compact_table(window, cx);
+        let first = entry
+            .first
+            .map(|v| crate::usage::format_ms_i64(v as i64))
+            .unwrap_or_else(|| "未知".into());
+        let rate = entry
+            .rate
+            .map(|v| format!("{:.1} tokens/s", v as f64 / 10.))
+            .unwrap_or_else(|| "未知".into());
+        let context = tokens(&entry.context)
+            .and_then(|v| i64::try_from(v).ok())
+            .map(|v| {
+                format!(
+                    "{}{} tokens",
+                    if entry.context.starts_with('≥') {
+                        "≥ "
+                    } else {
+                        ""
+                    },
+                    crate::usage::compact_count(v, entry.context.starts_with('≥'))
+                )
+            })
+            .unwrap_or_else(|| entry.context.clone());
+        let full = format!(
+            "{} · {}\n声明 {} · 首字 {} · 输出速度（整次平均） {}",
+            entry.name, entry.id, entry.context, first, rate
+        );
+        let group = "catalog-model";
+        let identity = v_flex()
+            .flex_1()
+            .min_w_0()
+            .when(!narrow && entry.name != entry.id, |col| {
+                col.child(div().text_sm().truncate().child(name.clone()))
+            })
+            .child(
+                div()
+                    .id(format!("model-id-{}", entry.id))
+                    .test_support()
+                    .aria_label(entry.id.clone())
+                    .font_family(mono.clone())
+                    .text_sm()
+                    .when(!narrow && entry.name != entry.id, |id| {
+                        id.text_xs().text_color(muted)
+                    })
+                    .truncate()
+                    .child(entry.id.clone())
+                    .tooltip(move |w, cx| {
+                        gpui_kit::component::tooltip::Tooltip::new(full.clone()).build(w, cx)
+                    }),
+            )
+            .when(narrow, |col| {
+                let line = if entry.measured {
+                    format!("首字 {} · 速度 {}", first, rate)
+                } else {
+                    format!("尚未测速 · {context}")
+                };
+                col.child(
+                    div()
+                        .id(format!("model-summary-{}", entry.id))
+                        .test_support()
+                        .aria_label(format!("{name} · {context} · {line}"))
+                        .text_xs()
+                        .text_color(muted)
+                        .truncate()
+                        .child(line),
+                )
+            });
+        let row = h_flex()
+            .group(group)
+            .w_full()
+            .min_w_0()
+            .items_center()
+            .gap_2()
+            .rounded_sm()
+            .when(entry.selected, |r| r.bg(cx.theme().primary.opacity(0.12)))
+            .child(
+                div()
+                    .id(format!("model-check-area-{}", entry.id))
+                    .role(gpui_kit::Role::Group)
+                    .w(metric(cx, 24., 24.))
+                    .flex_shrink_0()
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(
+                        Checkbox::new(format!("model-select-{}", entry.id))
+                            .checked(entry.selected)
+                            .disabled(entry.testing)
+                            .accessibility_label(format!("选择模型 {name}"))
+                            .on_change(move |_, window, cx| {
+                                if let Some(toggle) = toggle.as_ref() {
+                                    toggle(&toggle_id, window, cx);
+                                }
+                            }),
+                    ),
+            )
+            .child(identity)
+            .child(
+                div()
+                    .id(format!("model-copy-area-{}", entry.id))
+                    .role(gpui_kit::Role::Group)
+                    .flex_shrink_0()
+                    .when(
+                        self.focused != Some(ix.row) && !entry.copy.read(cx).is_copied(),
+                        |d| {
+                            d.opacity(0.)
+                                .group_hover(group, |s| s.opacity(1.))
+                                .in_focus(|s| s.opacity(1.))
+                        },
+                    )
+                    .on_click(|_, _, cx| cx.stop_propagation())
+                    .child(entry.copy.clone()),
+            )
+            .when(!narrow, |r| {
+                r.child(value_cell(
+                    "context",
+                    &entry.id,
+                    "声明",
+                    context,
+                    entry.context.clone(),
+                    cx,
+                ))
+                .child(value_cell(
+                    "first",
+                    &entry.id,
+                    "首字耗时",
+                    first.clone(),
+                    entry.first.map(|ms| format!("{ms} ms")).unwrap_or(first),
+                    cx,
+                ))
+                .child(value_cell(
+                    "rate",
+                    &entry.id,
+                    "输出速度（整次平均）",
+                    rate.clone(),
+                    rate,
+                    cx,
+                ))
+            });
         Some(
             ListItem::new(format!("model-row-{}", entry.id))
-                .h(if self.two_lines {
+                .h(if self.two_lines || narrow {
                     metric(cx, 56., 52.)
                 } else {
                     metric(cx, 42., 36.)
                 })
-                .accessibility_label(if entry.name == entry.id {
+                .accessibility_label(if name == entry.id {
                     format!("模型 {}", entry.id)
                 } else {
-                    format!("模型 {}（{}）", entry.name, entry.id)
+                    format!("模型 {name}（{}）", entry.id)
                 })
-                .child(
-                    h_flex()
-                        .w_full()
-                        .min_w_0()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            div().w(metric(cx, 24., 24.)).flex_shrink_0().child(
-                                Checkbox::new(format!("model-select-{}", entry.id))
-                                    .checked(entry.selected)
-                                    .disabled(entry.testing)
-                                    .accessibility_label(format!("选择模型 {name}"))
-                                    .on_change(move |_, window, cx| {
-                                        if let Some(toggle) = toggle.as_ref() {
-                                            toggle(&toggle_id, window, cx);
-                                        }
-                                    }),
-                            ),
-                        )
-                        .child(
-                            h_flex()
-                                .flex_1()
-                                .min_w_0()
-                                .items_center()
-                                .gap_1()
-                                .child(
-                                    v_flex()
-                                        .flex_shrink(1.)
-                                        .min_w_0()
-                                        .gap_1()
-                                        .when(entry.name != entry.id, |cell| {
-                                            cell.child(
-                                                div()
-                                                    .text_sm()
-                                                    .truncate()
-                                                    .child(entry.name.clone()),
-                                            )
-                                        })
-                                        .child(
-                                            div()
-                                                .id(format!("model-id-{}", entry.id))
-                                                .test_support()
-                                                .aria_label(entry.id.clone())
-                                                .font_family(mono.clone())
-                                                .when(entry.name == entry.id, |id| id.text_sm())
-                                                .when(entry.name != entry.id, |id| {
-                                                    id.text_xs().text_color(muted)
-                                                })
-                                                .truncate()
-                                                .child(entry.id.clone()),
-                                        ),
-                                )
-                                .child(entry.copy.clone()),
-                        )
-                        .child(value_cell("context", &entry.id, "声明", entry.context, cx))
-                        .child(value_cell(
-                            "first",
-                            &entry.id,
-                            "首字耗时",
-                            entry
-                                .first
-                                .map(|v| crate::usage::format_ms_i64(v as i64))
-                                .unwrap_or_else(|| "未知".into()),
-                            cx,
-                        ))
-                        .child(value_cell(
-                            "rate",
-                            &entry.id,
-                            "输出速度（整次平均）",
-                            entry
-                                .rate
-                                .map(|v| format!("{:.1} Token/秒", v as f64 / 10.))
-                                .unwrap_or_else(|| "未知".into()),
-                            cx,
-                        )),
-                ),
+                .border_b_1()
+                .border_color(cx.theme().border.opacity(0.5))
+                .child(row),
         )
     }
 
@@ -238,25 +304,55 @@ impl ListDelegate for ModelTableDelegate {
 
     fn set_selected_index(
         &mut self,
-        _ix: Option<gpui_kit::component::IndexPath>,
+        ix: Option<gpui_kit::component::IndexPath>,
         _window: &mut Window,
         _cx: &mut Context<gpui_kit::component::list::ListState<Self>>,
     ) {
+        self.focused = ix.map(|v| v.row);
+    }
+
+    fn confirm(
+        &mut self,
+        _secondary: bool,
+        window: &mut Window,
+        cx: &mut Context<gpui_kit::component::list::ListState<Self>>,
+    ) {
+        let Some(entry) = self
+            .focused
+            .and_then(|i| self.entries.get(i))
+            .filter(|e| !e.testing)
+        else {
+            return;
+        };
+        if let Some(toggle) = self.on_toggle.clone() {
+            let id = entry.id.clone();
+            // Selection refreshes this same list. Release the delegate borrow first.
+            window.defer(cx, move |window, cx| toggle(&id, window, cx));
+        }
     }
 }
 
-fn value_cell(key: &str, id: &str, title: &str, value: String, cx: &App) -> impl IntoElement {
-    let reading = format!("{title} {value}");
+pub(crate) fn compact_table(window: &Window, cx: &App) -> bool {
+    window.viewport_size().width < metric(cx, 995., 965.)
+}
+
+fn value_cell(
+    key: &str,
+    id: &str,
+    title: &str,
+    value: String,
+    exact: String,
+    cx: &App,
+) -> impl IntoElement {
+    let reading = format!("{title} {exact}");
     let missing = value == "未知";
     div()
         .id(format!("model-{key}-{id}"))
         .test_support()
         .aria_label(reading.clone())
-        .when(missing, |cell| {
-            cell.text_color(cx.theme().muted_foreground)
-                .tooltip(move |w, cx| {
-                    gpui_kit::component::tooltip::Tooltip::new(reading.clone()).build(w, cx)
-                })
+        .when(missing, |cell| cell.text_color(cx.theme().muted_foreground))
+        .tooltip(move |w, cx| {
+            gpui_kit::component::tooltip::Tooltip::new(reading.clone()).build(w, cx)
         })
         .font_family(cx.theme().mono_font_family.clone())
         .w(match key {
@@ -273,6 +369,7 @@ fn value_cell(key: &str, id: &str, title: &str, value: String, cx: &App) -> impl
 
 pub fn table_header(
     cx: &App,
+    narrow: bool,
     active: Option<Column>,
     descending: bool,
     sort: impl Fn(Column, &mut App) + Clone + 'static,
@@ -296,7 +393,22 @@ pub fn table_header(
             button.into_any_element()
         }
     };
+    if narrow {
+        return h_flex()
+            .id("models-table-header")
+            .test_support()
+            .w_full()
+            .items_center()
+            .justify_between()
+            .bg(cx.theme().muted.opacity(0.45))
+            .child(header("name", "模型", Column::Name))
+            .child(header("context", "上下文", Column::Declared))
+            .child(header("first", "首字", Column::First))
+            .child(header("rate", "速度", Column::Rate))
+            .into_any_element();
+    }
     h_flex()
+        .bg(cx.theme().muted.opacity(0.45))
         .id("models-table-header")
         .test_support()
         .w_full()
@@ -328,4 +440,5 @@ pub fn table_header(
                 .w(metric(cx, 148., 148.))
                 .child(header("rate", "输出速度（整次平均）", Column::Rate)),
         )
+        .into_any_element()
 }

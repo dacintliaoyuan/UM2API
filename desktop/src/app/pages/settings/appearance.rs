@@ -430,7 +430,7 @@ impl SettingsPage {
             "settings-accent",
             IconName::Palette,
             "强调色",
-            "用于主要操作、开关和导航指示条。透明色与卡片底色混合后保存。",
+            "用于按钮、开关和导航。透明色会与卡片底色混合后保存。",
             // Swatches and their actions keep separate lines while the rail moves.
             v_flex()
                 .min_w_0()
@@ -498,7 +498,11 @@ impl SettingsPage {
                 "look-dark",
                 IconName::Moon,
                 "深色样式",
-                "选择深色主题时生效。",
+                if dark_active {
+                    ""
+                } else {
+                    "切换到深色主题后可用。"
+                },
                 [
                     ("look-dark-gray", "深灰", dark == DarkStyle::Gray),
                     ("look-dark-black", "近黑", dark == DarkStyle::Black),

@@ -533,7 +533,7 @@ fn ordinary_config_migration_keeps_preferences_and_omits_login_material() {
     assert!(preview
         .changes
         .iter()
-        .any(|c| c.field.contains("临时正文") && c.imported == "72 小时"));
+        .any(|c| c.field.contains("临时正文") && c.imported == "72 h"));
     let applied = apply(
         &preview,
         &current,

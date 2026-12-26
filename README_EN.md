@@ -4,17 +4,17 @@ English | [简体中文](README.md)
 
 UM2API gives UM users on Windows x64 a local model gateway and a native desktop console. Download the installer or portable package, sign in to UM, copy the model API URL, and call models from your own client. Regular use does not require running deployment scripts or installing Python, Node.js, or Rust development tools.
 
-> **[Windows x64 release candidate v1.0.0-rc.4](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4)**
+> **[Windows x64 release candidate v1.0.0-rc.5](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.5)**
 >
 > First sign-in requires Microsoft Edge and an active UM account.
 
-[Download the installer](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/UM2API-Setup-x64.exe) · [Download the portable ZIP](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/UM2API-Windows-x64.zip) · [SHA-256 checksums](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.4/SHA256SUMS.txt)
+[Download the installer](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.5/UM2API-Setup-x64.exe) · [Download the portable ZIP](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.5/UM2API-Windows-x64.zip) · [SHA-256 checksums](https://github.com/dacintliaoyuan/UM2API/releases/download/v1.0.0-rc.5/SHA256SUMS.txt)
 
 [Quick Start](#quick-start) · [Screenshots](#screenshots) · [First Use](#first-use) · [Client Setup](#client-setup) · [UM Sign-in and Duo](#um-sign-in-and-duo) · [Tray and Exit](#tray-and-exit) · [Limits and Privacy](#limits-and-privacy) · [Troubleshooting](#troubleshooting) · [Development](#development) · [Attribution and Licensing](#attribution-and-licensing)
 
 ## Quick Start
 
-1. Choose a package on the [release page](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.4) and compare its SHA-256 hash after downloading.
+1. Choose a package on the [release page](https://github.com/dacintliaoyuan/UM2API/releases/tag/v1.0.0-rc.5) and compare its SHA-256 hash after downloading.
 2. Use the installer wizard for the installed build. For the portable build, extract the entire archive to a writable folder, keep `portable.flag` and `data/` together, and run `UM2API.exe`.
 3. You can choose **暂时跳过** on first launch. To call models, sign in to UM from **UM 账号** at the bottom of the sidebar.
 4. In Overview, choose **复制模型 API 地址**, enter the URL ending in `/v1` as your client's Base URL, and use **接入配置** to copy a snippet and run the local connectivity test.
@@ -147,7 +147,7 @@ The app uses `UM2API-update.json` and its signature `UM2API-update.json.sig` for
 
 | Symptom | Check first | What to do |
 | --- | --- | --- |
-| Missing installer or checksums | Check the release tag `v1.0.0-rc.4` | Expand **Assets** and look for the installer or portable ZIP and `SHA256SUMS.txt`. The **Source code** archives contain the project files and cannot be used as installers. |
+| Missing installer or checksums | Check the release tag `v1.0.0-rc.5` | Expand **Assets** and look for the installer or portable ZIP and `SHA256SUMS.txt`. The **Source code** archives contain the project files and cannot be used as installers. |
 | A client cannot connect | Gateway status, model API URL, and port in Overview | Confirm the gateway is running, then copy the URL from Overview again. Update the client after changing the port. |
 | HTTP `401` or `403` | Access requirements and UM sign-in state in Overview | Configure the API key if required, then check or restore UM sign-in. |
 | Model not found or invalid parameters | Whether the model ID came from the current catalog | Read `/v1/models` again and copy an exact ID. Check account permissions and upstream status. |

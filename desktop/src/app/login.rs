@@ -8,7 +8,7 @@ use gpui_kit::component::{
     button::{Button, ButtonVariants as _},
     h_flex,
     tooltip::Tooltip,
-    v_flex, ActiveTheme as _, Disableable as _, IconName,
+    v_flex, ActiveTheme as _, Disableable as _, IconName, Sizable as _,
 };
 use gpui_kit::component::{
     checkbox::Checkbox,
@@ -91,16 +91,8 @@ impl ConsoleApp {
             return;
         }
         let saved = owner.clone().unwrap_or_default();
-        let account = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("UM 账号")
-                .default_value(saved)
-        });
-        let password = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("UM 密码")
-                .masked(true)
-        });
+        let account = cx.new(|cx| InputState::new(window, cx).default_value(saved));
+        let password = cx.new(|cx| InputState::new(window, cx).masked(true));
         let subscriptions = [&account, &password]
             .into_iter()
             .map(|input| {
@@ -742,15 +734,23 @@ impl ConsoleApp {
             .absolute()
             .left(px(8.))
             .bottom(px(84.))
-            .w(px(210.))
-            .p_2()
+            .w(super::theme::metric(cx, 200., 186.))
+            .max_w_full()
+            .max_h(gpui_kit::relative(0.72))
+            .overflow_y_scroll()
+            .p_1()
             .gap_1()
+            .border_1()
+            .border_color(cx.theme().border)
             .rounded_md()
             .occlude()
-            .bg(cx.theme().background)
+            .bg(cx.theme().popover)
             .child(
                 div()
                     .id("account-menu-name")
+                    .px_2()
+                    .py_1()
+                    .text_color(cx.theme().muted_foreground)
                     .test_support()
                     .aria_label(name.clone())
                     .w_full()
@@ -761,17 +761,25 @@ impl ConsoleApp {
             )
             .child(
                 Button::new("account-relogin")
+                    .compact()
+                    .w_full()
+                    .icon(IconName::RefreshCw)
                     .label("重新登录")
+                    .child(div().flex_1())
                     .on_click(cx.listener(|app, _, w, cx| {
                         app.paused_login = None;
                         app.open_login(false, w, cx);
                         app.run_login(None, cx);
                     }))
-                    .secondary(),
+                    .ghost(),
             )
             .child(
                 Button::new("account-change")
+                    .compact()
+                    .w_full()
+                    .icon(IconName::User)
                     .label("更换账号")
+                    .child(div().flex_1())
                     .on_click(cx.listener(|app, _, w, cx| {
                         app.paused_login = None;
                         app.open_login(false, w, cx);
@@ -780,11 +788,27 @@ impl ConsoleApp {
                             d.account.update(cx, |input, cx| input.set_value("", w, cx));
                         }
                     }))
-                    .secondary(),
+                    .ghost(),
             )
             .child(
+                Button::new("account-update")
+                    .compact()
+                    .w_full()
+                    .icon(IconName::Settings)
+                    .label("更新账号密码")
+                    .child(div().flex_1())
+                    .on_click(cx.listener(|app, _, w, cx| app.open_login(false, w, cx)))
+                    .ghost(),
+            )
+            .child(div().h(px(1.)).bg(cx.theme().border))
+            .child(
                 Button::new("account-signout")
+                    .compact()
+                    .w_full()
+                    .icon(IconName::ArrowRight)
+                    .text_color(cx.theme().danger)
                     .label("退出登录")
+                    .child(div().flex_1())
                     .on_click(cx.listener(|app, _, window, cx| {
                         app.account_menu = false;
                         app.paused_login = None;
@@ -793,13 +817,7 @@ impl ConsoleApp {
                         });
                         cx.notify();
                     }))
-                    .secondary(),
-            )
-            .child(
-                Button::new("account-update")
-                    .label("更新账号密码")
-                    .on_click(cx.listener(|app, _, w, cx| app.open_login(false, w, cx)))
-                    .secondary(),
+                    .ghost(),
             )
     }
 
@@ -970,6 +988,15 @@ impl Dialog {
             .and_then(account::AuthStatus::limit_message);
         let blocked = !self.changing && self.blocked();
         let masked = self.masked;
+        let short = window.viewport_size().height < super::theme::metric(cx, 505., 480.);
+        let label = |text: &'static str| {
+            div()
+                .w(gpui_kit::rems(4.))
+                .flex_shrink_0()
+                .text_sm()
+                .text_color(cx.theme().muted_foreground)
+                .child(text)
+        };
         let storage = if self.remember {
             REMEMBER_STORAGE_HINT
         } else {
@@ -1012,7 +1039,7 @@ impl Dialog {
                     } else {
                         "登录 UM 账号"
                     })
-                    .w(px(382. + 8. * t))
+                    .w(super::theme::metric(cx, 400., 380.) + px(8. * t))
                     .opacity(t)
                     .max_w_full()
                     .max_h_full()
@@ -1022,7 +1049,8 @@ impl Dialog {
                     .border_1()
                     .border_color(cx.theme().border)
                     .p_4()
-                    .gap_2()
+                    .gap_3()
+                    .when(short, |form| form.p(px(12.)).gap(px(6.)))
                     .text_sm()
                     .when_some(self.progress.clone(), |s, msg| {
                         s.child(
@@ -1086,17 +1114,31 @@ impl Dialog {
                                     )),
                                 ),
                         )
+                        .when(self.changing, |form| {
+                            form.child(
+                                div()
+                                    .text_xs()
+                                    .text_color(cx.theme().muted_foreground)
+                                    .child(
+                                    "新账号验证通过后才会切换。取消或验证失败将继续使用当前账号。",
+                                ),
+                            )
+                        })
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("UM 账号"),
-                        )
-                        .child(
-                            Input::new(&self.account)
-                                .id("login-account")
-                                .aria_label("UM 账号")
-                                .tab_index(1),
+                            h_flex()
+                                .w_full()
+                                .items_center()
+                                .gap_2()
+                                .child(label("UM 账号"))
+                                .child(
+                                    Input::new(&self.account)
+                                        .when(short, |i| i.small())
+                                        .flex_1()
+                                        .min_w_0()
+                                        .id("login-account")
+                                        .aria_label("UM 账号")
+                                        .tab_index(1),
+                                ),
                         )
                         .when(self.field == Some(FormError::AccountRequired), |s| {
                             s.child(hint(
@@ -1105,45 +1147,52 @@ impl Dialog {
                             ))
                         })
                         .child(
-                            div()
-                                .text_xs()
-                                .text_color(cx.theme().muted_foreground)
-                                .child("密码"),
-                        )
-                        .child(
-                            Input::new(&self.password)
-                                .id("login-password")
-                                .tab_index(2)
-                                .aria_label(if masked {
-                                    "UM 密码，已隐藏"
-                                } else {
-                                    "UM 密码，已显示"
-                                })
-                                .suffix(
-                                    super::components::icon_button(
-                                        "login-toggle",
-                                        if masked {
-                                            IconName::Eye
+                            h_flex()
+                                .w_full()
+                                .gap_2()
+                                .items_center()
+                                .child(label("密码"))
+                                .child(
+                                    Input::new(&self.password)
+                                        .flex_1()
+                                        .min_w_0()
+                                        .id("login-password")
+                                        .tab_index(2)
+                                        .aria_label(if masked {
+                                            "UM 密码，已隐藏"
                                         } else {
-                                            IconName::EyeOff
-                                        },
-                                        if masked {
-                                            "显示密码"
-                                        } else {
-                                            "隐藏密码"
-                                        },
-                                    )
-                                    .on_click(cx.listener(
-                                        |this, _, window, cx| {
-                                            if let Some(dialog) = this.login.as_mut() {
-                                                dialog.masked = !dialog.masked;
-                                                dialog.password.update(cx, |input, cx| {
-                                                    input.set_masked(dialog.masked, window, cx);
-                                                });
-                                                cx.notify();
-                                            }
-                                        },
-                                    )),
+                                            "UM 密码，已显示"
+                                        })
+                                        .suffix(
+                                            super::components::icon_button(
+                                                "login-toggle",
+                                                if masked {
+                                                    IconName::Eye
+                                                } else {
+                                                    IconName::EyeOff
+                                                },
+                                                if masked {
+                                                    "显示密码"
+                                                } else {
+                                                    "隐藏密码"
+                                                },
+                                            )
+                                            .on_click(
+                                                cx.listener(|this, _, window, cx| {
+                                                    if let Some(dialog) = this.login.as_mut() {
+                                                        dialog.masked = !dialog.masked;
+                                                        dialog.password.update(cx, |input, cx| {
+                                                            input.set_masked(
+                                                                dialog.masked,
+                                                                window,
+                                                                cx,
+                                                            );
+                                                        });
+                                                        cx.notify();
+                                                    }
+                                                }),
+                                            ),
+                                        ),
                                 ),
                         )
                         .when(self.field == Some(FormError::PasswordRequired), |s| {
@@ -1168,9 +1217,16 @@ impl Dialog {
                                 .id("login-storage")
                                 .test_support()
                                 .aria_label(storage)
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(storage).build(w, cx)
+                                })
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(storage),
+                                .child(if self.remember && cfg!(windows) {
+                                    "登录成功后，账号和密码将加密保存在本机"
+                                } else {
+                                    storage
+                                }),
                         )
                         .when_some(
                             if self.changing {
@@ -1182,6 +1238,7 @@ impl Dialog {
                         )
                         .child(
                             Button::new("login-submit")
+                                .w_full()
                                 .disabled(blocked)
                                 .primary()
                                 .label(if self.changing {
@@ -1196,24 +1253,34 @@ impl Dialog {
                                 ),
                         )
                         .when(!self.changing, |form| {
-                            form.child(div().w_full().h(px(1.)).bg(cx.theme().border))
-                                .child(
-                                    Button::new("login-browser")
-                                        .disabled(blocked)
-                                        .ghost()
-                                        .label("使用浏览器登录")
-                                        .on_click(cx.listener(|this, _, window, cx| {
-                                            this.conceal_password(window, cx);
-                                            this.run_login(None, cx)
-                                        })),
-                                )
-                        })
-                        .when(self.first, |s| {
-                            s.child(
-                                Button::new("login-skip")
-                                    .ghost()
-                                    .label("暂时跳过")
-                                    .on_click(cx.listener(|this, _, _, cx| this.dismiss_login(cx))),
+                            form.child(
+                                h_flex()
+                                    .w_full()
+                                    .justify_center()
+                                    .gap_1()
+                                    .flex_wrap()
+                                    .child(
+                                        Button::new("login-browser")
+                                            .disabled(blocked)
+                                            .ghost()
+                                            .when(short, |b| b.small())
+                                            .label("使用浏览器登录")
+                                            .on_click(cx.listener(|this, _, window, cx| {
+                                                this.conceal_password(window, cx);
+                                                this.run_login(None, cx)
+                                            })),
+                                    )
+                                    .when(self.first, |s| {
+                                        s.child(
+                                            Button::new("login-skip")
+                                                .ghost()
+                                                .when(short, |b| b.small())
+                                                .label("暂时跳过")
+                                                .on_click(cx.listener(|this, _, _, cx| {
+                                                    this.dismiss_login(cx)
+                                                })),
+                                        )
+                                    }),
                             )
                         })
                     }),
