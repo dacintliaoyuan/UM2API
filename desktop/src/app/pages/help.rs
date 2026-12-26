@@ -70,7 +70,7 @@ pub const SHORTCUT_BINDINGS: &[(&str, &str)] = &[
     ("Ctrl + / - / 0", "放大、缩小或恢复 100% 界面缩放"),
     (
         "Esc",
-        "关闭登录弹窗、取消图表固定点，或在设置窄窗返回分类列表",
+        "关闭请求详情或登录弹窗、取消图表固定点，或在设置窄窗返回分类列表",
     ),
 ];
 
@@ -96,7 +96,7 @@ pub fn help_catalog() -> Vec<HelpCategory> {
                         "方向键",
                         "图表",
                     ],
-                    body: "Tab / Shift+Tab 移动焦点；Enter / Space 激活聚焦控件；← / → 在用量趋势图内移动选点或微调侧栏宽度；Alt+← 返回来源页；Ctrl + / - / 0 缩放界面；Esc 关闭弹窗、取消图表固定点或在设置窄窗返回。",
+                    body: "Tab / Shift+Tab 移动焦点。Enter / Space 激活聚焦控件。← / → 在用量趋势图内移动选点或微调侧栏宽度。Alt+← 返回来源页。Ctrl + / - / 0 缩放界面。Esc 关闭请求详情或登录弹窗、取消图表固定点或在设置窄窗返回。",
                 },
                 HelpSection {
                     title: "关闭与恢复窗口",

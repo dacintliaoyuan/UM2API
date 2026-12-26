@@ -159,19 +159,8 @@ struct LedgerSnapshot {
 }
 
 fn mask_future_today_buckets(usage: &mut UsageView, range: Range, now_ms: i64) {
-    if range != Range::Today || usage.buckets.len() != 24 {
-        return;
-    }
-    let Some(now) = chrono::DateTime::from_timestamp_millis(now_ms) else {
-        return;
-    };
-    let current_hour = ((now + chrono::Duration::hours(8)).format("%H").to_string())
-        .parse::<usize>()
-        .unwrap_or(23);
-    for (index, bucket) in usage.buckets.iter_mut().enumerate() {
-        if index <= current_hour {
-            continue;
-        }
+    let observed = range.observed_slots(now_ms, usage.buckets.len());
+    for (index, bucket) in usage.buckets.iter_mut().enumerate().skip(observed) {
         let empty_models = usage
             .by_model
             .get(index)
@@ -1979,16 +1968,22 @@ fn issue_row(
     cx: &mut Context<OverviewPage>,
 ) -> AnyElement {
     let action: Option<AnyElement> = if let Some(evidence) = row.evidence {
+        let label = match evidence.result {
+            RequestResult::Failed => "查看失败请求",
+            RequestResult::Truncated => "查看截断请求",
+            RequestResult::ClientDisconnected => "查看断开记录",
+            _ => "查看请求",
+        };
         Some(
             h_flex()
                 .id(format!("overview-issue-evidence-{index}"))
                 .test_support()
-                .aria_label("查看证据")
+                .aria_label(label)
                 .flex_shrink_0()
                 .child(
                     Button::new(format!("overview-issue-evidence-{index}-button"))
                         .compact()
-                        .label("查看证据")
+                        .label(label)
                         .on_click(cx.listener(move |_, _, _, cx| {
                             cx.emit(PageEvent::OpenRequests(RequestPreset {
                                 result: evidence.result,
@@ -2665,7 +2660,13 @@ impl OverviewPage {
                                     )
                                 })
                                 .into_any_element();
-                            let issues_card = SectionCard::new("overview-issues-card", "近期问题")
+                            // 完整读取时各行已包含分类和次数。读取不全时始终保留原因。
+                            let by_category = issues.as_ref().is_some_and(|issues| {
+                                !issues.rows.is_empty() && issues.failures.is_empty()
+                                    && issues.unread.is_empty() && issues.failure_count.is_some()
+                            });
+                            let issues_card = SectionCard::new("overview-issues-card",
+                                if by_category { "近期问题 · 今天" } else { "近期问题" })
                                 .when(loading, |this| {
                                     this.child(crate::app::components::state_view::loading_state(
                                         "overview-issues-skeleton",
@@ -2675,25 +2676,27 @@ impl OverviewPage {
                                 })
                                 .when(!loading, |this| {
                                     if let Some(issues) = issues {
-                                        this.child(
-                                            div()
+                                        let list = v_flex()
                                                 .id("overview-issues-status")
                                                 .test_support()
                                                 .aria_label(issues.status.clone())
+                                                .w_full();
+                                        this.child(list.when(!by_category, |list| list.child(
+                                            div()
                                                 .text_sm()
                                                 .text_color(crate::app::theme::tone_color(
                                                     issues.tone,
                                                     cx.theme(),
                                                 ))
                                                 .child(issues.status.clone()),
-                                        )
+                                        ))
                                         .children(
                                             issues
                                                 .rows
                                                 .iter()
                                                 .enumerate()
                                                 .map(|(index, row)| issue_row(index, row, cx)),
-                                        )
+                                        ))
                                     } else {
                                         this.child(crate::app::components::state_view::inline_empty(
                                             "overview-issues-empty",

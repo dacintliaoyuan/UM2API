@@ -860,6 +860,17 @@ fn request_page_keeps_summary_model_speeds_chart_and_first_token_across_the_page
     assert_eq!(page.model_speeds[1].model, "beta");
     assert_eq!(page.chart.models, ["alpha", "beta"]);
     assert_eq!(page.chart.points.len(), 24);
+    assert_eq!(
+        page.chart.points[18].request_count,
+        Some(0),
+        "已经过去的空时段"
+    );
+    assert_eq!(page.chart.points[19].request_count, Some(0), "当前小时");
+    assert_eq!(
+        page.chart.points[20].request_count, None,
+        "未来时段没有读数"
+    );
+    assert_eq!(page.chart.points[23].token_count, None);
     let ten = &page.chart.points[10];
     assert_eq!(ten.label, "10:00");
     assert_eq!(ten.token_count, Some(1200));

@@ -11,7 +11,7 @@ use crate::ledger_query::{
     scoped_requests, scoped_trend, visit_request_export_rows, RequestExportCoverage,
     RequestExportError,
 };
-use chrono::{FixedOffset, TimeZone};
+use chrono::{FixedOffset, TimeZone, Timelike};
 use serde_json::Value;
 
 use crate::logs::{parse_log_line, sanitize_text};
@@ -129,6 +129,16 @@ impl Range {
         } else {
             now as f64
         }
+    }
+
+    /// 今天只绘制到北京时间的当前小时，昨天和其他范围保留完整时间轴。
+    pub(crate) fn observed_slots(self, now_ms: i64, slots: usize) -> usize {
+        if self != Self::Today || slots != 24 {
+            return slots;
+        }
+        FixedOffset::east_opt(8 * 3600)
+            .and_then(|tz| tz.timestamp_millis_opt(now_ms).single())
+            .map_or(slots, |now| now.hour() as usize + 1)
     }
 
     /// The visible range name used in the export copy.
@@ -934,7 +944,7 @@ impl RequestLogs {
         previous
     }
 
-    fn label(&self) -> String {
+    pub(crate) fn label(&self) -> String {
         if self.previous_state.is_some() && !self.lines.is_empty() {
             return format!("原始日志（{} 条，上次数据）", self.lines.len());
         }
@@ -1107,12 +1117,16 @@ fn speed_basis_label(basis: &str) -> String {
 /// A detail line for a reading. Missing values say 不可用 and keep the ledger's
 /// reason; a present value carries its unit and the "already counted in" suffix.
 fn reading_line(label: &str, reading: &ReadingView, unit: &str, suffix: &str) -> String {
-    match &reading.value {
-        Some(value) => format!("{label}  {value}{unit}{suffix}"),
-        None => match &reading.note {
-            Some(note) => format!("{label}  不可用（{note}）"),
-            None => format!("{label}  不可用"),
-        },
+    format!("{label}  {}", reading.display(unit, suffix))
+}
+
+impl ReadingView {
+    pub(crate) fn display(&self, unit: &str, suffix: &str) -> String {
+        match (&self.value, &self.note) {
+            (Some(value), _) => format!("{value}{unit}{suffix}"),
+            (None, Some(note)) => format!("不可用（{note}）"),
+            (None, None) => "不可用".into(),
+        }
     }
 }
 
@@ -1651,7 +1665,7 @@ pub fn read_scoped_requests(
             .iter()
             .map(model_speed)
             .collect(),
-        chart: request_chart(&value),
+        chart: request_chart(&value, range, now_ms),
         models,
     }
 }
@@ -1710,8 +1724,8 @@ fn model_speed(row: &Value) -> ModelSpeed {
     }
 }
 
-fn request_chart(value: &Value) -> RequestChart {
-    let points = value["buckets"]
+fn request_chart(value: &Value, range: Range, now_ms: i64) -> RequestChart {
+    let mut points: Vec<_> = value["buckets"]
         .as_array()
         .map(Vec::as_slice)
         .unwrap_or_default()
@@ -1738,6 +1752,17 @@ fn request_chart(value: &Value) -> RequestChart {
                 .collect(),
         })
         .collect();
+    // 只隐藏没有记录的未来时段。即使账本时钟有偏差，也不丢掉已有记录。
+    let observed = range.observed_slots(now_ms, points.len());
+    for point in points.iter_mut().skip(observed).rev() {
+        if !point.models.is_empty() || point.request_count.is_some_and(|n| n > 0) {
+            break;
+        }
+        point.request_count = None;
+        point.token_count = None;
+        point.requests = "—".into();
+        point.tokens = "—".into();
+    }
     RequestChart {
         points,
         models: value["splitModels"]
@@ -1966,8 +1991,7 @@ pub struct RequestDetail {
     pub log_text: String,
 }
 
-// One rule between the detail body's sections: the monospace TextEdit cannot
-// bold a heading, so a full-width line carries the section boundary instead.
+// 纯文本报告保留字符分隔线，窗口按字段排版。
 const SECTION_RULE: &str = "────────────";
 
 pub fn request_detail(row: &RequestRow, logs: Option<&RequestLogs>) -> RequestDetail {
@@ -2010,33 +2034,13 @@ pub fn request_detail(row: &RequestRow, logs: Option<&RequestLogs>) -> RequestDe
         reading_line("思考 Token", &row.reasoning, "", "（已计入输出）"),
     );
     body.push_str(&format!("\n请求来源  {}", row.source));
-    let delivery = match row.stream {
-        Some(true) => "流式",
-        Some(false) => "非流式",
-        None => "未知",
-    };
-    body.push_str(&format!("\n\n请求方式  {delivery}\n请求时间线"));
-    let mut events = row.timeline.clone();
-    events.sort_by_key(|e| e.0);
-    if events.is_empty() {
+    body.push_str(&format!("\n\n请求方式  {}\n请求时间线", row.delivery()));
+    let timeline = row.timeline_entries();
+    if timeline.is_empty() {
         body.push_str("\n  账本没有阶段记录");
     }
-    for (at, stage) in events {
-        let name = match stage.as_str() {
-            "received" => "收到请求",
-            "sent" => "发往上游",
-            "first_token" => "收到首个 Token",
-            "retry" => "重试",
-            "queued" => "排队等待",
-            "reauth" => "重新登录",
-            "finished" => "请求结束",
-            _ => continue,
-        };
-        body.push_str(&format!(
-            "\n  {}.{:03}  {name}",
-            format_at(Some(at)),
-            at.rem_euclid(1000)
-        ));
+    for (time, stage) in timeline {
+        body.push_str(&format!("\n  {time}  {stage}"));
     }
     let (log_label, log_note, log_text) = match logs {
         Some(logs) => (logs.label(), logs.message.clone(), logs.lines.join("\n")),
@@ -2051,6 +2055,40 @@ pub fn request_detail(row: &RequestRow, logs: Option<&RequestLogs>) -> RequestDe
         log_label,
         log_note,
         log_text,
+    }
+}
+
+impl RequestRow {
+    pub(crate) fn delivery(&self) -> &'static str {
+        match self.stream {
+            Some(true) => "流式",
+            Some(false) => "非流式",
+            None => "未知",
+        }
+    }
+
+    pub(crate) fn timeline_entries(&self) -> Vec<(String, &'static str)> {
+        let mut events = self.timeline.iter().collect::<Vec<_>>();
+        events.sort_by_key(|e| e.0);
+        events
+            .into_iter()
+            .filter_map(|(at, stage)| {
+                let name = match stage.as_str() {
+                    "received" => "收到请求",
+                    "sent" => "发往上游",
+                    "first_token" => "收到首个 Token",
+                    "retry" => "重试",
+                    "queued" => "排队等待",
+                    "reauth" => "重新登录",
+                    "finished" => "请求结束",
+                    _ => return None,
+                };
+                Some((
+                    format!("{}.{:03}", format_at(Some(*at)), at.rem_euclid(1000)),
+                    name,
+                ))
+            })
+            .collect()
     }
 }
 

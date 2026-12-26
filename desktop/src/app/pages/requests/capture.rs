@@ -163,11 +163,13 @@ impl RequestsPage {
         match &detail.captured {
             Detail::Hidden | Detail::Message(_) => {
                 group = group.child(
-                    Button::new("request-show-body")
-                        .compact()
-                        .label("查看临时记录的正文")
-                        .on_click(cx.listener(|p, _, _, cx| p.load_capture(false, cx)))
-                        .secondary(),
+                    h_flex().child(
+                        Button::new("request-show-body")
+                            .compact()
+                            .label("查看临时记录的正文")
+                            .on_click(cx.listener(|p, _, _, cx| p.load_capture(false, cx)))
+                            .ghost(),
+                    ),
                 );
                 if let Detail::Message(text) = &detail.captured {
                     group = group.child(

@@ -13,7 +13,7 @@ impl EventEmitter<Target> for ModelsPage {}
 
 /// Retain the original entities (including scroll handles and filter snapshots).
 pub(super) struct Visit {
-    origin: Page,
+    pub(super) origin: Page,
     pub view: AnyView,
     requests: Option<gpui_kit::WeakEntity<RequestsPage>>,
     pub preset: Option<RequestPreset>,

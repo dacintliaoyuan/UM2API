@@ -1353,6 +1353,92 @@ fn drawer_scrim_consumes_the_full_click_before_the_next_row_can_open(cx: &mut Te
 }
 
 #[gpui_kit::test]
+fn timeout_explains_the_failure_before_the_request_id_and_keeps_the_code_on_demand(
+    cx: &mut TestAppContext,
+) {
+    cx.update(gpui_kit::init);
+    // 固定面板宽度，避免文字在滑入途中换行，改变按钮的点击位置。
+    cx.update(|cx| cx.set_reduce_motion(true));
+    let dir = TempDir::new("requests-timeout-detail");
+    let data = sources(&dir);
+    let mut timeout = ledger_row(
+        &beijing(noon_ms(), 1),
+        "fixture-model",
+        "upstream_first_byte_timeout",
+        REQUEST_A,
+    );
+    timeout["duration_ms"] = json!(120639);
+    timeout["first_token_ms"] = Value::Null;
+    timeout["output_tokens"] = json!(0);
+    timeout["total_tokens"] = json!(10);
+    write_rows(&data.ledger, &[timeout]);
+    write_log(
+        &data.history_log,
+        &[log_row(&beijing(noon_ms(), 1), REQUEST_A, "timeout-event")],
+    );
+    let (mut window, page, _) = open_page(cx, services(&dir), data);
+    refresh(&mut window, &page);
+    click(&mut window, "requests-row-0");
+    render(&mut window);
+    window.update(|w, _| {
+        let reason = w.find("request-outcome");
+        assert!(reason.visible());
+        assert_eq!(reason.label(), Some("上游响应超时"));
+        assert!(reason.bounds().bottom() <= w.find("requests-drawer-request-id").bounds().top());
+        assert!(w
+            .find("request-next-step")
+            .label()
+            .unwrap()
+            .contains("稍后重试"));
+        assert!(w
+            .find("request-duration")
+            .label()
+            .unwrap()
+            .contains("120,639 ms"));
+        assert_eq!(w.find("request-related-logs").label(), Some("查看关联日志"));
+        assert!(w.try_find("request-error-code").is_none());
+    });
+    window.update(|w, cx| {
+        assert!(w.find("request-logs-toggle").visible());
+        assert!(w.try_find("request-log-lines").is_none());
+        assert!(page
+            .read(cx)
+            .detail_diagnostic_text(cx)
+            .unwrap()
+            .contains("timeout-event"));
+    });
+    click(&mut window, "request-logs-toggle");
+    window.update(|w, _| assert!(w.find("request-log-lines").visible()));
+    click(&mut window, "request-technical-toggle");
+    window.update(|w, cx| {
+        assert_eq!(
+            w.find("request-error-code").label(),
+            Some("upstream_first_byte_timeout")
+        );
+        assert!(page
+            .read(cx)
+            .detail_diagnostic_text(cx)
+            .unwrap()
+            .contains("upstream_first_byte_timeout"));
+        assert!(w
+            .find("request-retries")
+            .label()
+            .unwrap()
+            .contains("没有记录到重试"));
+    });
+    click(&mut window, "requests-drawer-close");
+    click(&mut window, "requests-row-0");
+    window.update(|w, _| assert!(w.try_find("request-error-code").is_none()));
+    window.update(|w, cx| w.press("escape", cx));
+    render(&mut window);
+    window.update(|w, cx| {
+        assert!(w.try_find("requests-drawer").is_none());
+        assert!(page.read(cx).detail_request_id().is_none());
+        assert!(w.find("requests-row-0").visible());
+    });
+}
+
+#[gpui_kit::test]
 fn reopening_details_drops_late_logs_for_an_earlier_request(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("requests-page-detail");
@@ -2005,6 +2091,10 @@ fn the_status_line_counts_loaded_rows_and_empty_hides_the_footer(cx: &mut TestAp
     window.update(|window, cx| {
         assert_eq!(page.read(cx).filters().range, Range::All);
         assert!(window.find("requests-empty").visible());
+        assert!(
+            window.try_find("requests-empty-expand").is_none(),
+            "已经查询全部时间时，扩大时间范围没有效果"
+        );
         assert!(!window.find("requests-pagination").visible());
     });
 

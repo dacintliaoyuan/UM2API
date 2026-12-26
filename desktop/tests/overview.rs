@@ -97,6 +97,22 @@ fn missing_probe_credentials_are_explained_without_exposing_internal_codes() {
 }
 
 #[test]
+fn unreachable_upstream_explains_the_next_step_without_blurring_login_state() {
+    for (reason, cause) in [("timeout", "超时"), ("network_error", "网络")] {
+        let overview = read(Ok(gateway_health(
+            json!({"state":"valid"}),
+            json!({"state":"unreachable","reason":reason}),
+        )));
+        assert_eq!(overview.upstream.value, "上游不可达");
+        assert_eq!(overview.upstream.tone, Tone::Bad);
+        assert!(overview.upstream.detail.contains(cause));
+        assert!(overview.upstream.detail.contains("重试"));
+        assert_eq!(overview.gateway.value, "运行中");
+        assert_eq!(overview.auth.value, "已登录");
+    }
+}
+
+#[test]
 fn a_reachable_503_is_not_a_healthy_service() {
     let overview = read(Ok(gateway_health(
         json!({"state":"valid"}),

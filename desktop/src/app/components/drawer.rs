@@ -14,8 +14,8 @@ use gpui_kit::component::IconName;
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
 use gpui_kit::{
-    div, px, relative, AnyElement, App, ClickEvent, IntoElement, ParentElement, RenderOnce,
-    ScrollHandle, SharedString, Styled, Window,
+    div, px, relative, AnyElement, App, IntoElement, ParentElement, RenderOnce, ScrollHandle,
+    SharedString, Styled, Window,
 };
 
 #[derive(IntoElement)]
@@ -25,7 +25,7 @@ pub struct Drawer {
     exit: Option<std::time::Instant>,
     id: SharedString,
     title: SharedString,
-    on_close: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
+    on_close: Rc<dyn Fn(&mut Window, &mut App)>,
     children: Vec<AnyElement>,
 }
 
@@ -57,15 +57,12 @@ impl Drawer {
             exit: None,
             id: id.into(),
             title: title.into(),
-            on_close: Rc::new(|_, _, _| {}),
+            on_close: Rc::new(|_, _| {}),
             children: Vec::new(),
         }
     }
 
-    pub fn on_close(
-        mut self,
-        on_close: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
-    ) -> Self {
+    pub fn on_close(mut self, on_close: impl Fn(&mut Window, &mut App) + 'static) -> Self {
         self.on_close = Rc::new(on_close);
         self
     }
@@ -78,14 +75,32 @@ impl ParentElement for Drawer {
 }
 
 impl RenderOnce for Drawer {
-    fn render(self, _window: &mut Window, cx: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let t = if let Some(start) = self.exit {
-            1. - Self::exit_progress(start, _window, cx)
+            1. - Self::exit_progress(start, window, cx)
         } else {
-            crate::app::theme::progress(self.opened, 200, _window, cx)
+            crate::app::theme::progress(self.opened, 200, window, cx)
         };
-        let on_overlay_close = self.on_close.clone();
-        let on_button_close = self.on_close.clone();
+        let active = self.exit.is_none();
+        let state = window.use_keyed_state(format!("{}-focus", self.id), cx, |window, cx| {
+            let previous = window.focused(cx);
+            let focus = cx.focus_handle();
+            if active {
+                focus.focus(window, cx);
+            }
+            (focus, previous)
+        });
+        let (focus, previous) = state.read(cx).clone();
+        let close = move |window: &mut Window, cx: &mut App| {
+            if active {
+                (self.on_close)(window, cx);
+                if let Some(handle) = &previous {
+                    handle.focus(window, cx);
+                }
+            }
+        };
+        let on_overlay_close = close.clone();
+        let on_button_close = close.clone();
         let close_id = format!("{}-close", self.id);
         div()
             .id(self.id.clone())
@@ -94,6 +109,16 @@ impl RenderOnce for Drawer {
             .inset_0()
             .flex()
             .justify_end()
+            .when(active, |s| {
+                s.track_focus(&focus).on_key_down(
+                    move |event: &gpui_kit::KeyDownEvent, window, cx| {
+                        if event.keystroke.key == "escape" && !super::has_shortcut_modifier(event) {
+                            cx.stop_propagation();
+                            close(window, cx);
+                        }
+                    },
+                )
+            })
             .child(
                 div()
                     .id(format!("{}-overlay", self.id))
@@ -104,9 +129,9 @@ impl RenderOnce for Drawer {
                     .when(self.exit.is_none(), |s| {
                         // Block hit testing before the underlying table can select a row.
                         // Once dismissed, the next click belongs to the page.
-                        s.occlude().on_click(move |event, window, cx| {
+                        s.occlude().on_click(move |_, window, cx| {
                             cx.stop_propagation();
-                            on_overlay_close(event, window, cx);
+                            on_overlay_close(window, cx);
                         })
                     }),
             )
@@ -134,9 +159,8 @@ impl RenderOnce for Drawer {
                             .border_color(cx.theme().border)
                             .child(div().font_semibold().child(self.title))
                             .child(
-                                super::icon_button(close_id, IconName::Close, "关闭详情").on_click(
-                                    move |event, window, cx| on_button_close(event, window, cx),
-                                ),
+                                super::icon_button(close_id, IconName::Close, "关闭详情")
+                                    .on_click(move |_, window, cx| on_button_close(window, cx)),
                             ),
                     )
                     .child(

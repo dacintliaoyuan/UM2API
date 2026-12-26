@@ -8,6 +8,7 @@
 //! reads on the background executor.
 
 mod capture;
+mod detail;
 mod filters;
 
 use std::path::PathBuf;
@@ -45,7 +46,7 @@ use crate::config::RequestResult;
 use crate::overview::Tone;
 use crate::usage::{
     export_request_rows_with_cancel, export_requests_csv_with_cancel, read_request_logs,
-    request_detail, request_id_is_linkable, Coverage, MetricCard, ModelSpeed, Range, RequestChart,
+    request_id_is_linkable, Coverage, MetricCard, ModelSpeed, Range, RequestChart,
     RequestDetailRead, RequestFilters, RequestLogs, RequestNav, RequestPage, RequestRead,
     RequestReadOutcome, RequestRow, RequestSummary,
 };
@@ -69,6 +70,8 @@ pub enum QueryState {
 }
 
 struct DetailState {
+    technical_open: bool,
+    logs_open: bool,
     scroll: ScrollHandle,
     opened: std::time::Instant,
     read: Arc<RequestDetailRead>,
@@ -77,6 +80,15 @@ struct DetailState {
     captured: capture::Detail,
     copy: Option<Entity<CopyButton>>,
     diagnostic: Entity<CopyButton>,
+}
+
+fn result_tone(result: &str) -> Tone {
+    match result {
+        "成功" => Tone::Good,
+        "失败" => Tone::Bad,
+        "截断" | "已取消" | "客户端断开" => Tone::Warn,
+        _ => Tone::Neutral,
+    }
 }
 
 struct RequestsTableDelegate {
@@ -264,12 +276,7 @@ impl TableDelegate for RequestsTableDelegate {
                 .text_color(cx.theme().foreground)
                 .child(row.model.clone()),
             2 => {
-                let result_tone = match row.result.as_str() {
-                    "成功" => Tone::Good,
-                    "失败" => Tone::Bad,
-                    "截断" | "已取消" | "客户端断开" => Tone::Warn,
-                    _ => Tone::Neutral,
-                };
+                let result_tone = result_tone(&row.result);
                 let pill_bg = theme::heat_tint(result_tone, cx.theme());
                 let pill_fg = theme::tone_color(result_tone, cx.theme());
                 div()
@@ -854,6 +861,8 @@ impl RequestsPage {
         let read = Arc::new(read);
         self.leaving = None;
         self.detail = Some(DetailState {
+            technical_open: false,
+            logs_open: false,
             scroll: ScrollHandle::new(),
             opened: std::time::Instant::now(),
             read: Arc::clone(&read),
@@ -1250,7 +1259,12 @@ impl RequestsPage {
     }
 
     fn chart_body(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
-        let chart = self.view.chart.clone();
+        // 保留全天的横轴，尚未到来的时段不绘制、不参与悬停读数。
+        let points = &self.view.chart.points;
+        let samples = points
+            .iter()
+            .map_while(|point| point.request_count.map(|n| (point.label.clone(), n)))
+            .collect::<Vec<_>>();
         let series_color = cx.theme().chart_2;
         let mut body = v_flex()
             .id("requests-chart-body")
@@ -1275,7 +1289,7 @@ impl RequestsPage {
                             .child("请求趋势 · 所选范围"),
                     ),
             );
-        if chart.points.is_empty() {
+        if samples.is_empty() {
             body = body.child(
                 div()
                     .h(px(140.))
@@ -1292,10 +1306,9 @@ impl RequestsPage {
             );
         } else {
             // Count ticks must be integers. A spline can dip below zero beside a lone request.
-            let peak = chart
-                .points
+            let peak = samples
                 .iter()
-                .filter_map(|point| point.request_count)
+                .map(|(_, n)| *n)
                 .max()
                 .unwrap_or_default()
                 .max(1) as u64;
@@ -1315,15 +1328,12 @@ impl RequestsPage {
                     .bg(cx.theme().background.opacity(0.45))
                     .p_2()
                     .child(
-                        AreaChart::new(chart.points)
+                        AreaChart::new(samples)
+                            .point_count(points.len())
                             .id("requests-chart-bars")
                             .accessibility_label("所选范围请求趋势")
-                            .x(|point: &crate::usage::RequestPoint| {
-                                SharedString::from(point.label.clone())
-                            })
-                            .y(|point: &crate::usage::RequestPoint| {
-                                point.request_count.unwrap_or(0) as f64
-                            })
+                            .x(|(label, _)| SharedString::from(label.clone()))
+                            .y(|(_, n)| *n as f64)
                             .name("请求数")
                             .stroke(series_color)
                             .fill(linear_gradient(
@@ -1561,7 +1571,9 @@ impl RequestsPage {
                 )
             })
             .when(
-                !self.view.message.is_empty() && self.view.coverage != Coverage::Complete,
+                !rows.is_empty()
+                    && !self.view.message.is_empty()
+                    && self.view.coverage != Coverage::Complete,
                 |this| {
                     this.child(
                         div()
@@ -1683,7 +1695,9 @@ impl RequestsPage {
             Some(
                 h_flex()
                     .gap_2()
-                    .child(expand)
+                    .when(self.filters.range != Range::All, |actions| {
+                        actions.child(expand)
+                    })
                     .child(refresh)
                     .into_any_element(),
             ),
@@ -1692,10 +1706,6 @@ impl RequestsPage {
     }
 
     fn expand_range(&mut self, cx: &mut Context<Self>) {
-        if self.filters.range == Range::All {
-            self.refresh_now(cx);
-            return;
-        }
         self.filters.range = Range::All;
         self.query_now(self.now, cx);
     }
@@ -1760,10 +1770,38 @@ impl RequestsPage {
     fn detail_logs_header(
         &self,
         detail: &DetailState,
-        row: &RequestRow,
-        label: String,
+        collapsible: bool,
         cx: &mut Context<Self>,
     ) -> Div {
+        let label = detail
+            .logs
+            .as_ref()
+            .map(RequestLogs::label)
+            .unwrap_or_else(|| "原始日志".into());
+        let heading = if collapsible {
+            Button::new("request-logs-toggle")
+                .ghost()
+                .compact()
+                .icon(if detail.logs_open {
+                    IconName::ChevronDown
+                } else {
+                    IconName::ChevronRight
+                })
+                .label(label.clone())
+                .on_click(cx.listener(|page, _, _, cx| {
+                    if let Some(detail) = page.detail.as_mut() {
+                        detail.logs_open = !detail.logs_open;
+                        cx.notify();
+                    }
+                }))
+                .into_any_element()
+        } else {
+            div()
+                .text_sm()
+                .font_medium()
+                .child(label.clone())
+                .into_any_element()
+        };
         let mut header = h_flex()
             .flex_wrap()
             .justify_between()
@@ -1773,12 +1811,10 @@ impl RequestsPage {
                 div()
                     .id("requests-drawer-logs-label")
                     .test_support()
-                    .aria_label(label.clone())
-                    .text_sm()
-                    .font_medium()
-                    .child(label),
+                    .aria_label(label)
+                    .child(heading),
             );
-        let can_reread = request_id_is_linkable(row.request_id.as_deref())
+        let can_reread = request_id_is_linkable(detail.read.row.request_id.as_deref())
             && detail.logs.as_ref().map_or(true, RequestLogs::can_reread);
         if can_reread {
             header = header.child(
@@ -1810,106 +1846,47 @@ impl RequestsPage {
             }
             (detail, "requests-drawer-leaving", Some(*start))
         };
-        let row = &detail.read.row;
-        let detail_view = request_detail(row, detail.logs.as_ref());
-        let mut children: Vec<AnyElement> = Vec::new();
-        children.push(
-            h_flex()
-                .justify_between()
-                .items_center()
-                .flex_wrap()
-                .gap_1()
-                .child(div().font_semibold().child(row.result.clone()))
-                .child(detail.diagnostic.clone())
-                .into_any_element(),
-        );
-        let request_id = row.request_id.clone().unwrap_or_else(|| "—".to_string());
-        let mut id_row = h_flex()
-            .id("requests-drawer-request-id")
-            .test_support()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("请求 ID"),
-            )
-            .child(
-                div()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_sm()
-                    .child(request_id),
-            );
-        if let Some(copy) = &detail.copy {
-            id_row = id_row.child(copy.clone());
-        }
-        if let Some(id) = row
-            .request_id
-            .clone()
-            .filter(|id| request_id_is_linkable(Some(id.as_str())))
-        {
-            children.push(
-                Button::new("request-related-logs")
-                    .compact()
-                    .label("关联日志")
-                    .on_click(cx.listener(move |_, _, _, cx| {
-                        cx.emit(crate::app::evidence::Target::History(id.clone()))
-                    }))
-                    .secondary()
-                    .into_any_element(),
-            );
-        }
-        children.push(id_row.into_any_element());
-        children.push(
-            div()
-                .id("requests-drawer-metrics")
-                .aria_label(detail_view.body.clone())
+        let mut children = vec![detail::content(detail, cx)];
+        // 缺失、读取失败、数据损坏及保留上次结果的说明必须始终可见。
+        let result = detail.logs.as_ref();
+        let collapsible = detail.logs_read.is_none()
+            && result.is_some_and(|logs| {
+                logs.state == crate::usage::RequestLogsState::Ready && !logs.lines.is_empty()
+            });
+        let message = result
+            .map_or("正在读取关联运行日志…", |logs| {
+                logs.message.as_str()
+            })
+            .to_owned();
+        let logs = v_flex().id("requests-drawer-logs").test_support().child(
+            v_flex()
+                .id("requests-drawer-logs-message")
                 .test_support()
-                .font_family(cx.theme().mono_font_family.clone())
-                .text_sm()
-                .child(detail_view.body)
-                .into_any_element(),
-        );
-        let logs = match detail.logs.as_ref() {
-            Some(logs) => v_flex()
-                .id("requests-drawer-logs")
-                .test_support()
+                .aria_label(message.clone())
                 .gap_2()
-                .child(self.detail_logs_header(detail, row, detail_view.log_label.clone(), cx))
-                .child(
-                    div()
-                        .id("requests-drawer-logs-message")
-                        .test_support()
-                        .aria_label(logs.message.clone())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(logs.message.clone()),
-                )
-                .when(!logs.lines.is_empty(), |this| {
-                    this.child(
+                .child(self.detail_logs_header(detail, collapsible, cx))
+                .when(!collapsible || detail.logs_open, |body| {
+                    body.child(
                         div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .text_sm()
-                            .child(logs.lines.join("\n")),
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(message),
+                    )
+                    .when_some(
+                        result.filter(|logs| !logs.lines.is_empty()),
+                        |body, logs| {
+                            body.child(
+                                div()
+                                    .id("request-log-lines")
+                                    .test_support()
+                                    .font_family(cx.theme().mono_font_family.clone())
+                                    .text_sm()
+                                    .child(logs.lines.join("\n")),
+                            )
+                        },
                     )
                 }),
-            None => v_flex()
-                .id("requests-drawer-logs")
-                .test_support()
-                .gap_2()
-                .child(self.detail_logs_header(detail, row, detail_view.log_label.clone(), cx))
-                .child(
-                    div()
-                        .id("requests-drawer-logs-message")
-                        .test_support()
-                        .aria_label(detail_view.log_note.clone())
-                        .text_xs()
-                        .text_color(cx.theme().muted_foreground)
-                        .child(detail_view.log_note),
-                ),
-        };
+        );
         if exit.is_none() {
             if let Some(body) = self.capture_section(detail, cx) {
                 children.push(body);
@@ -1920,7 +1897,7 @@ impl RequestsPage {
         Some(
             Drawer::new(id, "请求详情", &detail.scroll)
                 .opened(detail.opened, exit)
-                .on_close(move |_, _, cx| {
+                .on_close(move |_, cx| {
                     if let Some(this) = weak.upgrade() {
                         this.update(cx, |this, cx| this.close_detail(cx));
                     }

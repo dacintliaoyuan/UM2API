@@ -352,6 +352,17 @@ fn read_overview_from_result(
                     detail: format!("{name}{status}"),
                     tone: Tone::Good,
                 },
+                Some("unreachable") => Card {
+                    label: "上游",
+                    value: "上游不可达".into(),
+                    detail: match reason {
+                        Some("timeout") => format!("连接 {name} 超时，请稍后重试。"),
+                        Some("network_error") => format!("无法连接 {name}，请检查网络后重试。"),
+                        Some(reason) => format!("无法连接 {name}（{reason}），请稍后重试。"),
+                        None => format!("无法连接 {name}，请稍后重试。"),
+                    },
+                    tone: Tone::Bad,
+                },
                 Some("unknown") => Card {
                     label: "上游",
                     value: "未知".to_string(),

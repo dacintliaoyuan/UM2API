@@ -3086,6 +3086,10 @@ fn the_recent_issue_evidence_opens_requests_with_the_preset(cx: &mut TestAppCont
     render(&mut window);
 
     assert!(visible(&mut window, "overview-issue-evidence-0"));
+    assert_eq!(
+        label(&mut window, "overview-issue-evidence-0").as_deref(),
+        Some("查看失败请求")
+    );
     click(&mut window, "overview-issue-evidence-0");
     render(&mut window);
 
@@ -3586,6 +3590,14 @@ fn log_link_uses_exact_request_and_returns_to_live_tab(cx: &mut TestAppContext) 
     win.cx.run_until_parked();
     render(&mut win);
     assert!(visible(&mut win, "requests-drawer"));
+    win.update(|w, _| {
+        assert_eq!(w.find("evidence-back").label(), Some("返回运行日志"));
+        assert!(
+            w.find("evidence-back").bounds().bottom()
+                <= w.find("shell-title-bar").bounds().bottom(),
+            "返回操作不应挤占单独一行"
+        );
+    });
     click(&mut win, "evidence-back");
     render(&mut win);
     assert_eq!(win.update(|_, cx| app.read(cx).page()), Page::Logs);

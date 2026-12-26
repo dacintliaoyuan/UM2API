@@ -187,7 +187,7 @@ impl OverviewPage {
             format!("结果未知 {} 条 · ", summary.unknown_count)
         };
         let performance = format!(
-            "{unknown}首字耗时 {} · 输出速度（整次平均） {speed_display} · 缓存读取 {} · 命中率 {}",
+            "{unknown}平均首字耗时 {} · 缓存读取 {} · 命中率 {}",
             summary.first_token, summary.cached, summary.cache_hit_rate
         );
         let scope_caption = format!(
@@ -215,16 +215,22 @@ impl OverviewPage {
                     .text_color(cx.theme().muted_foreground)
                     .child(scope_caption),
             )
-            .child(row)
             .child(
-                div()
+                v_flex()
                     .id("usage-performance")
                     .test_support()
-                    .aria_label(performance.clone())
-                    .px(px(8.))
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child(performance),
+                    .aria_label(format!(
+                        "{performance} · 输出速度（整次平均） {speed_display}"
+                    ))
+                    .gap(px(6.))
+                    .child(row)
+                    .child(
+                        div()
+                            .px(px(8.))
+                            .text_xs()
+                            .text_color(cx.theme().muted_foreground)
+                            .child(performance),
+                    ),
             )
             .when_some(self.scope_error.clone(), |card, e| {
                 card.child(

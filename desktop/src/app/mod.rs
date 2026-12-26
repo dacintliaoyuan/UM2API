@@ -1095,13 +1095,35 @@ impl Render for ConsoleApp {
             .when(self.rail_grab.is_some(), |root| {
                 root.cursor(gpui_kit::CursorStyle::ResizeLeftRight)
             })
-            .child(shell::render_title_bar(
-                gpui_kit::transparent_black(),
-                window.is_maximized(),
-                on_close,
-                window,
-                cx,
-            ))
+            .child(
+                h_flex()
+                    .w_full()
+                    .flex_shrink_0()
+                    // 返回按钮与原生拖动区并列，跨页查看记录时不挤占内容高度。
+                    .when_some(self.trail.last(), |bar, visit| {
+                        bar.child(
+                            div().pl_2().child(components::text_icon_button(
+                                "evidence-back",
+                                gpui_kit::component::IconName::ArrowLeft,
+                                gpui_kit::component::button::Button::new("evidence-back")
+                                    .ghost()
+                                    .compact()
+                                    .h(gpui_kit::px(30.))
+                                    .label(format!("返回{}", visit.origin.label()))
+                                    .on_click(
+                                        cx.listener(|app, _, _, cx| app.return_to_origin(cx)),
+                                    ),
+                            )),
+                        )
+                    })
+                    .child(div().flex_1().min_w_0().child(shell::render_title_bar(
+                        gpui_kit::transparent_black(),
+                        window.is_maximized(),
+                        on_close,
+                        window,
+                        cx,
+                    ))),
+            )
             .when_some(self.tray_error.as_ref(), |root, message| {
                 root.child(
                     h_flex()
@@ -1169,16 +1191,6 @@ impl Render for ConsoleApp {
                     })
                     .children(pages::SettingsPage::capture_banner(&self.settings, cx))
                     .children(self.login_banner(cx))
-                    .when(!self.trail.is_empty(), |root| {
-                        root.child(
-                            h_flex().px_3().child(
-                                gpui_kit::component::button::Button::new("evidence-back")
-                                    .label("返回")
-                                    .on_click(cx.listener(|app, _, _, cx| app.return_to_origin(cx)))
-                                    .secondary(),
-                            ),
-                        )
-                    })
                     .child(
                         h_flex()
                             .flex_1()
