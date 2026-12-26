@@ -964,6 +964,23 @@ impl OverviewPage {
                                 .gap_2()
                                 .child(
                                     Button::new(format!(
+                                        "overview-maintenance-cancel-{index}-button"
+                                    ))
+                                    .ghost()
+                                    .compact()
+                                    .label("取消")
+                                    .on_click(
+                                        move |_, _, cx| {
+                                            if let Some(this) = weak_cancel.upgrade() {
+                                                this.update(cx, |page, cx| {
+                                                    page.cancel_maintenance(cx)
+                                                });
+                                            }
+                                        },
+                                    ),
+                                )
+                                .child(
+                                    Button::new(format!(
                                         "overview-maintenance-confirm-{index}-button"
                                     ))
                                     .danger()
@@ -987,23 +1004,6 @@ impl OverviewPage {
                                                     } else {
                                                         page.execute_maintenance(action, cx)
                                                     }
-                                                });
-                                            }
-                                        },
-                                    ),
-                                )
-                                .child(
-                                    Button::new(format!(
-                                        "overview-maintenance-cancel-{index}-button"
-                                    ))
-                                    .ghost()
-                                    .compact()
-                                    .label("取消")
-                                    .on_click(
-                                        move |_, _, cx| {
-                                            if let Some(this) = weak_cancel.upgrade() {
-                                                this.update(cx, |page, cx| {
-                                                    page.cancel_maintenance(cx)
                                                 });
                                             }
                                         },
@@ -2142,6 +2142,15 @@ impl OverviewPage {
     ) -> impl IntoElement {
         let narrow = window.viewport_size().width < crate::app::theme::metric(cx, 800., 800.);
         let loading = !self.loaded_once;
+        let no_usage = self
+            .usage
+            .as_ref()
+            .is_some_and(|u| u.coverage == Coverage::Empty)
+            && self.scope.request_total_exact.unwrap_or(0) == 0;
+        let conflict = matches!(
+            self.services.gateway_status().state,
+            crate::gateway::GatewayState::PortInUse { .. }
+        );
         let (auth_card, login_action) = crate::overview::account_display(
             self.overview.as_ref(),
             &self
@@ -2194,7 +2203,7 @@ impl OverviewPage {
             .unwrap_or_else(|| "暂无".into());
         let pulse_speed = activity("output_per_second")
             .and_then(Value::as_f64)
-            .map(|n| format!("{n:.1} Token/秒"))
+            .map(|n| format!("{n:.1} tokens/s"))
             .unwrap_or_else(|| "暂无".into());
         let recovery_state =
             health_field(self.health.as_ref(), &["recovery", "state"]).and_then(Value::as_str);
@@ -2237,7 +2246,11 @@ impl OverviewPage {
 
         let header_actions = self.toolbar(width, cx);
 
-        let restart_action = if gateway_tone == Tone::Bad {
+        let restart_action = if gateway_tone == Tone::Bad
+            && !matches!(
+                self.services.gateway_status().state,
+                crate::gateway::GatewayState::PortInUse { .. }
+            ) {
             Some(restart_controls(&self.restart, cx))
         } else {
             None
@@ -2377,7 +2390,7 @@ impl OverviewPage {
                     crate::app::components::icon_button(
                         "overview-connectivity-close",
                         gpui_kit::component::IconName::Close,
-                        "关闭连通自测提示",
+                        "关闭测试连接提示",
                     )
                     .on_click(cx.listener(|this, _, _, cx| this.dismiss_connectivity_probe(cx))),
                 )
@@ -2400,7 +2413,7 @@ impl OverviewPage {
             (
                 Some(
                     div()
-                        .px_5()
+                        .px(crate::app::theme::page_margin(cx))
                         .pt_4()
                         .pb_2()
                         .border_b_1()
@@ -2427,12 +2440,12 @@ impl OverviewPage {
                         .w_full()
                         .overflow_y_scroll()
                         .track_scroll(&self.page_scroll)
-                        .px_5()
+                        .px(crate::app::theme::page_margin(cx))
                         .pb_5()
                         .pt_2()
                         .flex()
                         .flex_col()
-                        .gap_2()
+                        .gap(crate::app::theme::section_gap(cx))
                         .children(inline)
                         .child(
                             div()
@@ -2456,7 +2469,7 @@ impl OverviewPage {
                                 .child(
                                     StatusCard::new(
                                         "overview-status-auth",
-                                        "上游认证状态",
+                                        "UM 登录状态",
                                         StatusTone::from(auth_card.tone),
                                     )
                                     .dot_id("overview-login-dot")
@@ -2483,7 +2496,7 @@ impl OverviewPage {
                                 .child(
                                     StatusCard::new(
                                         "overview-status-upstream",
-                                        "上游可用性",
+                                        "UM 连接状态",
                                         StatusTone::from(upstream_tone),
                                     )
                                     .value(upstream_value)
@@ -2496,7 +2509,7 @@ impl OverviewPage {
                                 .header_right(crate::app::components::info_button(
                                     "overview-pulse-help",
                                     "实时状态说明",
-                                    "并发和排队显示当前请求数。最近一次完成的请求提供首字耗时和输出速率（含首字等待）。下方为所选范围的平均值。",
+                                    "进行中和等待中分别统计正在处理和排队的请求。最近一次完成的请求提供首字耗时和输出速率（含首字等待）。下方为所选范围的平均值。",
                                 ))
                                 .when(loading, |this| {
                                     this.child(crate::app::components::state_view::loading_state(
@@ -2519,7 +2532,7 @@ impl OverviewPage {
                                                     .child(pulse_metric(
                                                         window,
                                                         "overview-pulse-inflight",
-                                                        "在途并发",
+                                                        "进行中的请求",
                                                         pulse_inflight,
                                                         c_tokens,
                                                         mono.clone(),
@@ -2546,7 +2559,7 @@ impl OverviewPage {
                                                     .child(pulse_metric(
                                                         window,
                                                         "overview-pulse-queue",
-                                                        "排队等待",
+                                                        "等待中的请求",
                                                         queue,
                                                         muted,
                                                         mono.clone(),
@@ -2580,7 +2593,9 @@ impl OverviewPage {
                                 .when(refresh_failed, |this| {
                                     let full_failure = refresh_failure.clone();
                                     let summary =
-                                        if crate::overview::is_connection_refused(&refresh_failure)
+                                        if conflict {
+                                            "请先解决端口占用，再查看实时指标".into()
+                                        } else if crate::overview::is_connection_refused(&refresh_failure)
                                         {
                                             "网关连接中断，实时指标暂不可用".to_string()
                                         } else {
@@ -2605,7 +2620,7 @@ impl OverviewPage {
                                             .child(summary),
                                     )
                                 })
-                                .when(!loading, |this| this.child(self.scope_panel(narrow, cx))),
+                                .when(!loading && !no_usage, |this| this.child(self.scope_panel(narrow, cx))),
                         )
                         .children({
                             let issues_non_empty = !loading
@@ -2622,7 +2637,17 @@ impl OverviewPage {
                                         cx,
                                     ))
                                 })
-                                .when(!loading, |this| {
+                                .when(!loading && no_usage, |card| {
+                                    let empty = div().id("usage-no-records")
+                                        .test_support().aria_label("当前范围没有用量记录")
+                                        .text_sm().text_color(muted);
+                                    let empty = empty.when(self.scope.request_total_exact == Some(0), |row| {
+                                        row.child(div().id("usage-requests").test_support()
+                                            .aria_label("0").child("0 条请求"))
+                                    });
+                                    card.child(empty.child("当前范围没有用量记录。可切换时间或来源，也可复制上方地址接入客户端。"))
+                                })
+                                .when(!loading && !no_usage, |this| {
                                     let readings = h_flex()
                                         .w_full()
                                         .items_center()

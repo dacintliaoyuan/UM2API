@@ -19,7 +19,7 @@ use gpui_kit::component::TitleBar;
 #[cfg(windows)]
 use gpui_kit::prelude::*;
 #[cfg(windows)]
-use gpui_kit::{px, size, Bounds, TitlebarOptions, WindowBounds, WindowOptions};
+use gpui_kit::{px, size, TitlebarOptions, WindowOptions};
 #[cfg(windows)]
 use um_desktop::account::{self, LoadOutcome};
 #[cfg(windows)]
@@ -220,11 +220,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cx.set_app_identity(instance::APP_ID, instance::WINDOW_TITLE);
             let tray = tray::install();
             let silent = tray.is_ok() && std::env::args_os().any(|arg| arg == "--tray");
-            let bounds = Bounds::centered(None, size(px(1060.), px(720.)), cx);
+            let bounds = um_desktop::app::layout::initial_bounds(&services.paths.app_data, cx);
             let options = WindowOptions {
                 show: !silent,
                 focus: !silent,
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
+                window_bounds: Some(bounds),
                 window_min_size: Some(size(px(540.), px(420.))),
                 window_background,
                 app_id: Some(instance::APP_ID.into()),

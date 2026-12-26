@@ -2242,12 +2242,12 @@ fn restart_cancelled_after_stop_does_not_start_a_replacement() {
 }
 
 #[test]
-fn switch_port_rejects_governed_ports_without_touching_the_listener() {
+fn switch_port_rejects_reserved_ports_without_touching_the_listener() {
     let dir = TempDir::new("gateway-switch-governed");
     let world = FakeWorld::new();
     let mut supervisor = world.supervisor(&dir, 7997);
     let _ = supervisor.start_or_attach();
-    for port in [8000, 8001, 8002, 8003] {
+    for port in [5173, 5901, 8090, 8119, 8300, 8399, 18096] {
         let mut saved = Vec::new();
         let outcome = supervisor.switch_port(port, &mut |port| {
             saved.push(port);

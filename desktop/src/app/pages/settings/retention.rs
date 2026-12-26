@@ -578,7 +578,7 @@ impl SettingsPage {
                 .unwrap_or_else(|| "占用未知".into());
             let hours = category == ContentCapture;
             let keep = duration(&cfg.retention, category)
-                .map(|v| format!("{v} {}", if hours { "小时" } else { "天" }))
+                .map(|v| format!("{v} {}", if hours { "h" } else { "d" }))
                 .unwrap_or_else(|| "长期".into());
             let description = format!("{name} · {size} · 保留{keep}");
             let actions = h_flex()
@@ -674,9 +674,9 @@ impl SettingsPage {
                                 .w(px(90.)),
                         )
                         .child(div().text_xs().child(if hours {
-                            "小时（1–720）"
+                            "h（1–720）"
                         } else {
-                            "天（0–3650，0 为长期）"
+                            "d（0–3650，0 为长期）"
                         }))
                         .child(
                             Button::new("keep-apply")

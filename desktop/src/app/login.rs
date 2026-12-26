@@ -1217,10 +1217,13 @@ impl Dialog {
                                 .id("login-storage")
                                 .test_support()
                                 .aria_label(storage)
+                                .tooltip(move |w, cx| {
+                                    gpui_kit::component::tooltip::Tooltip::new(storage).build(w, cx)
+                                })
                                 .text_xs()
                                 .text_color(cx.theme().muted_foreground)
-                                .child(if short && self.remember && cfg!(windows) {
-                                    "验证成功后由当前 Windows 用户的 DPAPI 保护"
+                                .child(if self.remember && cfg!(windows) {
+                                    "登录成功后，账号和密码将加密保存在本机"
                                 } else {
                                     storage
                                 }),

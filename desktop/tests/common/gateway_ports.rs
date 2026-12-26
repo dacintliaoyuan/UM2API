@@ -10,7 +10,7 @@ pub const MAX_PORT_ATTEMPTS: usize = 128;
 
 /// Returns whether a dynamically chosen port is usable by desktop tests.
 pub fn is_usable_test_port(port: u16) -> bool {
-    !desktop_port_reserved(port) && !(7996..=7999).contains(&port)
+    !desktop_port_reserved(port) && !(7996..=8009).contains(&port)
 }
 
 /// Selects the first usable port from a candidate sequence.

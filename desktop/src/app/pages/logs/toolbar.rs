@@ -7,8 +7,87 @@ use crate::app::components::{
 use gpui_kit::component::{IconName, Sizable as _};
 
 impl LogsPage {
-    pub(super) fn header_actions(&self, cx: &mut Context<Self>) -> AnyElement {
+    fn search_target(&self) -> (&'static str, &'static str, Option<&Entity<InputState>>) {
+        match self.tab {
+            LogsTab::Live => (
+                "logs-live-keyword",
+                "筛选实时日志",
+                self.live.input.as_ref(),
+            ),
+            LogsTab::History => (
+                "logs-history-keyword",
+                "搜索历史日志",
+                self.history_keyword_input.as_ref(),
+            ),
+            LogsTab::LoginRounds => (
+                "logs-rounds-q",
+                "按原因或结果筛选登录轮次",
+                self.rounds_q_input.as_ref(),
+            ),
+        }
+    }
+    pub(super) fn search_field(&self, cx: &gpui_kit::App) -> AnyElement {
+        let (id, title, input) = self.search_target();
+        div()
+            .min_w_0()
+            .when_some(input, |d, field| {
+                d.child(search_input(id, title, field, cx))
+            })
+            .into_any_element()
+    }
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_inputs(window, cx);
+        self.search_open = true;
+        if let Some(input) = self.search_target().2 {
+            input.update(cx, |f, cx| f.focus(window, cx));
+        }
+        cx.notify();
+    }
+    pub(super) fn header_actions(&self, narrow: bool, cx: &mut Context<Self>) -> AnyElement {
         let mut bar = h_flex().gap_1().flex_wrap().items_center();
+        if narrow {
+            let (_, _, input) = self.search_target();
+            let active = input.is_some_and(|i| !i.read(cx).value().is_empty());
+            bar = bar.child(
+                icon_button(
+                    "logs-search",
+                    IconName::Search,
+                    if self.search_open {
+                        "收起搜索"
+                    } else if active {
+                        "查看搜索条件"
+                    } else {
+                        "搜索日志"
+                    },
+                )
+                .on_click(cx.listener(|page, _, window, cx| {
+                    if page.search_open {
+                        page.search_open = false;
+                        cx.notify();
+                    } else {
+                        page.focus_search(window, cx);
+                    }
+                })),
+            );
+            if active && !self.search_open {
+                if let Some(field) = input.cloned() {
+                    bar = bar.child(
+                        gpui_kit::component::button::Button::new("logs-query")
+                            .small()
+                            .max_w(px(130.))
+                            .label(field.read(cx).value().to_string())
+                            .icon(IconName::Close)
+                            .on_click(move |_, win, cx| field.update(cx, |f, cx| f.clean(win, cx))),
+                    );
+                }
+            }
+        } else {
+            bar = bar.child(
+                div()
+                    .w(crate::app::theme::metric(cx, 244., 224.))
+                    .child(self.search_field(cx)),
+            );
+        }
         if self.tab != LogsTab::LoginRounds {
             let live = self.tab == LogsTab::Live;
             let (count, open) = if live {
@@ -113,14 +192,6 @@ impl LogsPage {
     pub(super) fn live_controls(&self, count: usize, cx: &mut Context<Self>) -> impl IntoElement {
         let mut controls = v_flex().gap_2().w_full().min_w_0().flex_shrink_0();
         let mut filters = h_flex().flex_wrap().items_center().gap_2().w_full();
-        if let Some(input) = &self.live.input {
-            filters = filters.child(div().min_w(px(150.)).flex_1().child(search_input(
-                "logs-live-keyword",
-                "筛选实时日志",
-                input,
-                cx,
-            )));
-        }
         let labels = source_labels(
             self.live.filters_open,
             self.live.source.as_ref(),
@@ -301,7 +372,7 @@ impl LogsPage {
             .min_w_0()
             .gap_1()
             .flex_shrink_0();
-        let mut search = h_flex()
+        let search = h_flex()
             .gap_1()
             .flex_wrap()
             .w_full()
@@ -313,14 +384,6 @@ impl LogsPage {
                 HISTORY_RANGES.map(|range| (range, range.label().into(), range.key().into())),
                 cx.listener(|page, range, _, cx| page.set_history_range(*range, cx)),
             ));
-        if let Some(input) = &self.history_keyword_input {
-            search = search.child(div().min_w(px(160.)).flex_1().child(search_input(
-                "logs-history-keyword",
-                "搜索历史日志",
-                input,
-                cx,
-            )));
-        }
         group = group.child(search);
         let levels = query.levels;
         let source = &query.source;

@@ -131,43 +131,13 @@ fn title_bar_brand() -> &'static str {
 /// Keep navigation in the sidebar and reserve the caption for dragging.
 pub fn render_title_bar(
     surface: Hsla,
+    back: Option<gpui_kit::AnyElement>,
     maximized: bool,
     on_close: impl Fn(&mut Window, &mut App) + Clone + 'static,
     window: &mut Window,
     cx: &mut App,
 ) -> impl IntoElement {
-    let title = TitleBar::new()
-        .window_controls(!cfg!(windows))
-        .bg(surface)
-        .child(
-            h_flex()
-                .id("title-bar-app")
-                .aria_label(title_bar_brand())
-                .test_support()
-                .items_center()
-                .gap_2()
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .size(px(20.))
-                        .rounded_md()
-                        .bg(cx.theme().primary.opacity(0.14))
-                        .child(
-                            Icon::from(IconName::LayoutDashboard)
-                                .size(px(13.))
-                                .text_color(cx.theme().primary),
-                        ),
-                )
-                .child(
-                    div()
-                        .text_sm()
-                        .font_semibold()
-                        .text_color(cx.theme().foreground)
-                        .child(title_bar_brand()),
-                ),
-        );
+    let title = TitleBar::new().window_controls(!cfg!(windows)).bg(surface);
     // GPUI chooses the first matching window control. TitleBar registers its
     // entire child region as Drag, so the native caption buttons must be
     // siblings.
@@ -178,6 +148,31 @@ pub fn render_title_bar(
         .w_full()
         .h(gpui_kit::component::TITLE_BAR_HEIGHT)
         .bg(surface)
+        .child(
+            h_flex()
+                .id("title-bar-app")
+                .test_support()
+                .aria_label(title_bar_brand())
+                .h_full()
+                .px_3()
+                .gap_2()
+                .flex_shrink_0()
+                .window_control_area(gpui_kit::WindowControlArea::Drag)
+                .child(
+                    h_flex()
+                        .justify_center()
+                        .size(px(20.))
+                        .rounded_md()
+                        .bg(cx.theme().primary.opacity(0.14))
+                        .child(
+                            Icon::from(IconName::LayoutDashboard)
+                                .size(px(13.))
+                                .text_color(cx.theme().primary),
+                        ),
+                )
+                .child(div().text_sm().font_semibold().child(title_bar_brand())),
+        )
+        .children(back)
         .child(div().flex_1().min_w_0().child(title))
         .when(cfg!(windows), |bar| {
             bar.child(window_buttons(maximized, on_close, window, cx))
@@ -345,9 +340,7 @@ impl Sidebar {
                 .w_full()
                 .min_h(px(36.))
                 .flex_shrink_0()
-                .when(self.collapsed, |row| row.justify_center())
-                // Align the button with the nav icon after the marker and gap.
-                .when(!self.collapsed, |row| row.pl(px(10.5)))
+                .pl(px(4.))
                 .child(
                     h_flex().w(px(36.)).flex_shrink_0().justify_center().child(
                         super::components::icon_button(
@@ -416,11 +409,10 @@ fn nav_item(
         .w_full()
         .h(row_height)
         .text_color(text_color)
-        .px(px(if collapsed { 2. } else { 8. }))
-        .gap(px(if collapsed { 3. } else { 9. }))
+        .px(px(4.))
+        .gap(px(6.))
         .items_center()
-        .when(collapsed, |this| this.justify_center())
-        .when(!collapsed, |this| this.justify_start())
+        .justify_start()
         .rounded(px(4.))
         .bg(if selected {
             selected_bg
@@ -447,7 +439,7 @@ fn nav_item(
                 .when(selected, |slot| slot.child(marker.slot(indicator))),
         );
     super::components::inline_action(format!("nav-{}", page.key()), page.icon(), move |icon| {
-        row.child(icon.size(px(17.)).flex_shrink_0())
+        row.child(icon.size(px(18.)).flex_shrink_0())
             // Equal space on either side of the icon in rail mode.
             .when(collapsed, |row| row.child(div().w(px(3.)).flex_shrink_0()))
             .when(!collapsed, |this| {
@@ -511,55 +503,63 @@ impl RenderOnce for Sidebar {
             .test_support()
             .aria_label("侧栏导航")
             .w(width)
-            .overflow_x_hidden()
-            // A login or recovery banner can further reduce the available
-            // height. Allow scrolling without shrinking the navigation targets.
-            .overflow_y_scroll()
+            .overflow_hidden()
             .flex_shrink_0()
             .h_full()
-            .when(short, |rail| rail.gap(px(2.)))
-            .when(!short, |rail| rail.gap_1())
-            .px(px(if self.collapsed { 6. } else { 10. }))
+            .when(short, |r| r.gap(px(2.)))
+            .when(!short, |r| r.gap_1())
+            .px(px(6.))
             .py(px(if short { 4. } else { 10. }))
             .bg(self.surface)
             .border_r_1()
             .border_color(cx.theme().sidebar_border)
             .children(self.toggle)
-            .child(nav_group(
-                NavGroup::Observe,
-                &marker,
-                row_height,
-                self.page,
-                self.collapsed,
-                reveal,
-                on_select.clone(),
-                window,
-                cx,
-            ))
-            // Use empty space before shrinking the account and status area.
-            .child(div().flex_1().min_h(px(if short { 4. } else { 12. })))
-            .child(nav_group(
-                NavGroup::Configure,
-                &marker,
-                row_height,
-                self.page,
-                self.collapsed,
-                reveal,
-                on_select,
-                window,
-                cx,
-            ))
             .child(
-                div()
-                    .mx_2()
-                    .when(short, |line| line.my(px(2.)))
-                    .when(!short, |line| line.my_1())
-                    .h(px(1.))
-                    .flex_shrink_0()
-                    .bg(cx.theme().sidebar_border),
+                v_flex()
+                    .id("sidebar-navigation")
+                    .min_h_0()
+                    .flex_1()
+                    .w_full()
+                    .relative()
+                    .when(short, |r| r.gap(px(2.)))
+                    .when(!short, |r| r.gap_1())
+                    .overflow_y_scroll()
+                    .child(nav_group(
+                        NavGroup::Observe,
+                        &marker,
+                        row_height,
+                        self.page,
+                        self.collapsed,
+                        reveal,
+                        on_select.clone(),
+                        window,
+                        cx,
+                    ))
+                    // Use empty space before shrinking the account and status area.
+                    .child(div().flex_1().min_h(px(if short { 4. } else { 12. })))
+                    .child(nav_group(
+                        NavGroup::Configure,
+                        &marker,
+                        row_height,
+                        self.page,
+                        self.collapsed,
+                        reveal,
+                        on_select,
+                        window,
+                        cx,
+                    ))
+                    .child(
+                        div()
+                            .mx_2()
+                            .when(short, |line| line.my(px(2.)))
+                            .when(!short, |line| line.my_1())
+                            .h(px(1.))
+                            .flex_shrink_0()
+                            .bg(cx.theme().sidebar_border),
+                    )
+                    .children(self.account)
+                    .child(marker.overlay("sidebar-marker", self.page, window, cx)),
             )
-            .children(self.account)
-            .child(marker.overlay("sidebar-marker", self.page, window, cx))
     }
 }
 
@@ -649,7 +649,14 @@ mod tests {
 
     impl Render for TitleBarFixture {
         fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-            render_title_bar(gpui_kit::transparent_black(), false, |_, _| {}, window, cx)
+            render_title_bar(
+                gpui_kit::transparent_black(),
+                None,
+                false,
+                |_, _| {},
+                window,
+                cx,
+            )
         }
     }
 

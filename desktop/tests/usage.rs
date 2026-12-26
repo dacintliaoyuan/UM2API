@@ -186,16 +186,16 @@ fn one_real_ledger_supplies_calendar_buckets_and_logical_request_counts() {
     assert_eq!(today.coverage, Coverage::Complete);
     assert_eq!(today.buckets.len(), 24);
     assert_eq!(today.buckets[0].label, "00:00");
-    assert_eq!(today.buckets[0].tokens, "43 亿");
+    assert_eq!(today.buckets[0].tokens, "4.3B");
     assert_eq!(today.buckets[0].requests, "1");
     assert_eq!(today.buckets[0].token_count, Some(4_300_000_009));
     assert_eq!(today.buckets[0].request_count, Some(1));
-    assert_eq!(today.token_total, "43 亿");
+    assert_eq!(today.token_total, "4.3B");
     assert_eq!(today.request_total, "1");
     let week = read_usage(&ledger, Range::Week, now);
     assert_eq!(week.buckets.len(), 7);
     assert_eq!(week.buckets.last().unwrap().label, "2026-11-20");
-    assert_eq!(week.token_total, "43 亿");
+    assert_eq!(week.token_total, "4.3B");
     assert_eq!(week.request_total, "2");
     assert_eq!(read_usage(&ledger, Range::Month, now).buckets.len(), 30);
 }
@@ -844,7 +844,7 @@ fn request_page_keeps_summary_model_speeds_chart_and_first_token_across_the_page
     let now = time("2026-11-20T19:00:00+08:00");
     let page = read_requests(&ledger, Range::Today, None, 0, "", None, now);
     assert_eq!(page.rows.len(), 60, "the page still holds 60 rows");
-    assert_eq!(page.summary.token_total, "1,400");
+    assert_eq!(page.summary.token_total, "1.4K");
     assert_eq!(page.summary.request_total, "70");
     assert_eq!(page.summary.token_total_exact, Some(1_400));
     assert_eq!(page.summary.request_total_exact, Some(70));
@@ -1099,8 +1099,8 @@ fn failed_count_tone_uses_raw_numeric_value_and_preserves_display() {
         (Some(1), "1", 2),
         (Some(3), "约 3", 2),
         (Some(1), "≥ 1", 2),
-        (Some(12_000), "1.2 万", 2),
-        (Some(120_000_000), "1.2 亿", 2),
+        (Some(12_000), "12K", 2),
+        (Some(120_000_000), "120M", 2),
     ];
     for (raw, display, expected_tone) in cases {
         let summary = RequestSummary {
@@ -1124,19 +1124,19 @@ fn failed_count_tone_uses_raw_numeric_value_and_preserves_display() {
     }
 
     let large = RequestSummary {
-        request_total: "123 万".into(),
+        request_total: "1.23M".into(),
         request_total_exact: Some(1_234_567),
-        request_failed: "1.2 万".into(),
+        request_failed: "12K".into(),
         request_failed_count: Some(12_000),
         ..RequestSummary::default()
     };
     let cards = large.cards();
-    assert_eq!(cards[1].value, "123 万");
-    assert_eq!(cards[1].detail, "失败 1.2 万 · 共 1,234,567");
+    assert_eq!(cards[1].value, "1.23M");
+    assert_eq!(cards[1].detail, "失败 12K · 共 1,234,567");
     assert_eq!(cards[1].detail_tone, 2);
     let diagnostics = large.diagnostics();
-    assert_eq!(diagnostics[1].value, "1.2 万");
-    assert_eq!(diagnostics[1].detail, "失败 1.2 万 · 共 1,234,567");
+    assert_eq!(diagnostics[1].value, "12K");
+    assert_eq!(diagnostics[1].detail, "失败 12K · 共 1,234,567");
     assert_eq!(diagnostics[1].detail_tone, 2);
 }
 
@@ -1144,13 +1144,13 @@ fn failed_count_tone_uses_raw_numeric_value_and_preserves_display() {
 fn the_output_speed_card_keeps_the_unit_out_of_its_detail_line() {
     let summary = RequestSummary {
         speed: "38.6".into(),
-        speed_note: "Token/秒 · 整次平均".into(),
+        speed_note: "tokens/s · 整次平均".into(),
         ..RequestSummary::default()
     };
     let card = &summary.cards()[3];
-    assert_eq!(card.value, "38.6 Token/秒");
+    assert_eq!(card.value, "38.6 tokens/s");
     assert!(
-        !card.detail.contains("Token/秒"),
+        !card.detail.contains("tokens/s"),
         "the value already carries the unit: {}",
         card.detail
     );
@@ -1161,7 +1161,7 @@ fn the_output_speed_card_keeps_the_unit_out_of_its_detail_line() {
         ..RequestSummary::default()
     };
     let card = &fallback.cards()[3];
-    assert!(!card.detail.contains("Token/秒"), "{}", card.detail);
+    assert!(!card.detail.contains("tokens/s"), "{}", card.detail);
 }
 
 #[test]
@@ -3085,24 +3085,24 @@ fn request_export_keeps_empty_missing_and_damaged_read_semantics() {
 #[test]
 fn request_metric_cards_keep_exact_totals_in_the_detail() {
     let summary = RequestSummary {
-        token_total: "43 亿".into(),
-        token_input: "20 亿".into(),
-        token_output: "23 亿".into(),
+        token_total: "4.3B".into(),
+        token_input: "2B".into(),
+        token_output: "2.3B".into(),
         token_total_exact: Some(4_300_000_000),
-        request_total: "123 万".into(),
+        request_total: "1.23M".into(),
         request_failed: "3".into(),
         request_failed_count: Some(3),
         request_total_exact: Some(1_234_567),
         ..RequestSummary::default()
     };
     let cards = summary.cards();
-    assert_eq!(cards[0].value, "43 亿");
+    assert_eq!(cards[0].value, "4.3B");
     assert!(
         cards[0].detail.contains("共 4,300,000,000"),
         "the exact token total must stay in the detail: {}",
         cards[0].detail
     );
-    assert_eq!(cards[1].value, "123 万");
+    assert_eq!(cards[1].value, "1.23M");
     assert!(
         cards[1].detail.contains("共 1,234,567"),
         "the exact request total must stay in the detail: {}",
@@ -3160,9 +3160,9 @@ fn zero_consumption_rejections_do_not_degrade_daily_totals_to_lower_bound() {
     let page = read_requests(&ledger, Range::Today, None, 0, "", None, now);
     let usage = read_usage(&ledger, Range::Today, now);
     assert_eq!(page.summary.request_total, "3");
-    assert_eq!(page.summary.token_input, "227.21 万");
-    assert_eq!(page.summary.token_output, "4.54 万");
-    assert_eq!(page.summary.cached, "208.72 万");
+    assert_eq!(page.summary.token_input, "2.27M");
+    assert_eq!(page.summary.token_output, "45.4K");
+    assert_eq!(page.summary.cached, "2.09M");
     assert_eq!(page.summary.cache_hit_rate, "91.9%");
     assert!(!usage.token_total.contains('≥'), "{}", usage.token_total);
     assert!(
@@ -3214,4 +3214,15 @@ fn zero_consumption_rejections_do_not_degrade_daily_totals_to_lower_bound() {
         "{}",
         lower_bound.summary.cache_hit_rate
     );
+}
+
+#[test]
+fn compact_units_carry_without_overstating_lower_bounds() {
+    use um_desktop::usage::{compact_count, format_ms_f64};
+    assert_eq!(compact_count(2_625_300, false), "2.63M");
+    assert_eq!(compact_count(2_625_300, true), "2.62M");
+    assert_eq!(compact_count(999_999, false), "1M");
+    assert_eq!(compact_count(1_234_567_890, false), "1.23B");
+    assert_eq!(format_ms_f64(120_639.), "2 min 1 s");
+    assert_eq!(format_ms_f64(59_999.), "1 min");
 }

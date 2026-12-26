@@ -3248,6 +3248,15 @@ fn the_first_read_shows_skeletons_instead_of_a_full_page_spinner(cx: &mut TestAp
 fn usage_metrics_stack_without_success_in_a_narrow_window(cx: &mut TestAppContext) {
     cx.update(gpui_kit::init);
     let dir = TempDir::new("overview-metric-pairs");
+    write_ledger(
+        &dir,
+        &[ledger_row(
+            &beijing(noon_ms()),
+            "ok",
+            "fixture",
+            "0123456789abcdef0123456789abcdef",
+        )],
+    );
     let (mut window, page) = open_page(
         cx,
         services(&dir, LoadOutcome::Missing),
@@ -3380,7 +3389,7 @@ fn usage_scope_tracks_yesterday_and_excludes_cancelled(cx: &mut TestAppContext) 
     assert!(
         detail.contains("首字耗时")
             && detail.contains("输出速度（整次平均）")
-            && detail.contains("Token/秒")
+            && detail.contains("tokens/s")
             && !detail.contains("Token/s")
             && !detail.contains("结果未知")
     );
@@ -3550,7 +3559,7 @@ fn activity_uses_current_gateway_not_daily_averages(cx: &mut TestAppContext) {
         ("overview-pulse-inflight", "4"),
         ("overview-pulse-queue", "2"),
         ("overview-pulse-first-token", "123 ms"),
-        ("overview-pulse-speed", "45.7 Token/秒"),
+        ("overview-pulse-speed", "45.7 tokens/s"),
     ] {
         assert_eq!(label(&mut w, id).as_deref(), Some(value));
     }

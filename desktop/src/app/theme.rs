@@ -483,6 +483,13 @@ pub fn apply_metrics(cfg: &DesktopConfig, window: &mut Window, cx: &mut App) {
     window.set_rem_size(base * scale);
     window.refresh();
 }
+pub(crate) fn page_margin(cx: &App) -> gpui_kit::Pixels {
+    metric(cx, 20., 16.)
+}
+pub(crate) fn section_gap(cx: &App) -> gpui_kit::Pixels {
+    metric(cx, 16., 10.)
+}
+
 pub fn metric(cx: &App, standard: f32, compact: f32) -> gpui_kit::Pixels {
     let Some(m) = cx.try_global::<Metrics>() else {
         return gpui_kit::px(standard);

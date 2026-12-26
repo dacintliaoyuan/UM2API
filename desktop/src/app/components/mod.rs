@@ -47,17 +47,56 @@ pub(crate) fn is_keyboard_focused(
     focus.is_focused(window) && window.last_input_was_keyboard()
 }
 
-/// Keep the thumb stationary while the content scrolls. The active page owns
-/// the handle, so the scrollbar and mouse wheel share the same offset.
+/// Paint the thumb over the content. Only its painted width changes, never the hit area.
+#[derive(gpui_kit::IntoElement)]
+struct ScrollRail<H: gpui_kit::component::scroll::ScrollbarHandle + Clone> {
+    id: &'static str,
+    handle: H,
+}
+
+impl<H: gpui_kit::component::scroll::ScrollbarHandle + Clone> gpui_kit::RenderOnce
+    for ScrollRail<H>
+{
+    fn render(
+        self,
+        window: &mut gpui_kit::Window,
+        cx: &mut gpui_kit::App,
+    ) -> impl gpui_kit::IntoElement {
+        use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
+        use gpui_kit::{div, px, ParentElement, Styled};
+        let current = self.handle.offset();
+        let memory = window.use_keyed_state(format!("{}-motion", self.id), cx, |_, _| {
+            (current, None::<std::time::Instant>)
+        });
+        let scrolling = memory.update(cx, |state, _| {
+            if state.0 != current {
+                *state = (current, Some(std::time::Instant::now()));
+            }
+            state.1.is_some_and(|at| at.elapsed().as_millis() < 380)
+        });
+        if scrolling {
+            window.request_animation_frame();
+        }
+        div().absolute().inset_0().child(
+            Scrollbar::vertical(&self.handle)
+                .id(self.id)
+                .mode(ScrollbarMode::Always)
+                .styles(|styles| {
+                    styles
+                        .thumb(|s| s.width(px(if scrolling { 5. } else { 3. })))
+                        .thumb_hover(|s| s.width(px(8.)))
+                        .thumb_active(|s| s.width(px(8.)))
+                }),
+        )
+    }
+}
+
 pub(crate) fn scroll_rail<H>(id: &'static str, handle: &H) -> impl gpui_kit::IntoElement
 where
     H: gpui_kit::component::scroll::ScrollbarHandle + Clone,
 {
-    use gpui_kit::component::scroll::{Scrollbar, ScrollbarMode};
-    use gpui_kit::{div, ParentElement, Styled};
-    div().absolute().inset_0().child(
-        Scrollbar::vertical(handle)
-            .id(id)
-            .mode(ScrollbarMode::Always),
-    )
+    ScrollRail {
+        id,
+        handle: handle.clone(),
+    }
 }

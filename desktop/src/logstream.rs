@@ -60,7 +60,7 @@ type FileId = ();
 /// The short and precise display text for one log timestamp.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LogTime {
-    /// `%H:%M:%S` for today, `%m-%d %H:%M:%S` for an earlier day.
+    /// Local day-aware display label.
     pub label: String,
     /// Full local date, time and offset for the expanded detail.
     pub precise: String,
@@ -71,14 +71,10 @@ pub struct LogTime {
 pub fn format_log_time(at: Option<i64>, now: DateTime<Local>) -> LogTime {
     match at.and_then(|at| Local.timestamp_millis_opt(at).single()) {
         Some(time) => {
-            let label = if time.date_naive() == now.date_naive() {
-                time.format("%H:%M:%S").to_string()
-            } else {
-                time.format("%m-%d %H:%M:%S").to_string()
-            };
+            let label = crate::usage::relative_time(time.fixed_offset(), now.fixed_offset());
             LogTime {
                 label,
-                precise: time.format("%Y-%m-%d %H:%M:%S %:z").to_string(),
+                precise: time.format("%Y-%m-%d %H:%M:%S%.3f %:z").to_string(),
             }
         }
         None => LogTime {

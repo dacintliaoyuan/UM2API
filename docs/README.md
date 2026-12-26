@@ -38,3 +38,4 @@ Git Bash 可用 `bash scripts/check.sh --quick`。加测真实 Edge 隔离场景
 - [ADR 0009　桌面版仅在用户开启临时调试时记录模型请求和回答正文](adr/0009-desktop-temporary-content-capture.md)
 - [ADR 0010　桌面版停止、重启和退出时默认等待在途请求完成](adr/0010-desktop-gateway-maintenance.md)
 - [ADR 0011　云端功能迁往 UM2API-Cloud，源仓库保留 um-gateway 的 Cloud 角色能力](adr/0011-extract-cloud-to-um2api-cloud-and-keep-gateway-cloud-role.md)
+- [ADR 0012　本机网关端口占用检查与推荐](adr/0012-desktop-port-selection.md)

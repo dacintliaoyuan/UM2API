@@ -156,6 +156,7 @@ impl LiveState {
 }
 
 struct HistoryState {
+    last_read: Option<String>,
     searched: std::collections::HashSet<String>,
     query: HistoryQuery,
     applied: Option<HistoryQuery>,
@@ -187,6 +188,7 @@ pub struct LogsPage {
     services: Arc<Services>,
     sources: LogSources,
     tab: LogsTab,
+    search_open: bool,
     live: LiveState,
     history: HistoryState,
     rounds: RoundsState,
@@ -197,6 +199,7 @@ pub struct LogsPage {
     expanded_round: Option<String>,
     subscriptions: Vec<Subscription>,
     started: bool,
+    remote_scope: Option<(u64, u64)>,
 }
 
 impl LogsPage {
@@ -217,6 +220,7 @@ impl LogsPage {
             services,
             sources,
             tab: LogsTab::Live,
+            search_open: false,
             reference_time: None,
             export_status: None,
             exporting: None,
@@ -240,6 +244,7 @@ impl LogsPage {
                 expanded: None,
             },
             history: HistoryState {
+                last_read: None,
                 searched: Default::default(),
                 filters_open: false,
                 applied: None,
@@ -272,6 +277,7 @@ impl LogsPage {
             expanded_round: None,
             subscriptions: Vec::new(),
             started: false,
+            remote_scope: None,
         }
     }
 
@@ -828,7 +834,35 @@ impl LogsPage {
         cx.notify();
     }
 
+    fn check_remote_scope(&mut self) -> bool {
+        let (_, gateway, credentials) = self.services.gateway_snapshot();
+        let scope = (gateway, credentials);
+        if self
+            .remote_scope
+            .replace(scope)
+            .is_none_or(|old| old == scope)
+        {
+            return false;
+        }
+        self.history.epoch = self.history.epoch.wrapping_add(1);
+        self.rounds.epoch = self.rounds.epoch.wrapping_add(1);
+        self.history.view = None;
+        self.history.last_read = None;
+        self.history.applied = None;
+        self.history.query.cursor = None;
+        self.history.retry_cursor = None;
+        self.history.loading = false;
+        self.rounds.loading = false;
+        self.rounds.view = None;
+        self.expanded_round = None;
+        self.expanded_history = None;
+        true
+    }
     fn load_history(&mut self, cursor: Option<String>, append: bool, cx: &mut Context<Self>) {
+        if self.check_remote_scope() && cursor.is_some() {
+            self.load_history(None, false, cx);
+            return;
+        }
         // A newer query invalidates older work even if this read cannot start.
         self.history.epoch = self.history.epoch.wrapping_add(1);
         self.history.loading = false;
@@ -873,6 +907,10 @@ impl LogsPage {
         outcome: Result<serde_json::Value, String>,
         cx: &mut Context<Self>,
     ) {
+        if self.check_remote_scope() {
+            self.refresh_now(cx);
+            return;
+        }
         if epoch != self.history.epoch {
             return;
         }
@@ -913,12 +951,14 @@ impl LogsPage {
                 .as_ref()
                 .is_some_and(|v| v.tone != Tone::Bad)
         {
+            self.history.last_read = Some(chrono::Local::now().format("%H:%M:%S").to_string());
             self.history.applied = Some(self.history.query.clone());
         }
         cx.notify();
     }
 
     fn load_rounds(&mut self, cx: &mut Context<Self>) {
+        self.check_remote_scope();
         self.rounds.manual = false;
         self.rounds.epoch = self.rounds.epoch.wrapping_add(1);
         let token = match self.services.control_token() {
@@ -947,6 +987,10 @@ impl LogsPage {
     }
 
     fn finish_rounds(&mut self, epoch: u64, mut view: LoginRoundsView, cx: &mut Context<Self>) {
+        if self.check_remote_scope() {
+            self.refresh_now(cx);
+            return;
+        }
         if epoch != self.rounds.epoch {
             return;
         }
@@ -994,7 +1038,7 @@ impl LogsPage {
             let input = cx.new(|cx| InputState::new(window, cx).placeholder("筛选实时日志"));
             let subscription =
                 cx.subscribe_in(&input, window, |page, input, event: &InputEvent, _, cx| {
-                    if matches!(event, InputEvent::Change) {
+                    if matches!(event, InputEvent::Change) && !input.read(cx).is_composing() {
                         page.live.keyword = input.read(cx).value().trim().to_lowercase();
                         page.filter_changed(cx);
                     }
@@ -1012,8 +1056,8 @@ impl LogsPage {
             let subscription = cx.subscribe_in(
                 &input,
                 window,
-                |this, _, event: &InputEvent, _window, cx| {
-                    if matches!(event, InputEvent::Change) {
+                |this, input, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) && !input.read(cx).is_composing() {
                         let keyword = this
                             .history_keyword_input
                             .as_ref()
@@ -1035,8 +1079,8 @@ impl LogsPage {
             let subscription = cx.subscribe_in(
                 &input,
                 window,
-                |this, _, event: &InputEvent, _window, cx| {
-                    if matches!(event, InputEvent::Change) {
+                |this, input, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) && !input.read(cx).is_composing() {
                         this.sync_rounds_query(cx);
                     }
                 },
@@ -1050,8 +1094,8 @@ impl LogsPage {
             let subscription = cx.subscribe_in(
                 &input,
                 window,
-                |this, _, event: &InputEvent, _window, cx| {
-                    if matches!(event, InputEvent::Change) {
+                |this, input, event: &InputEvent, _window, cx| {
+                    if matches!(event, InputEvent::Change) && !input.read(cx).is_composing() {
                         this.sync_rounds_query(cx);
                     }
                 },
@@ -1387,6 +1431,12 @@ impl LogsPage {
                 .unwrap_or_else(|| "尚未读取历史日志".to_string())
         };
         let tone = view.as_ref().map(|view| view.tone).unwrap_or(Tone::Neutral);
+        let status = match &self.history.last_read {
+            Some(at) if tone == Tone::Bad && !rows.is_empty() => {
+                format!("{status} · 显示上次读取的日志（{at}）")
+            }
+            _ => status,
+        };
         let status_color = crate::app::theme::tone_color(tone, &theme);
         let note = view
             .as_ref()
@@ -1628,7 +1678,7 @@ impl LogsPage {
             .map(|view| view.rows().to_vec())
             .unwrap_or_default();
         let round_input = self.rounds_round_input.clone();
-        let q_input = self.rounds_q_input.clone();
+
         let expanded = self.expanded_round.clone();
         let mono = theme.mono_font_family.clone();
 
@@ -1673,17 +1723,6 @@ impl LogsPage {
                                 cx,
                             )
                             .w(px(148.)),
-                        )
-                    })
-                    .when_some(q_input, |this, input| {
-                        this.child(
-                            crate::app::components::search_input(
-                                "logs-rounds-q",
-                                "按原因或结果筛选登录轮次",
-                                &input,
-                                cx,
-                            )
-                            .w(px(240.)),
                         )
                     })
                     .when(failed && !self.rounds.loading, |this| {
@@ -1824,6 +1863,9 @@ fn merge_history(previous: Option<&HistoryView>, page: HistoryView) -> HistoryVi
 
 impl Render for LogsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.check_remote_scope() && self.tab != LogsTab::Live {
+            self.refresh_now(cx);
+        }
         self.ensure_inputs(window, cx);
         let stacked = window.viewport_size().width < crate::app::theme::metric(cx, 840., 840.)
             || window.viewport_size().height < crate::app::theme::metric(cx, 620., 620.);
@@ -1833,6 +1875,7 @@ impl Render for LogsPage {
             LogsTab::LoginRounds => self.render_rounds(stacked, window, cx),
         };
 
+        let narrow = window.viewport_size().width < crate::app::theme::metric(cx, 840., 840.);
         let body = v_flex()
             .id("page-logs-scroll")
             .size_full()
@@ -1843,15 +1886,31 @@ impl Render for LogsPage {
                     .overflow_y_scroll()
                     .track_scroll(&self.page_scroll)
             })
-            .child(div().px_5().pt_4().pb_2().flex_shrink_0().child(
-                PageHeader::new("page-logs-header", "运行日志").actions(self.header_actions(cx)),
-            ))
+            .child(
+                div()
+                    .px(crate::app::theme::page_margin(cx))
+                    .pt_4()
+                    .pb_2()
+                    .flex_shrink_0()
+                    .child(
+                        PageHeader::new("page-logs-header", "运行日志")
+                            .actions(self.header_actions(narrow, cx)),
+                    ),
+            )
+            .when(narrow && self.search_open, |view| {
+                view.child(
+                    div()
+                        .px(crate::app::theme::page_margin(cx))
+                        .pb_2()
+                        .child(self.search_field(cx)),
+                )
+            })
             .when_some(self.export_status.clone(), |root, msg| {
                 root.child(div().px_6().text_sm().child(msg))
             })
             .child(
                 div()
-                    .px_5()
+                    .px(crate::app::theme::page_margin(cx))
                     .pb_3()
                     .flex_shrink_0()
                     .when(!stacked, |header| {
@@ -1866,7 +1925,7 @@ impl Render for LogsPage {
                     .when(!stacked, |d| d.flex_1().min_h_0())
                     .when(stacked, |d| d.flex_shrink_0())
                     .w_full()
-                    .px_5()
+                    .px(crate::app::theme::page_margin(cx))
                     .pt_2()
                     .pb_4()
                     .child(content),

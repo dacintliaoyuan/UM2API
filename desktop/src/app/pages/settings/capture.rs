@@ -79,7 +79,7 @@ impl Panel {
                 ""
             };
             return format!(
-                "正在记录正文 · {} 分钟 · 剩余 {:02}:{:02}{note}",
+                "正在记录正文 · {} min · 剩余 {:02}:{:02}{note}",
                 self.minutes,
                 remaining / 60,
                 remaining % 60
@@ -322,7 +322,7 @@ impl SettingsPage {
         for n in CAPTURE_DURATIONS_MINUTES {
             let button = Button::new(format!("capture-{n}"))
                 .compact()
-                .label(format!("{n} 分钟"))
+                .label(format!("{n} min"))
                 .disabled(state.active() || state.busy || state.checking)
                 .on_click(cx.listener(move |page, _, _, cx| {
                     if !page.capture.active() && !page.capture.busy {
@@ -332,7 +332,7 @@ impl SettingsPage {
                 }));
             choices = choices.item(
                 format!("capture-{n}-control"),
-                format!("{n} 分钟"),
+                format!("{n} min"),
                 n == state.minutes,
                 button,
             );

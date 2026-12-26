@@ -55,7 +55,7 @@ pub(crate) fn grip(
                 }),
         )
         .on_key_down(
-            cx.listener(move |app, event: &gpui_kit::KeyDownEvent, _, cx| {
+            cx.listener(move |app, event: &gpui_kit::KeyDownEvent, window, cx| {
                 if crate::app::components::has_shortcut_modifier(event) {
                     return;
                 }
@@ -64,18 +64,21 @@ pub(crate) fn grip(
                     "left" => {
                         app.rail.cancel(true);
                         app.rail_width = (app.rail_width - STEP).clamp(min, max);
+                        app.remember_layout(window, cx);
                         cx.notify();
                         cx.stop_propagation();
                     }
                     "right" => {
                         app.rail.cancel(true);
                         app.rail_width = (app.rail_width + STEP).clamp(min, max);
+                        app.remember_layout(window, cx);
                         cx.notify();
                         cx.stop_propagation();
                     }
                     "home" | "enter" | "0" => {
                         app.rail.cancel(true);
                         app.rail_width = theme::SIDEBAR_EXPANDED_WIDTH.clamp(min, max);
+                        app.remember_layout(window, cx);
                         cx.notify();
                         cx.stop_propagation();
                     }
@@ -85,11 +88,12 @@ pub(crate) fn grip(
         )
         .on_mouse_down(
             MouseButton::Left,
-            cx.listener(move |app, event: &gpui_kit::MouseDownEvent, _, cx| {
+            cx.listener(move |app, event: &gpui_kit::MouseDownEvent, window, cx| {
                 app.rail.cancel(true);
                 if event.click_count == 2 {
                     app.rail_grab = None;
                     app.rail_width = theme::SIDEBAR_EXPANDED_WIDTH;
+                    app.remember_layout(window, cx);
                 } else {
                     app.rail_grab = Some(f32::from(event.position.x - edge));
                 }
@@ -104,7 +108,7 @@ pub(crate) fn grip(
                     // Capture moves and release even over an occluding chart, table
                     // or modal. Do not steal input before a real drag has started.
                     let moving = app.clone();
-                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, _, cx| {
+                    window.on_mouse_event(move |e: &MouseMoveEvent, phase, window, cx| {
                         if !phase.capture() {
                             return;
                         }
@@ -123,6 +127,7 @@ pub(crate) fn grip(
                             let width = (f32::from(e.position.x) - offset).clamp(min, max);
                             if app.rail_width != width {
                                 app.rail_width = width;
+                                app.remember_layout(window, cx);
                                 cx.notify();
                             }
                             cx.stop_propagation();

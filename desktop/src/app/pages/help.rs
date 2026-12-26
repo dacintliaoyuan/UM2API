@@ -70,6 +70,7 @@ pub const SHORTCUT_BINDINGS: &[(&str, &str)] = &[
         "在用量趋势图内移动选点，或聚焦侧栏把手时微调侧栏宽度",
     ),
     ("Alt+←", "返回来源页面"),
+    ("Ctrl+F", "搜索当前页或日志标签"),
     ("Ctrl + / - / 0", "放大、缩小或恢复 100% 界面缩放"),
     (
         "Esc",
@@ -93,13 +94,13 @@ pub fn help_catalog() -> Vec<HelpCategory> {
                         "Enter",
                         "Space",
                         "Alt+←",
-                        "Ctrl",
+                        "Ctrl","Ctrl+F","搜索",
                         "缩放",
                         "Esc",
                         "方向键",
                         "图表",
                     ],
-                    body: "Tab / Shift+Tab 移动焦点。Enter / Space 激活聚焦控件。← / → 在用量趋势图内移动选点或微调侧栏宽度。Alt+← 返回来源页。Ctrl + / - / 0 缩放界面。Esc 关闭请求详情或登录弹窗、取消图表固定点或在设置窄窗返回。",
+                    body: "Tab / Shift+Tab 移动焦点。Enter / Space 激活聚焦控件。← / → 在用量趋势图内移动选点或微调侧栏宽度。Alt+← 返回来源页。Ctrl+F 搜索当前页。Ctrl + / - / 0 缩放界面。Esc 关闭请求详情或登录弹窗、取消图表固定点或在设置窄窗返回。",
                 },
                 HelpSection {
                     title: "关闭与恢复窗口",
@@ -113,8 +114,8 @@ pub fn help_catalog() -> Vec<HelpCategory> {
             sections: vec![
                 HelpSection {
                     title: "网关状态与登录状态",
-                    keywords: &["网关状态", "登录状态", "认证", "上游"],
-                    body: "网关状态描述本实例的模型 API 进程；登录状态描述 UM 上游认证。两者分别显示，读取失败会保留原因。",
+                    keywords: &["网关状态", "登录状态", "认证", "上游", "上游认证状态", "上游可用性", "连通自测"],
+                    body: "本机网关状态说明模型 API 进程是否运行。UM 登录状态说明账号是否通过验证。UM 连接状态说明能否访问上游服务。",
                 },
                 HelpSection {
                     title: "人工接管与 Duo 推送等待",
@@ -122,9 +123,9 @@ pub fn help_catalog() -> Vec<HelpCategory> {
                     body: "人工接管表示自动流程遇到只能由本人完成的步骤，需要显式打开可见登录窗口。Duo 推送等待是同一轮登录的等待，不是失败，也不会另开一轮。",
                 },
                 HelpSection {
-                    title: "端口审计与自动刷新",
+                    title: "端口占用与自动刷新",
                     keywords: &["端口审计", "自动刷新", "控制台主题"],
-                    body: "端口审计按需检查已知回环端口，不常驻设置页。控制台自动刷新按 5 / 15 / 30 / 60 秒或关闭运行，手动刷新不改变该间隔。",
+                    body: "在「设置 → 本机网关」输入端口后自动检查占用情况。选用推荐值只会填入端口，确认切换后再更新客户端地址。总览可每 5 / 15 / 30 / 60 s 刷新或关闭自动刷新。手动刷新不改变间隔。",
                 },
             ],
         },
@@ -189,12 +190,12 @@ pub fn help_catalog() -> Vec<HelpCategory> {
                 HelpSection {
                     title: "切换本机网关端口",
                     keywords: &["端口", "切换", "占用", "排空", "回退"],
-                    body: "修改端口先检查目标端口占用，再等待在途模型请求自然结束并热切。端口被占用时显示原因并保留原端口；新端口启动失败会回退原端口并说明原因。",
+                    body: "输入端口后会自动检查占用。点「使用」只填入推荐值。确认切换后，网关会等待正在处理的请求结束。若切换失败，程序会尝试恢复原端口，请按页面显示的实际地址配置客户端。",
                 },
                 HelpSection {
                     title: "网关未运行或认证未就绪",
                     keywords: &["网关未运行", "连接被拒绝", "认证未就绪", "401", "403"],
-                    body: "模型 API 地址可复制，但连接被拒绝表示本机网关未运行；401 / 403 表示认证未就绪。先确认网关状态与登录状态，再重试一键本地连通自测。",
+                    body: "模型 API 地址可复制，但连接被拒绝表示本机网关未运行；遇到 401 / 403 时，请核对客户端的访问密钥和权限，再查看 UM 登录状态。可在总览点「测试连接」确认服务状态。",
                 },
                 HelpSection {
                     title: "凭据不可用",
@@ -244,6 +245,7 @@ pub struct HelpPage {
     query: String,
     expanded: Option<&'static str>,
     search_input: Option<Entity<InputState>>,
+    search_open: bool,
     search_subscription: Option<Subscription>,
 }
 
@@ -255,6 +257,7 @@ impl HelpPage {
             query: String::new(),
             expanded: None,
             search_input: None,
+            search_open: false,
             search_subscription: None,
         }
     }
@@ -282,6 +285,14 @@ impl HelpPage {
         cx.notify();
     }
 
+    pub(crate) fn focus_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.ensure_search_input(window, cx);
+        self.search_open = true;
+        if let Some(input) = &self.search_input {
+            input.update(cx, |f, cx| f.focus(window, cx));
+        }
+        cx.notify();
+    }
     fn ensure_search_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.search_input.is_some() {
             return;
@@ -289,7 +300,7 @@ impl HelpPage {
         let input = cx.new(|cx| InputState::new(window, cx).placeholder("搜索帮助"));
         let subscription =
             cx.subscribe_in(&input, window, |this, input, event: &InputEvent, _, cx| {
-                if matches!(event, InputEvent::Change) {
+                if matches!(event, InputEvent::Change) && !input.read(cx).is_composing() {
                     let query = input.read(cx).value().to_string();
                     this.set_query(&query, cx);
                 }
@@ -465,9 +476,20 @@ impl Render for HelpPage {
                 ))
         });
         let header = PageHeader::new("page-help-header", "帮助");
-        let header = match actions {
-            Some(actions) => header.actions(actions),
-            None => header,
+        let narrow = window.viewport_size().width < crate::app::theme::metric(cx, 720., 720.);
+        let header = if narrow && !self.search_open && query.is_empty() {
+            header.actions(
+                crate::app::components::icon_button(
+                    "help-search-toggle",
+                    gpui_kit::component::IconName::Search,
+                    "搜索帮助",
+                )
+                .on_click(cx.listener(|p, _, w, cx| p.focus_search(w, cx))),
+            )
+        } else if let Some(actions) = actions {
+            header.actions(actions)
+        } else {
+            header
         };
 
         v_flex()
@@ -479,9 +501,9 @@ impl Render for HelpPage {
             .min_h_0()
             .child(
                 div()
-                    .px_6()
-                    .pt_6()
-                    .pb_4()
+                    .px(crate::app::theme::page_margin(cx))
+                    .pt_4()
+                    .pb_2()
                     .border_b_1()
                     .border_color(cx.theme().border.opacity(0.6))
                     .child(header),
@@ -502,7 +524,7 @@ impl Render for HelpPage {
                             .w_full()
                             .overflow_y_scroll()
                             .track_scroll(&self.page_scroll)
-                            .p_6()
+                            .p(crate::app::theme::page_margin(cx))
                             .child(
                                 v_flex()
                                     .id("help-results")

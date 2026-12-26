@@ -13,7 +13,7 @@ use std::time::Duration;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::list::{List, ListState};
-use gpui_kit::component::scroll::ScrollableElement as _;
+
 use gpui_kit::component::{v_flex, ActiveTheme as _};
 use gpui_kit::prelude::*;
 use gpui_kit::TestSupportExt as _;
@@ -50,12 +50,14 @@ impl ModelSources {
 
 pub struct ModelsPage {
     page_scroll: gpui_kit::ScrollHandle,
-    columns_scroll: gpui_kit::ScrollHandle,
+
     speed: speed::Speed,
     now: fn() -> i64,
     services: Arc<Services>,
     sources: ModelSources,
     catalog: Option<CatalogView>,
+    catalog_scope: Option<(u64, u64)>,
+    catalog_at: Option<String>,
     selection: Vec<String>,
     catalog_loading: bool,
     manual_catalog_refresh: bool,
@@ -84,12 +86,14 @@ impl ModelsPage {
     pub fn with_clock(services: Arc<Services>, sources: ModelSources, now: fn() -> i64) -> Self {
         Self {
             page_scroll: Default::default(),
-            columns_scroll: Default::default(),
+
             speed: speed::Speed::load(&services.paths.instance_dir.join("model-speed.jsonl")),
             now,
             services,
             sources,
             catalog: None,
+            catalog_scope: None,
+            catalog_at: None,
             selection: Vec::new(),
             catalog_loading: false,
             manual_catalog_refresh: false,
@@ -183,7 +187,23 @@ impl ModelsPage {
         .detach();
     }
 
+    fn scope(&self) -> (u64, u64) {
+        let (_, instance, credentials) = self.services.gateway_snapshot();
+        (instance, credentials)
+    }
+
     fn read_catalog(&mut self, cx: &mut Context<Self>) {
+        let scope = self.scope();
+        if self.catalog_scope != Some(scope) {
+            self.catalog_scope = Some(scope);
+            self.catalog_loading = false;
+            self.catalog = None;
+            self.catalog_at = None;
+            self.selection.clear();
+            self.copy_buttons.clear();
+            self.copy_error = None;
+            self.sync_table(cx);
+        }
         // Manual refresh and the timer use the same full read. Share an in-flight
         // request so a slower preceding result cannot overwrite a newer snapshot.
         if self.catalog_loading {
@@ -224,6 +244,16 @@ impl ModelsPage {
                 })
                 .await;
             this.update(cx, |this, cx| {
+                if this.catalog_scope != Some(scope) {
+                    return;
+                }
+                if this.scope() != scope {
+                    this.read_catalog(cx);
+                    return;
+                }
+                if view.tone != Tone::Bad {
+                    this.catalog_at = Some(chrono::Local::now().format("%H:%M:%S").to_string());
+                }
                 this.catalog = Some(view);
                 this.catalog_loading = false;
                 this.manual_catalog_refresh = false;
@@ -370,11 +400,13 @@ impl ModelsPage {
                 .iter()
                 .rev()
                 .find(|sample| sample.model == id);
+            let measured = last.is_some();
             let first = last.and_then(|s| s.first());
             let rate = last.and_then(|s| s.rate());
             let selected = self.selection.iter().any(|selected| selected == &id);
             let copy = self.copy_button_for(&id, cx);
             entries.push(ModelTableEntry {
+                measured,
                 first,
                 rate,
                 id,
@@ -396,7 +428,11 @@ impl ModelsPage {
             None => "尚未读取模型目录".to_string(),
             Some(catalog) if catalog.empty => "UM 目录是空的：无模型".to_string(),
             Some(catalog) if catalog.tone == Tone::Bad && catalog.models.is_empty() => {
-                "读取模型目录失败".to_string()
+                if self.services.gateway_running() {
+                    "请检查 UM 连接后刷新目录".to_string()
+                } else {
+                    "可在「总览 → 网关维护」启动本机网关".to_string()
+                }
             }
             Some(_) => "没有可显示的模型".to_string(),
         }
@@ -458,11 +494,20 @@ impl ModelsPage {
 
 impl Render for ModelsPage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.catalog_scope.is_some() && self.catalog_scope != Some(self.scope()) {
+            self.read_catalog(cx);
+        }
         let list_state = self.ensure_list_state(window, cx);
         let catalog_status = self
             .catalog
             .as_ref()
-            .map(|catalog| catalog.status.clone())
+            .map(|catalog| {
+                if let Some(at) = self.catalog_at.as_deref().filter(|_| catalog.stale) {
+                    format!("{} 上次读取 {at}", catalog.status)
+                } else {
+                    catalog.status.clone()
+                }
+            })
             .unwrap_or_else(|| "尚未读取模型目录".to_string());
         let catalog_tone = self
             .catalog
@@ -573,7 +618,8 @@ impl Render for ModelsPage {
             }
         };
         let weak = cx.entity().downgrade();
-        let header = table_header(cx, self.sort, self.descending, move |column, cx| {
+        let narrow = crate::app::components::model_table::compact_table(window, cx);
+        let header = table_header(cx, narrow, self.sort, self.descending, move |column, cx| {
             if let Some(page) = weak.upgrade() {
                 page.update(cx, |page, cx| {
                     page.descending = page.sort == Some(column) && !page.descending;
@@ -583,9 +629,6 @@ impl Render for ModelsPage {
                 });
             }
         });
-        // A vertical wheel must move the list or page, never the model ID column.
-        // Keep the scrollbar outside the moving content so it stays reachable.
-        let columns_scroll = self.columns_scroll.clone();
         let catalog_table = div()
             .w_full()
             .rounded_lg()
@@ -602,38 +645,25 @@ impl Render for ModelsPage {
                     .aria_label(catalog_status.clone())
                     .relative()
                     .size_full()
-                    .child(gpui_kit::container_query(move |size, _, cx| {
-                        let min_width = crate::app::theme::metric(cx, 790., 790.);
-                        // The horizontal GPUI track overlays 16 px of its host.
-                        let height = if size.width < min_width {
-                            size.height - gpui_kit::px(16.)
-                        } else {
-                            size.height
-                        };
-                        div()
+                    .child(
+                        v_flex()
                             .id("models-table-wrap")
-                            .w_full()
-                            .h(height)
-                            .overflow_x_scroll()
-                            .restrict_scroll_to_axis()
-                            .track_scroll(&columns_scroll)
+                            .size_full()
+                            .min_w_0()
+                            .when(narrow, |d| d.pb_3())
+                            .child(header)
                             .child(
-                                v_flex().size_full().min_w(min_width).child(header).child(
-                                    div()
-                                        .id("models-table")
-                                        .test_support()
-                                        .w_full()
-                                        .flex_1()
-                                        .min_h_0()
-                                        .child(
-                                            List::new(&list_state)
-                                                .scrollbar_visible(true)
-                                                .size_full(),
-                                        ),
-                                ),
-                            )
-                    }))
-                    .horizontal_scrollbar(&self.columns_scroll),
+                                div()
+                                    .id("models-table")
+                                    .test_support()
+                                    .w_full()
+                                    .flex_1()
+                                    .min_h_0()
+                                    .child(
+                                        List::new(&list_state).scrollbar_visible(true).size_full(),
+                                    ),
+                            ),
+                    ),
             );
         v_flex()
             .id("page-models")
@@ -644,7 +674,7 @@ impl Render for ModelsPage {
             .min_h_0()
             .child(
                 div()
-                    .px_4()
+                    .px(crate::app::theme::page_margin(cx))
                     .pt_3()
                     .pb_2()
                     .border_b_1()
@@ -678,7 +708,7 @@ impl Render for ModelsPage {
                             .overflow_y_scroll()
                             .restrict_scroll_to_axis()
                             .track_scroll(&self.page_scroll)
-                            .px_4()
+                            .px(crate::app::theme::page_margin(cx))
                             .py_2()
                             .flex()
                             .flex_col()
@@ -713,7 +743,16 @@ impl Render for ModelsPage {
                             .when_some(self.copy_error.clone(), |list, reason| {
                                 list.child(warning("models-copy-error", reason))
                             })
-                            .child(catalog_table),
+                            .when(self.catalog_loading && self.catalog.is_none(), |view| {
+                                view.child(crate::app::components::state_view::skeleton_loading(
+                                    "models-catalog-loading",
+                                    "读取模型目录…",
+                                    cx,
+                                ))
+                            })
+                            .when(!self.catalog_loading || self.catalog.is_some(), |page| {
+                                page.child(catalog_table)
+                            }),
                     )
                     .child(crate::app::components::scroll_rail(
                         "page-models-scroll-rail",

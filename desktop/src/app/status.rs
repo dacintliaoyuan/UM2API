@@ -15,12 +15,58 @@ pub(super) enum Popup {
     Interval,
 }
 
+const INTERVALS: [AutoRefresh; 5] = [
+    AutoRefresh::Five,
+    AutoRefresh::Fifteen,
+    AutoRefresh::Thirty,
+    AutoRefresh::Sixty,
+    AutoRefresh::Off,
+];
+
 impl ConsoleApp {
-    fn open_status_popup(&mut self, popup: Popup, cx: &mut Context<Self>) {
-        self.popup = Some(popup);
+    fn open_status_popup(&mut self, popup: Popup, window: &mut Window, cx: &mut Context<Self>) {
+        self.popup = (self.popup != Some(popup)).then_some(popup);
+        self.status_cursor = INTERVALS
+            .iter()
+            .position(|mode| *mode == self.services.config_snapshot().settings.auto_refresh)
+            .unwrap_or(0);
+        if self.popup.is_some() {
+            self.status_focus.focus(window, cx);
+        }
+        cx.notify();
+    }
+    fn apply_interval(&mut self, mode: AutoRefresh, cx: &mut Context<Self>) {
+        self.popup = None;
+        let mut config = self.services.config_snapshot();
+        if config.settings.auto_refresh != mode {
+            config.settings.auto_refresh = mode;
+            self.persist_preferences(config, cx);
+            self.services.bump_refresh();
+        }
         cx.notify();
     }
 
+    pub(super) fn status_key(&mut self, ev: &gpui_kit::KeyDownEvent, cx: &mut Context<Self>) {
+        let Some(popup) = self.popup else { return };
+        if super::components::has_shortcut_modifier(ev) {
+            return;
+        }
+        match ev.keystroke.key.as_str() {
+            "escape" => self.popup = None,
+            "up" if popup == Popup::Interval => {
+                self.status_cursor = (self.status_cursor + INTERVALS.len() - 1) % INTERVALS.len()
+            }
+            "down" if popup == Popup::Interval => {
+                self.status_cursor = (self.status_cursor + 1) % INTERVALS.len()
+            }
+            "enter" if popup == Popup::Interval => {
+                self.apply_interval(INTERVALS[self.status_cursor], cx)
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
     pub(super) fn status_bar(
         &self,
         interval: AutoRefresh,
@@ -45,19 +91,19 @@ impl ConsoleApp {
                     .to_string()
             });
         let stamp = time
-            .map(|time| format!("最近刷新 {time}"))
-            .unwrap_or_else(|| "尚未刷新".into());
+            .map(|time| format!("总览检查 {time}"))
+            .unwrap_or_else(|| "尚未检查".into());
         let label = if interval == AutoRefresh::Off {
             "自动刷新已关闭".to_owned()
         } else {
-            format!("每 {} 秒刷新", interval.seconds())
+            format!("每 {} s 刷新", interval.seconds())
         };
         let short = window.viewport_size().width < window.rem_size() * 36.;
         // An unqualified “已关闭” next to the port reads as a stopped gateway.
         let caption = if short && interval != AutoRefresh::Off {
-            format!("{} 秒", interval.seconds())
+            format!("每 {} s", interval.seconds())
         } else {
-            label.clone()
+            label.trim_end_matches(" 刷新").to_owned()
         };
         let mono = cx.theme().mono_font_family.clone();
         let acrylic = theme::is_acrylic(cx);
@@ -115,8 +161,8 @@ impl ConsoleApp {
                             .items_center()
                             .rounded_sm()
                             .hover(|s| s.bg(cx.theme().secondary_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_status_popup(Popup::Details, cx)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_status_popup(Popup::Details, window, cx)
                             }))
                             .child(
                                 div()
@@ -132,7 +178,7 @@ impl ConsoleApp {
                             .test_support()
                             .aria_label(gw.port.to_string())
                             .font_family(mono.clone())
-                            .child(gw.port.to_string()),
+                            .child(format!("· {}", gw.port)),
                     ),
             )
             .child(
@@ -145,11 +191,7 @@ impl ConsoleApp {
                             .test_support()
                             .aria_label(stamp.clone())
                             .font_family(mono.clone())
-                            .child(if short {
-                                stamp.trim_start_matches("最近刷新 ").to_owned()
-                            } else {
-                                stamp
-                            }),
+                            .when(!short, |el| el.child(stamp)),
                     )
                     .child({
                         let refresh_focus = window
@@ -169,8 +211,8 @@ impl ConsoleApp {
                             .rounded_sm()
                             .px_1()
                             .hover(|s| s.bg(cx.theme().secondary_hover))
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.open_status_popup(Popup::Interval, cx)
+                            .on_click(cx.listener(|this, _, window, cx| {
+                                this.open_status_popup(Popup::Interval, window, cx)
                             }))
                             .font_family(mono)
                             .child(
@@ -222,6 +264,8 @@ impl ConsoleApp {
         }
         let popup = self.popup?;
         let panel = v_flex()
+            .id("status-popup")
+            .track_focus(&self.status_focus)
             .absolute()
             .bottom_8()
             .occlude()
@@ -232,115 +276,141 @@ impl ConsoleApp {
             .border_1()
             .border_color(cx.theme().border)
             .text_sm();
-        let panel = match popup {
-            Popup::Details => {
-                let status = self
-                    .services
-                    .gateway
-                    .lock()
-                    .unwrap_or_else(|e| e.into_inner());
-                panel
-                    .id("gateway-details")
-                    .test_support()
-                    .left_2()
-                    .max_w_full()
-                    .aria_label("本机网关详情")
-                    .child(
-                        h_flex()
-                            .gap_3()
-                            .items_center()
-                            .justify_between()
-                            .child(
-                                div()
-                                    .font_semibold()
-                                    .child(format!("本机网关 · {}", status.state.value())),
-                            )
-                            .child(
-                                super::components::icon_button(
-                                    "gateway-details-close",
-                                    gpui_kit::component::IconName::Close,
-                                    "关闭网关详情",
+        let panel =
+            match popup {
+                Popup::Details => {
+                    let status = self
+                        .services
+                        .gateway
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    panel
+                        .id("gateway-details")
+                        .test_support()
+                        .left_2()
+                        .max_w_full()
+                        .aria_label("本机网关详情")
+                        .child(
+                            h_flex()
+                                .gap_3()
+                                .items_center()
+                                .justify_between()
+                                .child(
+                                    div()
+                                        .font_semibold()
+                                        .child(format!("本机网关 · {}", status.state.value())),
                                 )
-                                .on_click(cx.listener(
-                                    |this, _, _, cx| {
-                                        this.popup = None;
-                                        cx.notify()
-                                    },
-                                )),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .font_family(cx.theme().mono_font_family.clone())
-                            .child(status.base_url.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(status.card().detail),
-                    )
-            }
-            Popup::Interval => {
-                let mut choices = panel
-                    .id("refresh-intervals")
-                    .test_support()
-                    .right_2()
-                    .gap_0()
-                    .child(
-                        div()
-                            .px_2()
-                            .py_1()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child("自动刷新"),
-                    );
-                let active = self.services.config_snapshot().settings.auto_refresh;
-                for mode in [
-                    AutoRefresh::Five,
-                    AutoRefresh::Fifteen,
-                    AutoRefresh::Thirty,
-                    AutoRefresh::Sixty,
-                    AutoRefresh::Off,
-                ] {
-                    let seconds = mode.seconds();
-                    choices = choices.child(
-                        Button::new(format!("status-refresh-{seconds}"))
-                            .compact()
-                            .ghost()
-                            .selected(mode == active)
-                            .w_full()
-                            .child(div().flex_1())
-                            .when(mode == active, |b| {
-                                b.child(
-                                    gpui_kit::component::Icon::from(
-                                        gpui_kit::component::IconName::Check,
+                                .child(
+                                    super::components::icon_button(
+                                        "gateway-details-close",
+                                        gpui_kit::component::IconName::Close,
+                                        "关闭网关详情",
                                     )
-                                    .size(px(14.)),
+                                    .on_click(cx.listener(
+                                        |this, _, _, cx| {
+                                            this.popup = None;
+                                            cx.notify()
+                                        },
+                                    )),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .font_family(cx.theme().mono_font_family.clone())
+                                .child(status.base_url.clone()),
+                        )
+                        .child(
+                            div()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(status.card().detail),
+                        )
+                        .when(
+                            matches!(status.state, crate::gateway::GatewayState::PortInUse { .. }),
+                            |panel| {
+                                panel.child(
+                                    Button::new("status-port-settings")
+                                        .compact()
+                                        .label("检查端口并查看推荐")
+                                        .on_click(cx.listener(|this, _, _, cx| {
+                                            this.open_gateway_settings(cx)
+                                        })),
                                 )
-                            })
-                            .accessibility_label(if seconds == 0 {
-                                "关闭自动刷新".to_owned()
-                            } else {
-                                format!("每 {seconds} 秒刷新")
-                            })
-                            .label(if seconds == 0 {
-                                "关闭".to_string()
-                            } else {
-                                format!("每 {seconds} 秒")
-                            })
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                let mut config = this.services.config_snapshot();
-                                config.settings.auto_refresh = mode;
-                                this.popup = None;
-                                this.persist_preferences(config, cx);
-                                this.services.bump_refresh();
-                            })),
-                    );
+                            },
+                        )
                 }
-                choices
-            }
-        };
+                Popup::Interval => {
+                    let mut choices = panel
+                        .id("refresh-intervals")
+                        .test_support()
+                        .right_2()
+                        .gap_0()
+                        .child(
+                            div()
+                                .px_2()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child(
+                                    self._overview
+                                        .read(cx)
+                                        .last_refresh()
+                                        .and_then(chrono::DateTime::from_timestamp_millis)
+                                        .map(|at| {
+                                            (at + chrono::Duration::hours(8))
+                                                .format("总览检查 %H:%M:%S")
+                                                .to_string()
+                                        })
+                                        .unwrap_or_else(|| "尚未检查".into()),
+                                ),
+                        )
+                        .child(
+                            div()
+                                .px_2()
+                                .py_1()
+                                .text_xs()
+                                .text_color(cx.theme().muted_foreground)
+                                .child("自动刷新"),
+                        );
+                    let active = self.services.config_snapshot().settings.auto_refresh;
+                    for (index, mode) in INTERVALS.into_iter().enumerate() {
+                        let seconds = mode.seconds();
+                        choices = choices.child(
+                            Button::new(format!("status-refresh-{seconds}"))
+                                .compact()
+                                .ghost()
+                                .selected(mode == active)
+                                .h(theme::metric(cx, 32., 28.))
+                                .when(index == self.status_cursor, |b| {
+                                    b.bg(cx.theme().secondary_hover)
+                                })
+                                .w_full()
+                                .child(div().flex_1())
+                                .when(mode == active, |b| {
+                                    b.child(
+                                        gpui_kit::component::Icon::from(
+                                            gpui_kit::component::IconName::Check,
+                                        )
+                                        .size(px(14.)),
+                                    )
+                                })
+                                .accessibility_label(if seconds == 0 {
+                                    "关闭自动刷新".to_owned()
+                                } else {
+                                    format!("每 {seconds} s 刷新")
+                                })
+                                .label(if seconds == 0 {
+                                    "关闭".to_string()
+                                } else {
+                                    format!("每 {seconds} s")
+                                })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    this.apply_interval(mode, cx);
+                                })),
+                        );
+                    }
+                    choices
+                }
+            };
         Some(
             div()
                 .absolute()
@@ -350,6 +420,7 @@ impl ConsoleApp {
                         .id("status-dismiss")
                         .absolute()
                         .inset_0()
+                        .bottom(px(28.))
                         .occlude()
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.popup = None;

@@ -173,7 +173,7 @@ pub fn readout(bucket: &Bucket, metric: ChartMetric, pinned: bool) -> String {
         ChartMetric::Requests => (&bucket.requests, bucket.request_count),
     };
     let detail = count
-        .filter(|n| n.unsigned_abs() >= 10_000)
+        .filter(|n| n.unsigned_abs() >= 1_000)
         .map(|n| format!("（{}）", exact_grouped(n)))
         .unwrap_or_default();
     let prefix = if pinned { "已固定 · " } else { "" };
@@ -189,15 +189,7 @@ pub fn placeholder(metric: ChartMetric) -> String {
 }
 
 fn format_axis_num(n: i64) -> String {
-    if n >= 100_000_000 {
-        format!("{:.1}亿", n as f64 / 100_000_000.0)
-    } else if n >= 10_000 {
-        format!("{:.1}万", n as f64 / 10_000.0)
-    } else if n >= 1_000 {
-        format!("{:.1}k", n as f64 / 1_000.0)
-    } else {
-        n.to_string()
-    }
+    crate::usage::compact_count(n, false)
 }
 
 fn nice_y_max(peak: i64) -> i64 {

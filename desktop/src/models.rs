@@ -179,14 +179,14 @@ pub fn refresh_catalog(
 /// read without a table keeps the reason and does not claim the 无模型 state.
 pub fn catalog_failure(reason: String, previous: Option<&CatalogView>) -> CatalogView {
     match previous {
-        Some(previous) => CatalogView {
+        Some(previous) if !previous.models.is_empty() => CatalogView {
             status: format!("刷新失败：{reason}；下表仍是上次取到的目录，已过期。"),
             tone: Tone::Bad,
             stale: true,
             empty: false,
             models: previous.models.clone(),
         },
-        None => CatalogView {
+        _ => CatalogView {
             status: format!("刷新失败：{reason}"),
             tone: Tone::Bad,
             stale: false,

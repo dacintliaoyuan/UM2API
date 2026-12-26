@@ -10,9 +10,9 @@ pub(super) struct Editor {
 const FIELDS: [(&str, &str, &str); 5] = [
     ("concurrency", "最大并发", "0–128，0 不额外限制"),
     ("queue", "排队上限", "0–1024 条，0 不排队"),
-    ("first", "首字超时", "1–3600 秒"),
-    ("silence", "流式空闲超时", "1–3600 秒"),
-    ("total", "请求总超时", "10–3600 秒，包含排队时间"),
+    ("first", "首字超时", "1–3600 s"),
+    ("silence", "流式空闲超时", "1–3600 s"),
+    ("total", "请求总超时", "10–3600 s，包含排队时间"),
 ];
 
 fn values(limits: DesktopLimits) -> [u64; 5] {

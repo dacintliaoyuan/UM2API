@@ -317,7 +317,12 @@ fn vertical_wheel_over_the_catalog_does_not_hide_the_model_ids(cx: &mut TestAppC
     scroll(&mut window, 0., -96.);
     assert_eq!(id_left(&mut window), original);
     scroll(&mut window, -96., 0.);
-    assert!(id_left(&mut window) < original, "横向滚动仍应显示后续列");
+    assert_eq!(
+        id_left(&mut window),
+        original,
+        "窄窗摘要在横向滚动后必须保持 ID 可见"
+    );
+    assert!(find(&mut window, "model-summary-fixture-model-a").visible());
 }
 
 #[gpui_kit::test]
@@ -400,7 +405,11 @@ fn identical_names_use_one_line_without_losing_missing_readings(cx: &mut TestApp
         let id = w.find("model-id-atlas").bounds();
         let sort = w.find("models-sort-name").bounds();
         assert!(next.top() - first.top() <= px(46.), "单行模型应紧凑");
-        assert!(copy.right() <= id.left() + px(180.), "复制应靠近短 ID");
+        assert_eq!(
+            copy.right(),
+            w.find("model-copy-lotus").bounds().right(),
+            "复制入口在名称列对齐"
+        );
         assert!(sort.left() <= id.left() + px(12.) && sort.right() < copy.right() + px(72.));
     });
 }
@@ -621,6 +630,20 @@ fn speed_button_explains_disabled_reason_and_keeps_legible_contrast(cx: &mut Tes
     let disabled_btn = find(&mut w, "models-start-speed");
     assert_eq!(disabled_btn.disabled(), Some(true));
     assert_eq!(disabled_btn.label(), Some("测速，勾选模型后可测速"));
+
+    click(&mut w, "model-row-fixture-model-a");
+    render(&mut w);
+    assert_eq!(find(&mut w, "models-start-speed").disabled(), None);
+    click(&mut w, "model-copy-fixture-model-a");
+    render(&mut w);
+    assert_eq!(
+        find(&mut w, "models-start-speed").disabled(),
+        None,
+        "复制不应改变选择"
+    );
+    click(&mut w, "model-row-fixture-model-a");
+    render(&mut w);
+    assert_eq!(find(&mut w, "models-start-speed").disabled(), Some(true));
 
     // 勾选模型后恢复可用，标签回归「测速」。
     click(&mut w, "model-select-fixture-model-a");

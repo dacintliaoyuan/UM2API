@@ -393,25 +393,49 @@ pub(crate) fn search_input(
     title: &'static str,
     field: &gpui_kit::Entity<gpui_kit::component::input::InputState>,
     cx: &App,
-) -> gpui_kit::component::input::Input {
+) -> impl IntoElement + Styled {
     let input = field.clone();
-    gpui_kit::component::input::Input::new(field)
-        .id(id)
-        .aria_label(title)
-        .small()
-        .prefix(IconName::Search)
-        .when(!field.read(cx).value().is_empty(), |view| {
-            view.suffix(
-                icon_button(format!("{id}-clear"), IconName::Close, "清空搜索").on_click(
-                    move |_, window, cx| {
-                        input.update(cx, |input, cx| {
-                            input.clean(window, cx);
-                            input.focus(window, cx);
-                        });
-                    },
-                ),
-            )
+    use gpui_kit::Focusable as _;
+    let esc = field.clone();
+    div()
+        .id(format!("{id}-field"))
+        .min_w_0()
+        .w_full()
+        .h(crate::app::theme::metric(cx, 32., 28.))
+        .rounded(px(6.))
+        .bg(cx.theme().background)
+        .border_b_2()
+        .border_color(cx.theme().border)
+        .track_focus(&field.focus_handle(cx))
+        .in_focus(|s| s.border_color(cx.theme().primary))
+        .on_key_down(move |ev, window, cx| {
+            if ev.keystroke.key == "escape" && !esc.read(cx).is_composing() {
+                window.blur(cx);
+                cx.stop_propagation();
+            }
         })
+        .child(
+            gpui_kit::component::input::Input::new(field)
+                .id(id)
+                .aria_label(title)
+                .small()
+                .appearance(false)
+                .h_full()
+                .px(px(10.))
+                .prefix(IconName::Search)
+                .when(!field.read(cx).value().is_empty(), |view| {
+                    view.suffix(
+                        icon_button(format!("{id}-clear"), IconName::Close, "清空搜索").on_click(
+                            move |_, window, cx| {
+                                input.update(cx, |input, cx| {
+                                    input.clean(window, cx);
+                                    input.focus(window, cx);
+                                });
+                            },
+                        ),
+                    )
+                }),
+        )
 }
 
 #[cfg(test)]

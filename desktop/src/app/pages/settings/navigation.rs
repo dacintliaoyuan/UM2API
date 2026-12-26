@@ -17,7 +17,7 @@ use gpui_kit::FocusHandle;
 use Category::*;
 
 pub(super) struct Navigation {
-    scroll: gpui_kit::ScrollHandle,
+    pub(super) scroll: gpui_kit::ScrollHandle,
     categories_scroll: gpui_kit::ScrollHandle,
     pub(super) active: Option<Category>,
     buttons: [FocusHandle; CATEGORIES.len()],
@@ -146,6 +146,7 @@ impl SettingsPage {
                         this.navigation.scroll.set_offset(Default::default());
                         this.clear_preference_status(cx);
                     }
+                    this.port_check = None;
                     this.navigation.active = Some(category);
                     if category == About {
                         this.updates.dismiss_banner();
@@ -284,28 +285,11 @@ impl SettingsPage {
                 .child(self.update_rows(cx))
                 .into_any_element(),
         };
-        v_flex()
-            .relative()
-            .flex_1()
-            .min_w_0()
-            .min_h_0()
-            .child(
-                div()
-                    .id("page-settings-scroll")
-                    .test_support()
-                    .size_full()
-                    .pr_3()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.navigation.scroll)
-                    .child(content),
-            )
-            .child(crate::app::components::scroll_rail(
-                "settings-rail",
-                &self.navigation.scroll,
-            ))
+        self.settings_scroll(content)
     }
 
     fn back_to_categories(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.port_check = None;
         self.cancel_purge();
         self.clear_preference_status(cx);
         self.navigation.scroll.set_offset(Default::default());
@@ -335,7 +319,7 @@ impl SettingsPage {
             .gap_4()
             .border_t_1()
             .border_color(cx.theme().border.opacity(0.6))
-            .px_5()
+            .px(crate::app::theme::page_margin(cx))
             .pb_5()
             .pt_2();
         if !narrow {
@@ -348,7 +332,7 @@ impl SettingsPage {
         };
         body = body.flex_col().gap_2().on_key_down(cx.listener(
             |this, event: &gpui_kit::KeyDownEvent, window, cx| {
-                if event.keystroke.key == "escape" && !this.port_audit_open {
+                if event.keystroke.key == "escape" {
                     this.back_to_categories(window, cx);
                     cx.stop_propagation();
                 }

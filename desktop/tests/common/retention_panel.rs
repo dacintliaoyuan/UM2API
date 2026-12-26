@@ -21,9 +21,9 @@ fn duration_changes_are_checked_and_clear_requires_consent(cx: &mut TestAppConte
         ("keep-usage", "长期"),
         ("keep-requests", "长期"),
         ("keep-models", "长期"),
-        ("keep-logs", "30 天"),
-        ("keep-rounds", "90 天"),
-        ("keep-bodies", "24 小时"),
+        ("keep-logs", "30 d"),
+        ("keep-rounds", "90 d"),
+        ("keep-bodies", "24 h"),
     ] {
         assert!(label(&mut w, id).unwrap().contains(value), "{id}");
     }
@@ -45,7 +45,7 @@ fn duration_changes_are_checked_and_clear_requires_consent(cx: &mut TestAppConte
         .unwrap()
         .contains("小时"));
     edit(&mut w, "12");
-    assert!(label(&mut w, "keep-bodies").unwrap().contains("12 小时"));
+    assert!(label(&mut w, "keep-bodies").unwrap().contains("12 h"));
     assert_eq!(svc.config_snapshot().retention.content_capture_hours, 12);
     let ConfigLoadOutcome::Loaded(saved) = config::load_from(&path) else {
         panic!("配置应可重开");

@@ -390,7 +390,13 @@ fn desktop_mode_accepts_custom_loopback_ports_and_keeps_shared_ports_reserved() 
         ..GatewayConfig::default()
     };
     config.validate_bind_policy().unwrap();
-    for port in [0, 5173, 5901, 8000, 8009, 8090, 8119, 8312, 18096] {
+    for port in 8000..=8009 {
+        config.bind_port = port;
+        config
+            .validate_bind_policy()
+            .expect("桌面模式按实际占用判断");
+    }
+    for port in [0, 5173, 5901, 8090, 8119, 8312, 18096] {
         config.bind_port = port;
         assert!(
             config.validate_bind_policy().is_err(),

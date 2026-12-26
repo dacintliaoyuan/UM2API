@@ -225,11 +225,29 @@ pub struct UsageView {
 }
 
 impl RequestRow {
+    pub(crate) fn short_ms(&self, first: bool) -> String {
+        let (text, amount) = if first {
+            (&self.first_token, self.first_ms)
+        } else {
+            (&self.duration, self.duration_ms)
+        };
+        if text.starts_with('≥') {
+            return text.clone();
+        }
+        match amount {
+            Some(ms) if ms >= 1000 => format!(
+                "{}{}",
+                if text.starts_with('约') { "约 " } else { "" },
+                format_ms_i64(ms)
+            ),
+            _ => text.clone(),
+        }
+    }
     pub fn measure(&self, col: usize) -> String {
         match col {
-            4 => self.duration_ms.map(format_ms_i64),
+            4 => Some(self.short_ms(false)),
             5 => self.speed_raw.map(|v| format!("{:.1}", v as f64 / 10.)),
-            _ => self.tokens_raw.map(exact_grouped),
+            _ => self.tokens_raw.map(|n| compact_count(n, false)),
         }
         .unwrap_or_else(|| "—".into())
     }
@@ -310,10 +328,12 @@ pub struct RequestSummary {
     pub speed: String,
     pub speed_note: String,
     pub first_token: String,
-    /// The exact token total behind `token_total`'s 亿/万 form; `None` when the
+    /// The exact token total behind `token_total`'s K/M/B form; `None` when the
     /// ledger did not report a usable total.
     pub token_total_exact: Option<i64>,
-    /// The exact recorded-request total behind `request_total`'s 亿/万 form;
+    pub token_input_exact: Option<i64>,
+    pub token_output_exact: Option<i64>,
+    /// The exact recorded-request total behind `request_total`'s K/M/B form;
     /// `None` when the ledger did not report a usable total.
     pub request_total_exact: Option<i64>,
 }
@@ -337,6 +357,8 @@ impl Default for RequestSummary {
             speed_note: String::new(),
             first_token: "—".into(),
             token_total_exact: None,
+            token_input_exact: None,
+            token_output_exact: None,
             request_total_exact: None,
         }
     }
@@ -373,7 +395,14 @@ impl RequestSummary {
                 .average_ms
                 .map(format_ms_i64)
                 .unwrap_or_else(|| "—".into()),
-            detail: format!("{} 条有效耗时", exact_grouped(self.duration_samples as i64)),
+            detail: match self.average_ms {
+                Some(ms) if ms >= 1000 => format!(
+                    "{} 条有效耗时 · {} ms",
+                    exact_grouped(self.duration_samples as i64),
+                    exact_grouped(ms)
+                ),
+                _ => format!("{} 条有效耗时", exact_grouped(self.duration_samples as i64)),
+            },
             detail_tone: 0,
         };
         vec![
@@ -391,19 +420,19 @@ impl RequestSummary {
         let speed = if self.speed == "—" {
             "—".to_string()
         } else {
-            format!("{} Token/秒", self.speed)
+            format!("{} tokens/s", self.speed)
         };
         // The failure count is the one metric that reads as bad when it is real.
         let failed = self.request_failed_count.is_some_and(|count| count > 0);
-        // The value already carries Token/秒; a note that repeats it would print
+        // The value already carries tokens/s; a note that repeats it would print
         // the unit twice, so only the qualifier stays in the detail line.
         let speed_note = self.speed_note.as_str();
         let speed_detail = if speed_note.is_empty() {
             "整次平均，含首字等待"
         } else {
-            speed_note.strip_prefix("Token/秒 · ").unwrap_or(speed_note)
+            speed_note.strip_prefix("tokens/s · ").unwrap_or(speed_note)
         };
-        // The value uses 亿/万 so a nine-digit total stays readable; the exact
+        // The value uses K/M/B so a nine-digit total stays readable; the exact
         // ledger total stays in the detail line and never becomes a made-up zero.
         let token_detail = match self.token_total_exact {
             Some(exact) => format!(
@@ -632,6 +661,13 @@ impl RequestNav {
 
     pub fn displayed_revision(&self) -> Option<u64> {
         self.displayed.as_ref().map(|displayed| displayed.revision)
+    }
+
+    /// 删除记录后保留读取序号，迟到的任务不能重建已清理的显示快照。
+    pub(crate) fn discard_displayed(&mut self) {
+        self.close_detail();
+        self.displayed = None;
+        self.read = RequestReadState::Idle;
     }
 
     pub fn defer_query(&mut self) {
@@ -976,6 +1012,36 @@ fn text(value: &Value, fallback: &str) -> String {
     sanitize_text(value.as_str().unwrap_or(fallback))
 }
 
+/// Compare calendar dates in the source's timezone, including at year boundaries.
+pub(crate) fn relative_time(
+    time: chrono::DateTime<FixedOffset>,
+    now: chrono::DateTime<FixedOffset>,
+) -> String {
+    use chrono::Datelike;
+    let day = time.date_naive();
+    let today = now.date_naive();
+    let pattern = if day == today {
+        "%H:%M:%S"
+    } else if Some(day) == today.pred_opt() {
+        "昨天 %H:%M:%S"
+    } else if day.year() != today.year() {
+        "%Y-%m-%d %H:%M:%S"
+    } else {
+        "%m-%d %H:%M:%S"
+    };
+    time.format(pattern).to_string()
+}
+pub(crate) fn request_time(at: Option<i64>, relative_to: Option<i64>) -> String {
+    let zone = FixedOffset::east_opt(8 * 3600).expect("Beijing offset");
+    let Some(at) = at.and_then(|t| zone.timestamp_millis_opt(t).single()) else {
+        return "—".into();
+    };
+    match relative_to.and_then(|t| zone.timestamp_millis_opt(t).single()) {
+        Some(now) => relative_time(at, now),
+        None => at.format("%Y-%m-%d %H:%M:%S%.3f %:z").to_string(),
+    }
+}
+
 fn format_at(value: Option<i64>) -> String {
     let beijing = FixedOffset::east_opt(8 * 3600).expect("valid Beijing UTC offset");
     value
@@ -995,23 +1061,41 @@ fn amount_display(reading: &Value) -> String {
         return "—".to_string();
     };
     let prefix = AmountKind::from_reading(reading).prefix();
-    format!("{prefix}{}", grouped(value))
+    format!(
+        "{prefix}{}",
+        compact_count(
+            value,
+            AmountKind::from_reading(reading) == AmountKind::AtLeast
+        )
+    )
 }
 
-/// Large counts use 亿/万 so a nine-digit total does not crowd the cards, the
-/// chart axis or the model speed table; small counts stay exact.
-fn grouped(value: i64) -> String {
-    let magnitude = value.unsigned_abs();
-    if magnitude >= 100_000_000 {
-        return format!("{} 亿", scaled(value as f64 / 100_000_000.0));
+/// 十进制量级统一到百分位。下界只能向下截断；普通数值取整跨档后要换单位。
+pub fn compact_count(value: i64, lower_bound: bool) -> String {
+    let n = i128::from(value).abs();
+    if n < 1_000 {
+        return value.to_string();
     }
-    if magnitude >= 10_000 {
-        return format!("{} 万", scaled(value as f64 / 10_000.0));
+    let mut scale = 1_000i128;
+    for unit in ["K", "M", "B"] {
+        let hundredths = (n * 100 + if lower_bound { 0 } else { scale / 2 }) / scale;
+        if hundredths < 100_000 || unit == "B" {
+            let signed = if value < 0 { "-" } else { "" };
+            let whole = hundredths / 100;
+            let frac = hundredths % 100;
+            let tail = if frac == 0 {
+                String::new()
+            } else {
+                format!(".{frac:02}").trim_end_matches('0').to_owned()
+            };
+            return format!("{signed}{whole}{tail}{unit}");
+        }
+        scale *= 1_000;
     }
-    exact_grouped(value)
+    unreachable!("十亿为最高量级")
 }
 
-/// Thousands separators without 亿/万 scaling, for the exact total in a KPI
+/// Thousands separators without abbreviations, for the exact total in a KPI
 /// detail line.
 pub(crate) fn exact_grouped(value: i64) -> String {
     let digits = value.to_string();
@@ -1023,12 +1107,6 @@ pub(crate) fn exact_grouped(value: i64) -> String {
         out.push(digit);
     }
     out
-}
-
-fn scaled(value: f64) -> String {
-    let text = format!("{value:.2}");
-    let text = text.trim_end_matches('0').trim_end_matches('.');
-    text.to_string()
 }
 
 fn float_amount(reading: &Value) -> Option<f64> {
@@ -1058,15 +1136,44 @@ fn percent_display(reading: &Value) -> String {
     format!("{}{value:.1}%", reading_prefix(reading))
 }
 
-/// Formats an integer millisecond reading with thousands separators (#234).
 pub(crate) fn format_ms_i64(value: i64) -> String {
-    format!("{} ms", exact_grouped(value))
+    format_ms_f64(value as f64)
+}
+
+pub fn format_ms_f64(value: f64) -> String {
+    if !value.is_finite() || value < 0. {
+        return "—".into();
+    }
+    if value < 1000. {
+        return exact_ms(value);
+    }
+    let centis = (value / 10.).round() as u64;
+    if centis < 6000 {
+        return format!(
+            "{} s",
+            format!("{:.2}", centis as f64 / 100.)
+                .trim_end_matches('0')
+                .trim_end_matches('.')
+        );
+    }
+    let seconds = (value / 1000.).round() as u64;
+    let (a, u, b, v) = if seconds >= 3600 {
+        let minutes = (value / 60000.).round() as u64;
+        (minutes / 60, "h", minutes % 60, "min")
+    } else {
+        (seconds / 60, "min", seconds % 60, "s")
+    };
+    let mut text = format!("{a} {u}");
+    if b > 0 {
+        text.push_str(&format!(" {b} {v}"));
+    }
+    text
 }
 
 /// Formats a non-negative millisecond reading with thousands separators and
 /// consistent decimal rules (whole numbers stay integral; fractional averages
 /// keep one decimal place) (#234).
-pub(crate) fn format_ms_f64(value: f64) -> String {
+fn exact_ms(value: f64) -> String {
     let rounded = (value * 10.0).round();
     let tenths = (rounded as i64).abs() % 10;
     let whole = (rounded / 10.0).trunc() as i64;
@@ -1710,6 +1817,8 @@ pub(crate) fn request_summary(value: &Value, models: &Value) -> RequestSummary {
         speed_note: text(&value["speed"]["coverage"]["note"], ""),
         first_token: ms_reading_display(&value["firstTokenMs"]),
         token_total_exact: amount(&value["tokens"]["total"]),
+        token_input_exact: amount(&value["tokens"]["input"]),
+        token_output_exact: amount(&value["tokens"]["output"]),
         request_total_exact: amount(&value["requests"]["recorded"]),
     }
 }
@@ -1776,7 +1885,13 @@ fn request_chart(value: &Value, range: Range, now_ms: i64) -> RequestChart {
 }
 
 fn request_row(row: &Value) -> RequestRow {
-    let duration = ms_reading_display(&row["durationMs"]);
+    let raw_ms = |reading: &Value| {
+        float_amount(reading)
+            .filter(|v| *v >= 0.)
+            .map(|v| format!("{}{}", reading_prefix(reading), exact_ms(v)))
+            .unwrap_or_else(|| "—".to_owned())
+    };
+    let duration = raw_ms(&row["durationMs"]);
     let result = match row["result"].as_str() {
         Some("success") => "成功",
         Some("failed") => "失败",
@@ -1791,7 +1906,7 @@ fn request_row(row: &Value) -> RequestRow {
         Some(count) => format!("{note}\n已关联的物理重试 {count} 次"),
         None => note,
     };
-    let first_token = ms_reading_display(&row["firstTokenMs"]);
+    let first_token = raw_ms(&row["firstTokenMs"]);
     let first_token_note = if first_token == "—" {
         reading_note(&row["firstTokenMs"])
     } else {
@@ -2025,7 +2140,7 @@ pub fn request_detail(row: &RequestRow, logs: Option<&RequestLogs>) -> RequestDe
         SECTION_RULE,
         row.duration,
         first_token_line(row),
-        reading_line("速度", &row.speed, " Token/秒", ""),
+        reading_line("速度", &row.speed, " tokens/s", ""),
         format!("速度口径  {}", row.speed_basis),
         SECTION_RULE,
         reading_line("输入", &row.input, " Token", ""),

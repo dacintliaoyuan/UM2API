@@ -87,6 +87,7 @@ where
         .id(id)
         .role(gpui_kit::Role::Button)
         .track_focus(&focus.tab_index(0).tab_stop(true))
+        .hover(|d| d.bg(theme.muted.opacity(0.5)))
         .when(keyboard_focused, |d| d.bg(theme.secondary_hover))
         .flex()
         .flex_col()

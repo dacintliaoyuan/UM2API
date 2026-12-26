@@ -23,7 +23,7 @@ use std::time::{Duration, Instant};
 pub const DEFAULT_INSTANCE_PORT: u16 = 7999;
 pub const TEST_INSTANCE_PORT: u16 = 7998;
 pub const UPSTREAM_BASE_URL: &str = "https://chat.genai.um.edu.mo";
-/// The existing production pair and the cloud pair are never touched.
+/// 历史服务的默认端口。自动化测试仍应避开这些端口。
 pub const GOVERNED_PORTS: [u16; 4] = [8000, 8001, 8002, 8003];
 pub const HEALTH_TIMEOUT: Duration = Duration::from_secs(20);
 pub const STOP_TIMEOUT: Duration = Duration::from_secs(10);
@@ -2387,21 +2387,16 @@ impl GatewaySupervisor {
     }
 }
 
-/// Returns whether `port` is reserved for the desktop app or its production roles.
-pub fn desktop_port_reserved(port: u16) -> bool {
-    matches!(
-        port,
-        0 | 5173 | 5901 | 8000..=8009 | 8090..=8119 | 8300..=8399 | 18096
-    )
+pub use um_gateway::config::desktop_port_reserved;
+
+pub(crate) fn try_bind_port(port: u16) -> std::io::Result<()> {
+    std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)).map(drop)
 }
 
 /// Checks whether a loopback port can be bound right now.
 pub fn port_available(port: u16) -> Result<(), String> {
-    match std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, port)) {
-        Ok(listener) => {
-            drop(listener);
-            Ok(())
-        }
+    match try_bind_port(port) {
+        Ok(()) => Ok(()),
         Err(error) if error.kind() == std::io::ErrorKind::AddrInUse => {
             Err(format!("127.0.0.1:{port} 已被占用"))
         }

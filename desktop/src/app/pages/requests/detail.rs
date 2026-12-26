@@ -117,15 +117,8 @@ fn request_info(detail: &DetailState, cx: &App) -> impl IntoElement {
         )
         .children(detail.copy.clone());
     let duration = match row.duration_ms {
-        Some(ms) if ms >= 60_000 => {
-            let seconds = ms.saturating_add(500) / 1000;
-            let minutes = seconds / 60;
-            let seconds = seconds % 60;
-            let friendly = if seconds == 0 {
-                format!("{minutes} 分钟")
-            } else {
-                format!("{minutes} 分 {seconds} 秒")
-            };
+        Some(ms) if ms >= 1000 => {
+            let friendly = crate::usage::format_ms_i64(ms);
             field_row("总耗时", cx).child(
                 h_flex()
                     .flex_1()
@@ -134,7 +127,11 @@ fn request_info(detail: &DetailState, cx: &App) -> impl IntoElement {
                     .items_center()
                     .gap_x_2()
                     .font_family(mono)
-                    .child(div().whitespace_nowrap().child(format!("约 {friendly}")))
+                    .child(div().whitespace_nowrap().child(if ms >= 60_000 {
+                        format!("约 {friendly}")
+                    } else {
+                        friendly
+                    }))
                     .child(
                         div()
                             .whitespace_nowrap()
@@ -156,7 +153,11 @@ fn request_info(detail: &DetailState, cx: &App) -> impl IntoElement {
                 .aria_label(format!("总耗时 {}", row.duration)),
         )
         .child(field("模型", row.model.clone(), cx))
-        .child(field("时间", row.at.clone(), cx))
+        .child(field(
+            "时间",
+            crate::usage::request_time(row.at_ms, None),
+            cx,
+        ))
         .child(field(
             "请求类型",
             format!("{} · {}", row.source, row.delivery()),
@@ -273,7 +274,7 @@ pub(super) fn content(detail: &DetailState, cx: &mut Context<RequestsPage>) -> A
             s.child(
                 section("响应耗时与速度", cx)
                     .child(field("首字耗时", first, cx))
-                    .child(field("输出速度", row.speed.display(" Token/秒", ""), cx))
+                    .child(field("输出速度", row.speed.display(" tokens/s", ""), cx))
                     .child(field("统计口径", &row.speed_basis, cx)),
             )
             .child(
