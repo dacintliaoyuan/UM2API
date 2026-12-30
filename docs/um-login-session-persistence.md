@@ -8,10 +8,16 @@
 - 新凭据通过网关核验后才切换。更换账号取消或失败时保留原账号。主动退出 UM 只清理当前实例登录信息，停止自动重登，保留设置和历史用量。
 - 需要人工操作时关注人工接管窗口截止时间。Duo 仍在等待时不要重复发起登录。关闭主窗口、退出应用和退出 UM 是三个独立操作。
 
+## 浏览器已登录，桌面仍提示次数已达上限
+
+桌面版的账号登录和浏览器登录共用本机启动次数。网关在启动浏览器前计次，因此即使没有提交密码，启动失败也会占用次数。等提示的时间到达后，网关会先核验已有会话。以总览的 UM 登录状态为准。
+
+排查时核对同一时段的登录历史。如果连续出现 `browser_launch_failed` 且 `submit_count` 为 0，先检查专用 Edge 是否仍由上一次网关启动。即使旧窗口能进入 UM，新网关也可能未能连接它。不要删除登录资料或批量结束 Edge。只读核验返回的 401 可能来自原会话，不能据此判定本次输入的密码有误。
+
 ## 回归
 
 使用隔离数据根和模拟上游，分别验证有效会话重启、明确拒绝、断连后恢复、Duo 取消、换号失败和退出后重启。核对浏览器数量、轮次、状态与凭据是否被错误替换。真实账号和跨用户验证单独记录，见[待办](backlog.md)。
 
 ## profile 互斥
 
-[登录锁](../rust/crates/gateway/src/login/profile.rs)按专用 profile 互斥。进程内登记目录，跨进程使用文件锁，Windows 用 LockFileEx，Unix 用 flock。诊断时核对 pid 与启动时间，不能仅凭旧锁文件判断仍有活动登录。[浏览器清理](../rust/crates/gateway/src/login/browser.rs)在 Unix 上对受管进程组先发 SIGTERM，必要时再发 SIGKILL。这不是 Windows 用户手动结束 Edge 的操作步骤。
+[登录锁](../rust/crates/gateway/src/login/profile.rs)按专用 profile 互斥。进程内登记目录，跨进程使用文件锁，Windows 用 LockFileEx，Unix 用 flock。诊断时核对 pid 与启动时间，不能仅凭旧锁文件判断仍有活动登录。Windows 网关持锁后，以 UTF-8 读取后台进程列表，仅清理浏览器名称和专用目录都匹配的残留进程。[浏览器清理](../rust/crates/gateway/src/login/browser.rs)在 Unix 上对受管进程组先发 SIGTERM，必要时再发 SIGKILL。这不是 Windows 用户手动结束 Edge 的操作步骤。
