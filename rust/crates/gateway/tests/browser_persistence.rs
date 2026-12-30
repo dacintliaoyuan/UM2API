@@ -96,6 +96,60 @@ fn fixture_ignores_abandoned_connections_and_waits_for_complete_headers() {
 }
 
 #[test]
+#[ignore = "requires installed Edge; isolated profiles, no UM access"]
+fn real_edge_recovers_an_orphaned_profile_without_a_console() {
+    use std::os::windows::process::CommandExt;
+    use std::process::Command;
+    use um_gateway::login::profile::acquire_profile_lock;
+
+    // Match the desktop supervisor. A terminal can otherwise mask the Windows
+    // PowerShell code page used for redirected process-list output.
+    const CHILD: &str = "UM_TEST_PROFILE_NO_CONSOLE";
+    if std::env::var_os(CHILD).is_none() {
+        let status = Command::new(std::env::current_exe().unwrap())
+            .args(["--ignored", "--exact", thread::current().name().unwrap()])
+            .env(CHILD, "1")
+            .creation_flags(0x0800_0000) // CREATE_NO_WINDOW
+            .status()
+            .unwrap();
+        assert!(status.success(), "no-console cleanup failed: {status}");
+        return;
+    }
+
+    let temp = support::TempDir::new("um-orphan-edge-");
+    let factory = SystemBrowserFactory;
+    let request = LaunchRequest {
+        executable: factory.resolve_browser().unwrap(),
+        profile_dir: temp.path().join("登录 profile"),
+        headful: false,
+        start_minimized: false,
+        display: None,
+        initial_url: "about:blank".into(),
+    };
+    let mut other = factory
+        .launch(&LaunchRequest {
+            profile_dir: temp.path().join("登录 profile-other"),
+            ..request.clone()
+        })
+        .expect("neighboring profile");
+    // Simulate a gateway exiting while Edge retains its own profile lock.
+    let mut stale = {
+        let _lock = acquire_profile_lock(&request.profile_dir).unwrap();
+        factory.launch(&request).expect("original browser")
+    };
+    let _lock = acquire_profile_lock(&request.profile_dir).unwrap();
+    factory.cleanup_profile(&request.profile_dir);
+    let mut fresh = factory
+        .launch(&request)
+        .expect("reopen after stale browser");
+    assert!(stale.page().is_closed());
+    assert!(!other.page().is_closed());
+    fresh.close().unwrap();
+    stale.close().unwrap();
+    other.close().unwrap();
+}
+
+#[test]
 #[ignore = "requires installed Edge; only uses an isolated profile and loopback fixture"]
 fn real_edge_persists_cookie_across_close_and_reopen() {
     let temp = support::TempDir::new("um-rust-browser-persistence-");

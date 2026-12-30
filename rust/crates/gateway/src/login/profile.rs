@@ -516,8 +516,12 @@ fn normalized_profile_path(path: &Path) -> String {
 /// appear; the listing and signalling are best-effort like Python's cleanup.
 pub fn cleanup_profile_browsers(profile_dir: &Path) {
     let Some(processes) = list_profile_browsers(profile_dir) else {
+        eprintln!("um-gateway: cannot check for a previous login browser");
         return;
     };
+    if processes.is_empty() {
+        return;
+    }
     for process in &processes {
         signal_profile_browser(process.pid, false);
     }
@@ -578,24 +582,30 @@ fn list_profile_browsers(profile_dir: &Path) -> Option<Vec<ProfileBrowserProcess
 
 #[cfg(windows)]
 fn list_profile_browsers(profile_dir: &Path) -> Option<Vec<ProfileBrowserProcess>> {
+    use std::os::windows::process::CommandExt;
+
+    // The desktop gateway runs without a console. Windows PowerShell otherwise
+    // uses the OEM code page for redirected output, so one non-ASCII argument
+    // can invalidate the entire UTF-8 process list and strand a login browser.
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let output = std::process::Command::new("powershell.exe")
+        .creation_flags(CREATE_NO_WINDOW)
         .args([
             "-NoProfile",
             "-NonInteractive",
             "-Command",
-            "Get-CimInstance Win32_Process | Select-Object ProcessId,Name,CommandLine | ConvertTo-Json -Compress",
+            "[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); \
+             $rows = @(Get-CimInstance Win32_Process -ErrorAction Stop \
+                -Filter \"CommandLine LIKE '%--user-data-dir%'\" -Property ProcessId,Name,CommandLine | \
+                Select-Object ProcessId,Name,CommandLine); \
+             ConvertTo-Json -InputObject $rows -Compress",
         ])
         .output()
         .ok()?;
     if !output.status.success() {
         return None;
     }
-    let value: Value = serde_json::from_slice(&output.stdout).ok()?;
-    let items: Vec<&Value> = match &value {
-        Value::Array(items) => items.iter().collect(),
-        Value::Object(_) => vec![&value],
-        _ => return None,
-    };
+    let items: Vec<Value> = serde_json::from_slice(&output.stdout).ok()?;
     let mut found = Vec::new();
     for item in items {
         let Some(pid) = item.get("ProcessId").and_then(Value::as_u64) else {
